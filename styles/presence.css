@@ -51,3 +51,14 @@
   .presence-dot { animation: none; }
   .presence-indicator { transition: none; }
 }
+
+@media (max-width: 350px) {
+  /* Narrow phones need the header gap for the session and skin controls. */
+  .topbar-presence-indicator {
+    gap: 4px;
+    padding: 0 10px;
+  }
+  .topbar-presence-indicator .presence-label {
+    display: none;
+  }
+}

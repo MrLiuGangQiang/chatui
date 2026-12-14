@@ -29,11 +29,11 @@
   --shadow-md: 0 4px 12px var(--flat-r-0-0-0-8, rgba(0,0,0,0.08)) !important;
   --session-sidebar-width: clamp(232px, 21vw, 280px) !important;
   --session-rail-width: 56px !important;
-  --composer-safe-bottom: 120px !important;
+  --composer-safe-bottom: 120px;
 }
 
 @media (max-width: 840px) {
-  :root { --composer-safe-bottom: 102px !important; }
+  :root { --composer-safe-bottom: 102px; }
 }
 
 /* ═══════════════════════════════════════════
@@ -3534,6 +3534,29 @@ body{
   .messages{
     padding:34px 12px calc(var(--composer-safe-bottom,168px) + 18px)!important;
   }
+  /* Multi-slot batches fill the available phone width instead of keeping
+     desktop fixed slot widths. Single-image results retain their stable box. */
+  .message .content:has(.generated-image-batch-slot + .generated-image-batch-slot),
+  .message .bubble:has(.generated-image-batch-slot + .generated-image-batch-slot){
+    width:100%!important;
+  }
+  .generated-image-batch-grid:has(> .generated-image-batch-slot + .generated-image-batch-slot){
+    display:grid!important;
+    grid-template-columns:repeat(auto-fit,minmax(104px,1fr))!important;
+    width:100%!important;
+    max-width:100%!important;
+    align-items:stretch!important;
+    gap:8px!important;
+  }
+  .generated-image-batch-grid:has(> .generated-image-batch-slot + .generated-image-batch-slot) > .generated-image-batch-slot{
+    width:100%!important;
+    min-width:0!important;
+    max-width:none!important;
+    height:var(--batch-slot-height,120px)!important;
+    min-height:var(--batch-slot-height,120px)!important;
+    max-height:var(--batch-slot-height,120px)!important;
+    aspect-ratio:auto!important;
+  }
   .messages>.message{
     width:100%!important;
     margin-bottom:22px!important;
@@ -4347,6 +4370,8 @@ body{
   }
   .main{
     margin-left:0!important;
+    box-sizing:border-box!important;
+    padding-top:58px!important;
   }
 }
 .markdown-stream-plain{

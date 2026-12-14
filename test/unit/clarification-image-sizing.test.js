@@ -16,7 +16,10 @@ function testClarificationCandidatesAutoFillAvailableWidth() {
   assert.match(css, /\.clarification-presentation\{[\s\S]*?width:min\(540px,calc\(100vw - 112px\)\)|width:min\(720px,calc\(100vw - 112px\)\)/);
   assert.deepStrictEqual(
     clarificationImageGridColumnDeclarations(),
-    ['repeat(auto-fill,100px)!important'],
+    [
+      'repeat(auto-fill,100px)!important',
+      'repeat(auto-fill,minmax(100px,1fr))!important',
+    ],
     'image clarification candidates must derive the per-row count from available width instead of fixed desktop or mobile column counts',
   );
   assert.match(css, /\.clarification-choice-media\{[\s\S]*?aspect-ratio:1\/1/);

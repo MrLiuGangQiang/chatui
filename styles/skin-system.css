@@ -161,9 +161,19 @@
 }
 
 @media (max-width: 840px) {
+  /* Keep the palette beside the session button inside the reserved header
+     band so it can never sit on top of the composer or conversation text. */
   .skin-switcher {
-    right: 12px;
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 132px);
+    top: max(12px, env(safe-area-inset-top, 0px));
+    left: calc(max(12px, env(safe-area-inset-left, 0px)) + 48px);
+    right: auto;
+    bottom: auto;
+    align-items: flex-start;
+  }
+  .skin-switcher-trigger {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
   }
 }
 

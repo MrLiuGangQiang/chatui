@@ -486,11 +486,17 @@ body.app-booting .composer.compact-composer *{
   }
   .composer-actions .composer-action-left .attach-btn,
   .composer-actions .composer-action-left .session-prompt-btn{
+    flex:0 0 34px!important;
     width:34px!important;
     min-width:34px!important;
     height:34px!important;
     min-height:34px!important;
     border-radius:10px!important;
+  }
+  .composer-actions .composer-action-left .attach-btn svg,
+  .composer-actions .composer-action-left .session-prompt-btn svg{
+    width:20px!important;
+    height:20px!important;
   }
   .composer-actions .composer-runtime-switch{
     max-width:min(236px,45vw)!important;
@@ -501,14 +507,26 @@ body.app-booting .composer.compact-composer *{
   .composer-actions .composer-runtime-switch .reasoning-menu-btn{
     height:38px!important;
     min-height:38px!important;
-    padding:0 7px!important;
-    gap:4px!important;
+    padding:0 5px!important;
+    gap:3px!important;
   }
-  .composer-actions .runtime-control-kind{
+  .composer-actions .composer-runtime-switch .session-model-btn > svg:not(.runtime-control-chevron),
+  .composer-actions .composer-runtime-switch .reasoning-menu-btn > svg:not(.runtime-control-chevron){
+    width:14px!important;
+    height:14px!important;
+  }
+  .composer-actions .composer-runtime-switch .session-model-btn > .runtime-control-chevron,
+  .composer-actions .composer-runtime-switch .reasoning-menu-btn > .runtime-control-chevron{
+    width:10px!important;
+    height:10px!important;
+  }
+  .composer-actions .composer-runtime-switch .session-model-btn .runtime-control-kind,
+  .composer-actions .composer-runtime-switch .reasoning-menu-btn .runtime-control-kind{
     display:none!important;
   }
   .composer-actions .session-model-label{
     max-width:82px!important;
+    text-align:left!important;
   }
   .composer-actions .composer-runtime-switch .session-model-menu{
     left:0!important;
@@ -516,29 +534,111 @@ body.app-booting .composer.compact-composer *{
   }
 }
 @media (max-width:420px){
-  .input-stack{
-    padding-bottom:100px!important;
-  }
   .composer-actions{
-    flex-wrap:wrap!important;
-    align-content:center!important;
-    height:auto!important;
-    row-gap:6px!important;
+    flex-wrap:nowrap!important;
+    height:40px!important;
+    align-content:normal!important;
   }
   .composer-actions .composer-action-left{
-    flex:0 0 100%!important;
-    width:100%!important;
+    flex:0 0 auto!important;
+    width:auto!important;
+    gap:4px!important;
+    justify-content:flex-start!important;
+  }
+  .composer-actions .composer-action-left .attach-btn,
+  .composer-actions .composer-action-left .session-prompt-btn{
+    flex:0 0 32px!important;
+    width:32px!important;
+    min-width:32px!important;
+    height:32px!important;
+    min-height:32px!important;
+    border-radius:10px!important;
+  }
+  .composer-actions .composer-action-left .attach-btn svg,
+  .composer-actions .composer-action-left .session-prompt-btn svg{
+    width:18px!important;
+    height:18px!important;
   }
   .composer-actions .composer-action-right{
-    flex:0 0 100%!important;
-    width:100%!important;
+    flex:1 1 auto!important;
+    width:auto!important;
+    min-width:0!important;
     justify-content:flex-end!important;
+    gap:4px!important;
   }
   .composer-actions .composer-runtime-switch{
     flex:1 1 auto!important;
-    max-width:calc(100% - 46px)!important;
+    max-width:none!important;
+    height:40px!important;
+  }
+  .composer-actions .composer-runtime-switch .session-model-btn,
+  .composer-actions .composer-runtime-switch .reasoning-menu-btn{
+    height:38px!important;
+    min-height:38px!important;
+    padding:0 3px!important;
+    gap:2px!important;
+  }
+  .composer-actions .composer-runtime-switch .session-model-btn > svg:not(.runtime-control-chevron),
+  .composer-actions .composer-runtime-switch .reasoning-menu-btn > svg:not(.runtime-control-chevron){
+    width:13px!important;
+    height:13px!important;
+  }
+  .composer-actions .composer-runtime-switch .session-model-btn > .runtime-control-chevron,
+  .composer-actions .composer-runtime-switch .reasoning-menu-btn > .runtime-control-chevron{
+    width:9px!important;
+    height:9px!important;
   }
   .composer-actions .session-model-label{
     max-width:none!important;
+  }
+}
+@media (max-width:380px){
+  .composer-actions{gap:3px!important;}
+  .composer-actions .composer-action-left{gap:3px!important;}
+  .composer-actions .composer-action-left .attach-btn,
+  .composer-actions .composer-action-left .session-prompt-btn{
+    flex:0 0 30px!important;
+    width:30px!important;
+    min-width:30px!important;
+    height:30px!important;
+    min-height:30px!important;
+  }
+  .composer-actions .composer-action-left .attach-btn svg,
+  .composer-actions .composer-action-left .session-prompt-btn svg{
+    width:17px!important;
+    height:17px!important;
+  }
+  .composer-actions .composer-action-right{gap:3px!important;}
+  .composer-actions button[type=submit]{
+    width:38px!important;
+    min-width:38px!important;
+    height:38px!important;
+    min-height:38px!important;
+  }
+  .composer-actions .composer-runtime-switch .session-model-btn > svg:not(.runtime-control-chevron),
+  .composer-actions .composer-runtime-switch .reasoning-menu-btn > svg:not(.runtime-control-chevron){
+    display:none!important;
+  }
+}
+@media (max-width:340px){
+  .composer-actions{gap:2px!important;}
+  .composer-actions .composer-action-left .attach-btn,
+  .composer-actions .composer-action-left .session-prompt-btn{
+    flex:0 0 28px!important;
+    width:28px!important;
+    min-width:28px!important;
+    height:28px!important;
+    min-height:28px!important;
+  }
+  .composer-actions .composer-action-left .attach-btn svg,
+  .composer-actions .composer-action-left .session-prompt-btn svg{
+    width:16px!important;
+    height:16px!important;
+  }
+  .composer-actions button[type=submit]{
+    width:36px!important;
+    min-width:36px!important;
+    height:36px!important;
+    min-height:36px!important;
   }
 }

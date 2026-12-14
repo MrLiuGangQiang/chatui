@@ -428,7 +428,7 @@
 
 /* Image clarification cards use separate select and preview actions. */
 .clarification-presentation[data-clarification-image-choices="1"]{
-  width:min(720px,calc(100vw - 112px))!important;
+  width:min(720px,calc(100vw - 112px));
 }
 .clarification-choice-media{aspect-ratio:1/1!important;}
 .clarification-presentation{
@@ -694,7 +694,8 @@
   white-space:normal;
 }
 @media (max-width:700px){
-  .clarification-presentation{width:min(100%,calc(100vw - 58px));gap:10px;}
+  .clarification-presentation,
+  .clarification-presentation[data-clarification-image-choices="1"]{width:min(100%,calc(100vw - 58px));gap:10px;}
   .markdown-body .clarification-image-list{gap:8px;}
   .clarification-choice-heading{gap:8px;}
   .markdown-body .clarification-choice-list .clarification-choice-button{font-size:12px;padding:8px 9px;}
@@ -715,6 +716,11 @@
 
 /* Regression guard: image clarification candidates remain compact at all viewport sizes. */
 @media (max-width:640px){
-  .clarification-presentation{width:min(100%,calc(100vw - 32px));}
-  .markdown-body .clarification-image-list{gap:6px;}
+  .clarification-presentation,
+  .clarification-presentation[data-clarification-image-choices="1"]{width:100%;}
+  .markdown-body .clarification-image-list{
+    grid-template-columns:repeat(auto-fill,minmax(100px,1fr))!important;
+    justify-content:stretch!important;
+    gap:6px!important;
+  }
 }

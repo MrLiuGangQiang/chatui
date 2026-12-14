@@ -155,6 +155,13 @@ html[data-skin="serene"] .skin-switcher-trigger {
   backdrop-filter: blur(14px) saturate(1.05) !important;
   -webkit-backdrop-filter: blur(14px) saturate(1.05) !important;
 }
+html[data-skin="serene"] .mobile-session-float {
+  color: var(--skin-muted-strong) !important;
+}
+html[data-skin="serene"] .mobile-session-float:hover,
+html[data-skin="serene"] .mobile-session-float:focus-visible {
+  color: var(--skin-accent-hover) !important;
+}
 
 html[data-skin="serene"] .input-stack,
 html[data-skin="serene"] .input-stack:focus,

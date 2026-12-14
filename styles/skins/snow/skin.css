@@ -132,6 +132,13 @@ html[data-skin="snow"] .skin-switcher-trigger {
   backdrop-filter: blur(12px) saturate(1.04) !important;
   -webkit-backdrop-filter: blur(12px) saturate(1.04) !important;
 }
+html[data-skin="snow"] .mobile-session-float {
+  color: var(--skin-muted-strong) !important;
+}
+html[data-skin="snow"] .mobile-session-float:hover,
+html[data-skin="snow"] .mobile-session-float:focus-visible {
+  color: var(--skin-accent-hover) !important;
+}
 
 /* Primary work surfaces share one frosted-paper material. */
 html[data-skin="snow"] .input-stack,

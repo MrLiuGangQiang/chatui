@@ -375,10 +375,11 @@ body,
 }
 
 @media (max-width: 840px) {
+  /* Phone clearance lives in .main padding-top; a fixed overlay here would
+     paint over scenic and skin backgrounds. */
   .main::after {
-    left: 0;
-    height: 58px;
-    background: linear-gradient(to bottom, var(--chatui-canvas) 0%, var(--chatui-canvas) 78%, var(--calm-fade, rgba(247,248,251,0)) 100%);
+    content: none !important;
+    display: none !important;
   }
 }
 

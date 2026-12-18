@@ -903,13 +903,35 @@
       return (state.sessions || []).find(item => item?.id === sessionId) || null;
     }
 
+    function nodeSessionId(node) {
+      if (!node) return '';
+      const container = node.closest?.('#messages') || null;
+      const containerSessionId = String(container?.dataset?.sessionId || '');
+      const explicitSessionId = String(node.dataset?.sessionId || '');
+      if (containerSessionId && explicitSessionId && containerSessionId !== explicitSessionId) return null;
+      return explicitSessionId || containerSessionId;
+    }
+
+    function ownsNode(context, node) {
+      if (!context?.sessionId || !node) return false;
+      const ownerSessionId = nodeSessionId(node);
+      return ownerSessionId !== null && (!ownerSessionId || ownerSessionId === context.sessionId);
+    }
+
     function resolveNode(context) {
-      if (context?.assistantNode?.isConnected) return context.assistantNode;
+      if (!context?.sessionId) return null;
+      const active = context.sessionId === state.activeSessionId;
+      const cached = context.assistantNode || null;
+      if (!active) {
+        // Background sessions may update their detached cache, but never the live DOM.
+        return cached && cached.isConnected === false && ownsNode(context, cached) ? cached : null;
+      }
+      if (cached?.isConnected && ownsNode(context, cached)) return cached;
       if (context?.liveItem && typeof deps.findMessageNodeByDisplayItem === 'function') {
         const node = deps.findMessageNodeByDisplayItem(context.liveItem);
-        if (node) return node;
+        if (node && node.isConnected && ownsNode(context, node)) return node;
       }
-      return context?.assistantNode || null;
+      return cached && cached.isConnected === false && ownsNode(context, cached) ? cached : null;
     }
 
     function shouldFollow() {

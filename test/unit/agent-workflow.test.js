@@ -2272,7 +2272,278 @@ async function testRunAgentPreservesDeliveredImagesWhenRestartedJobWasIncomplete
   assert.strictEqual(fixture.calls.persistedStorage.has(fixture.session.id), false);
 }
 
+async function testConcurrentAgentSessionsKeepLiveOutputIsolated() {
+  const dom = new JSDOM('<!doctype html><div id="messages" data-session-id="session-a"></div>');
+  const document = dom.window.document;
+  const messagesRoot = document.getElementById('messages');
+  const sessionA = {
+    id: 'session-a',
+    title: 'Session A',
+    messages: [{ id: 'user-a', role: 'user', content: '任务 A', rawText: '任务 A', messageIndex: '0' }],
+    display: [],
+  };
+  const liveItemA = {
+    id: 'display-a',
+    role: 'assistant',
+    rawText: '正在处理 A',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: '',
+  };
+  sessionA.display.push(liveItemA);
+  const sessionB = {
+    id: 'session-b',
+    title: 'Session B',
+    messages: [{ id: 'user-b', role: 'user', content: '任务 B', rawText: '任务 B', messageIndex: '0' }],
+    display: [],
+  };
+  const liveItemB = {
+    id: 'display-b',
+    role: 'assistant',
+    rawText: '正在处理 B',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: '',
+  };
+  sessionB.display.push(liveItemB);
+
+  function makeMessageNode(item, sessionId, text = '') {
+    const node = document.createElement('article');
+    node.className = 'message assistant';
+    node.dataset.displayItemId = item.id;
+    node.dataset.responseIndex = String(item.responseIndex);
+    node.dataset.sessionId = sessionId;
+    node.innerHTML = '<div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div>';
+    node.querySelector('.content').textContent = text;
+    node.__displayItem = item;
+    return node;
+  }
+
+  const nodeA = makeMessageNode(liveItemA, sessionA.id, '');
+  const nodeB = makeMessageNode(liveItemB, sessionB.id, 'B 当前气泡');
+  messagesRoot.appendChild(nodeA);
+
+  const state = {
+    activeSessionId: sessionA.id,
+    sessions: [sessionA, sessionB],
+    messages: cloneList(sessionA.messages),
+    models: ['gpt-5', 'agent-model'],
+    activeRuns: new Map(),
+    stoppedSessions: new Map(),
+    resumingJobs: new Set(),
+    followingAgentJobs: new Set(),
+    disposedSessionIds: new Set(),
+    busySessions: new Set(),
+    activeOutputSessions: new Map(),
+    activeOutputNode: null,
+    pageUnloading: false,
+    autoMode: true,
+    mode: 'auto',
+    reasoningMode: false,
+    reasoningType: 'none',
+  };
+  const runA = { sessionId: sessionA.id, token: 'run-a', stopped: false, abortController: new AbortController(), jobIds: new Set() };
+  const runB = { sessionId: sessionB.id, token: 'run-b', stopped: false, abortController: new AbortController(), jobIds: new Set() };
+  state.activeRuns.set(sessionA.id, runA);
+  state.activeRuns.set(sessionB.id, runB);
+
+  function findMessageNodeByDisplayItem(item) {
+    if (!item) return null;
+    const nodes = [...messagesRoot.querySelectorAll('.message')];
+    return nodes.find(node => node.__displayItem === item)
+      || (item.id ? nodes.find(node => node.dataset.displayItemId === item.id) : null)
+      || (item.jobId ? nodes.find(node => node.dataset.jobId === item.jobId) : null)
+      || (item.role === 'assistant' && item.responseIndex !== undefined && String(item.responseIndex) !== ''
+        ? nodes.find(node => node.classList.contains('assistant') && node.dataset.responseIndex === String(item.responseIndex))
+        : null)
+      || null;
+  }
+  function updateNodeContent(node, value, options = {}) {
+    const content = node?.querySelector?.('.content');
+    if (!content) return;
+    if (options.html) content.innerHTML = String(value || '');
+    else content.textContent = String(value || '');
+  }
+
+  const fixture = makeFixture({
+    session: sessionA,
+    liveItem: liveItemA,
+    node: nodeA,
+    state,
+    run: runA,
+    deps: {
+      textThrottleMs: 0,
+      findMessageNodeByDisplayItem,
+      updateReasoning: (node, value) => {
+        if (node?.dataset) node.dataset.reasoningText = String(value || '');
+      },
+      updateMessage: (node, value, options = {}) => {
+        updateNodeContent(node, value, options);
+        if (node?.dataset) node.dataset.outputStarted = '1';
+      },
+      updateMessageContentLight: (node, value, options = {}) => {
+        updateNodeContent(node, options.rawText ?? value, options);
+      },
+      updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+        item.role = role;
+        item.rawText = options.rawText ?? content;
+        item.pending = options.pending ? '1' : '';
+        if (options.reasoning !== undefined) {
+          item.reasoningText = String(options.reasoning || '');
+          item.keepReasoning = !!options.keepReasoning;
+        }
+        if (sessionId !== state.activeSessionId) return;
+        const node = findMessageNodeByDisplayItem(item);
+        if (!node) return;
+        if (node.dataset) node.dataset.sessionId = sessionId;
+        updateNodeContent(node, options.rawText ?? content, options);
+      },
+      appendSessionDisplayMessage: (sessionId, role, content, options = {}) => {
+        const target = state.sessions.find(item => item.id === sessionId);
+        if (!target) return null;
+        const item = { role, content, ...options };
+        target.display.push(item);
+        return item;
+      },
+      saveSessionMessages: async (sessionId, messages) => {
+        const target = state.sessions.find(item => item.id === sessionId);
+        if (!target) return;
+        const copy = cloneList(messages);
+        target.messages = copy;
+        if (state.activeSessionId === sessionId) state.messages = cloneList(copy);
+      },
+      persistSessionDisplay: () => {},
+    },
+  });
+
+  const waiting = new Map();
+  let resolveAWaiting;
+  let resolveBWaiting;
+  const aWaiting = new Promise(resolve => { resolveAWaiting = resolve; });
+  const bWaiting = new Promise(resolve => { resolveBWaiting = resolve; });
+  const initialTrace = agentWorkflow.createInitialTrace();
+  fixture.deps.startAgentJob = async ({ jobId }) => ({
+    id: jobId,
+    status: 'running',
+    agentTrace: initialTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = options => {
+    const match = String(options.url || '').match(/\/api\/agent-jobs\/([^/]+)\/events$/);
+    const jobId = decodeURIComponent(match?.[1] || '');
+    return new Promise(resolve => {
+      waiting.set(jobId, {
+        onUpdate: options.onUpdate,
+        complete(finalJob) {
+          options.onUpdate(finalJob);
+          resolve(finalJob);
+        },
+      });
+      if (jobId === 'agentjob-a') resolveAWaiting();
+      if (jobId === 'agentjob-b') resolveBWaiting();
+    });
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const runAPromise = workflow.runAgent({
+    sessionId: sessionA.id,
+    jobId: 'agentjob-a',
+    submissionId: 'submit-a',
+    promptText: '任务 A',
+    rawText: '任务 A',
+    responseIndex: 1,
+    liveItem: liveItemA,
+    assistantNode: nodeA,
+  });
+  await aWaiting;
+
+  const cachedAFragment = document.createDocumentFragment();
+  cachedAFragment.appendChild(nodeA);
+  state.activeSessionId = sessionB.id;
+  state.messages = cloneList(sessionB.messages);
+  messagesRoot.dataset.sessionId = sessionB.id;
+  messagesRoot.replaceChildren(nodeB);
+
+  const runBPromise = workflow.runAgent({
+    sessionId: sessionB.id,
+    jobId: 'agentjob-b',
+    submissionId: 'submit-b',
+    promptText: '任务 B',
+    rawText: '任务 B',
+    responseIndex: 1,
+    liveItem: liveItemB,
+    assistantNode: nodeB,
+  });
+  await bWaiting;
+
+  const traceA = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: 'A 正在处理',
+    progressText: 'A 专属过程说明',
+    steps: [{ id: 'tool-a', stage: 'execute_capability', status: 'running', capability: 'mcp', label: 'A 专属工具', summary: 'A 专属工具执行中' }],
+  };
+  waiting.get('agentjob-a').onUpdate({
+    id: 'agentjob-a',
+    status: 'running',
+    agentTrace: traceA,
+    data: { choices: [{ message: { content: '', reasoning_content: 'A 专属推理' } }] },
+  });
+
+  assert.strictEqual(nodeB.textContent.includes('A 专属'), false, '后台会话 A 的过程不能写入当前会话 B 的气泡');
+  assert.strictEqual(String(nodeB.dataset.reasoningText || '').includes('A 专属'), false, '后台会话 A 的推理不能写入当前会话 B');
+  assert.strictEqual(nodeB.dataset.outputStarted, undefined, '后台会话 A 不能改变当前会话 B 的输出状态');
+  assert.strictEqual(nodeA.textContent.includes('A 专属'), true, '后台会话 A 仍应更新自己的缓存 DOM');
+  assert.strictEqual(String(nodeA.dataset.reasoningText || '').includes('A 专属'), true, '后台会话 A 的推理应保留在自己的缓存 DOM');
+  assert.strictEqual(nodeA.dataset.outputStarted, '1', '后台会话 A 的输出状态应保留在自己的缓存 DOM');
+
+  const traceB = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: 'B 正在处理',
+    progressText: 'B 专属过程说明',
+    steps: [{ id: 'tool-b', stage: 'execute_capability', status: 'running', capability: 'mcp', label: 'B 专属工具', summary: 'B 专属工具执行中' }],
+  };
+  waiting.get('agentjob-b').onUpdate({
+    id: 'agentjob-b',
+    status: 'running',
+    agentTrace: traceB,
+    data: { choices: [{ message: { content: '', reasoning_content: 'B 专属推理' } }] },
+  });
+  assert.ok(nodeB.textContent.includes('B 专属'), '当前会话 B 应收到自己的过程内容');
+  assert.strictEqual(String(nodeB.dataset.reasoningText || '').includes('B 专属'), true, '当前会话 B 应收到自己的推理');
+  assert.strictEqual(nodeA.textContent.includes('B 专属'), false, '会话 B 的过程不能写入会话 A');
+  assert.strictEqual(String(nodeA.dataset.reasoningText || '').includes('B 专属'), false, '会话 B 的推理不能写入会话 A');
+
+  waiting.get('agentjob-a').complete({
+    id: 'agentjob-a',
+    status: 'done',
+    agentTrace: { ...traceA, status: 'ready' },
+    data: { choices: [{ message: { content: 'A 最终回答', reasoning_content: 'A 专属推理' } }] },
+    metrics: { durationMs: 100 },
+  });
+  waiting.get('agentjob-b').complete({
+    id: 'agentjob-b',
+    status: 'done',
+    agentTrace: { ...traceB, status: 'ready' },
+    data: { choices: [{ message: { content: 'B 最终回答', reasoning_content: 'B 专属推理' } }] },
+    metrics: { durationMs: 120 },
+  });
+  const [resultA, resultB] = await Promise.all([runAPromise, runBPromise]);
+
+  assert.strictEqual(resultA.finalText, 'A 最终回答');
+  assert.strictEqual(resultB.finalText, 'B 最终回答');
+  assert.strictEqual(sessionA.messages.find(message => message.role === 'assistant')?.content, 'A 最终回答');
+  assert.strictEqual(sessionB.messages.find(message => message.role === 'assistant')?.content, 'B 最终回答');
+  assert.strictEqual(nodeB.querySelector('.content')?.textContent, 'B 最终回答', '当前会话 B 的最终气泡只能包含 B 的回答');
+  assert.ok(!String(nodeB.textContent || '').includes('A 专属'), '会话 A 的内容不能残留到会话 B');
+  assert.ok(!String(nodeB.textContent || '').includes('A 最终回答'), '会话 A 的回答不能残留到会话 B');
+}
+
 module.exports = [
+  testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
   testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride,
   testBuildAgentRequestKeepsMoreThanLegacyMcpLimits,

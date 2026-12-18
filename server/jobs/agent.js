@@ -26,6 +26,7 @@ const {
 const { limiter, withLimiter } = require('../concurrency');
 const { runAgentKernel } = require('../services/agent/kernel.service');
 const { createResponsesDriver } = require('../services/agent/responses-driver.service');
+const { prepareAgentRequestForModel } = require('../services/agent/document-text.service');
 const { createAgentToolRuntime } = require('../services/agent/tool-registry.service');
 
 const AGENT_BODY_BYTES = 72 * 1024 * 1024;
@@ -416,6 +417,7 @@ async function runAgentJob(job, {
     // Keep driver/runtime references scoped to the kernel call so request
     // resources can be reclaimed before waiting for live image delivery.
     const result = await (async () => {
+      const request = await prepareAgentRequestForModel(job.request);
       const driver = createDriver({
         baseUrl: job.baseUrl,
         apiKey: job.apiKey,
@@ -424,9 +426,9 @@ async function runAgentJob(job, {
         errorLog,
       });
       const runtime = createRuntime({
-        request: job.request,
+        request,
         pluginService,
-        resources: job.resources,
+        resources: request.resources,
         artifacts: job.artifacts,
         upstream: {
           baseUrl: job.baseUrl,
@@ -438,7 +440,7 @@ async function runAgentJob(job, {
         onArtifactsReady: stagedArtifacts => registerPendingArtifacts(job, stagedArtifacts, notifyJob),
       });
       return runKernel({
-        request: job.request,
+        request,
         driver,
         toolRuntime: runtime,
         signal,

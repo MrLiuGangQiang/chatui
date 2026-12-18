@@ -982,11 +982,13 @@ function webSearchRejected(info = {}, offeredWebSearch = false) {
 }
 
 function toolsRejected(info = {}) {
-  const tokens = `${info.code} ${info.param}`.trim().toLowerCase();
+  const code = String(info.code || '').trim().toLowerCase();
+  const param = String(info.param || '').trim().toLowerCase();
+  const tokens = `${code} ${param}`.trim();
   if (!tokens) return false;
   if (/(?:tool|function)[s]?[_ -]?(?:not[_ -]?supported|unsupported|unavailable)/.test(tokens)) return true;
-  return /(?:unsupported|not[_ -]?supported|unknown|invalid)[_ -]?(?:tool|function|parameter)/.test(tokens)
-    && /(?:tool|function|parameter)/.test(tokens);
+  if (!structuredRejection(tokens)) return false;
+  return /(?:^|[^a-z])(?:tools?|functions?)(?:$|[^a-z])/.test(tokens);
 }
 
 function httpErrorMessage(status, rawText = '', { offeredWebSearch = false } = {}) {

@@ -679,7 +679,7 @@ Base64 编码会使 HTTP JSON 请求体增大约三分之一；使用中转站�
 ### 附件上下文规则
 
 - Agent 不再运行独立的附件意图分类模型；附件以规范资源清单与受控证据进入当前 Agent Run，工具调用只能引用清单中的资源 ID。
-- 文本/PDF/Office 文档通过 Responses API 的 `input_file.file_data` 读取；图片通过 `input_image` 证据进入模型。
+- 文本/PDF 文档通过 Responses API 的 `input_file.file_data` 读取；DOCX 在服务端提取正文后以文本证据进入模型；图片通过 `input_image` 证据进入模型。
 - 图片编辑接口只接收图片附件。
 - Base64 只在发送和未完成任务恢复时生成；聊天历史保留 IndexedDB Blob 引用，不持久化完整 Data URL。
 - native 文档不会同时以内联文本重复发送。

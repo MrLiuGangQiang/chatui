@@ -10,6 +10,7 @@ const {
   buildResponsesPayload,
   buildTurnTools,
   createResponsesDriver,
+  httpErrorMessage,
   normalizeResponseObject,
 } = require('../../server/services/agent/responses-driver.service');
 const { runAgentKernel } = require('../../server/services/agent/kernel.service');
@@ -1273,6 +1274,36 @@ async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsml
   assert.ok(!JSON.stringify(result).includes('DSML'));
 }
 
+function testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter() {
+  const inputFileError = httpErrorMessage(400, JSON.stringify({
+    error: {
+      code: 'unsupported_parameter',
+      param: 'input_file',
+      message: 'Unsupported parameter: input_file',
+    },
+  }));
+  assert.strictEqual(
+    inputFileError.code,
+    'AGENT_UPSTREAM_REJECTED',
+    'a non-tool unsupported parameter must not be reported as missing tool support',
+  );
+  const reasoningError = httpErrorMessage(400, JSON.stringify({
+    error: {
+      code: 'unsupported_parameter',
+      param: 'reasoning',
+      message: 'Unsupported parameter: reasoning',
+    },
+  }));
+  assert.strictEqual(reasoningError.code, 'AGENT_UPSTREAM_REJECTED');
+  const toolsError = httpErrorMessage(400, JSON.stringify({
+    error: {
+      code: 'unsupported_parameter',
+      param: 'tools',
+      message: 'Unsupported parameter: tools',
+    },
+  }));
+  assert.strictEqual(toolsError.code, 'AGENT_MODEL_TOOLS_UNSUPPORTED');
+}
 module.exports = [
   testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks,
   testResponsesDriverStripsDsmlMarkupFromNonStreamingJson,
@@ -1283,6 +1314,7 @@ module.exports = [
   testResponsesPayloadDisablesReasoningWithoutModelNameHeuristics,
   testResponsesDriverDropsReadyHandoffFromReplayHistory,
   testResponsesDriverMapsUnsupportedToolChoiceError,
+  testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter,
   testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAnswer,
   testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
   testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,

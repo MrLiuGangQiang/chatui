@@ -134,7 +134,7 @@
 
     function configuredSelectedToolIds({ strict = false } = {}) {
       const explicit = hasExplicitToolSelection();
-      if (!plugins.length) return explicit ? storedSelectedToolIds() : [];
+      if (!plugins.length) return [];
       const selectable = new Set(selectableToolIds());
       if (!explicit) return defaultSelectedToolIds();
       const stored = storedSelectedToolIds();
@@ -362,7 +362,7 @@
       const persistedSelected = storedSelectedToolIds();
       const explicitSelection = hasExplicitToolSelection();
       if (!plugins.length) {
-        draftSelected = new Set(explicitSelection ? persistedSelected : []);
+        draftSelected = new Set();
         return;
       }
       const selectable = new Set(selectableToolIds());

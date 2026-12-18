@@ -1262,6 +1262,32 @@ async function testMcpConfigBadgeShowsEnabledServiceCount() {
   }
 }
 
+async function testEmptyMcpCatalogDoesNotShowStaleSelectedTools() {
+  const staleSelection = Array.from({ length: 63 }, (_, index) => `removed-mcp:tool_${index + 1}`);
+  const fixture = createPluginWorkflowFixture(staleSelection, []);
+  const { dom, document, workflow, state } = fixture;
+  try {
+    await workflow.loadPlugins();
+    const button = document.getElementById('mcpConfigBtn');
+    assert.strictEqual(button.classList.contains('has-tools'), false);
+    assert.strictEqual(button.title, 'MCP 配置');
+    assert.deepStrictEqual(workflow.selectedToolIds(), []);
+    assert.deepStrictEqual(workflow.selectedToolIds({ strict: true }), []);
+
+    button.click();
+    assert.match(document.getElementById('pluginList').textContent, /尚未配置 MCP 或 HTTP 插件。/);
+    assert.strictEqual(
+      document.getElementById('pluginSelectionSummary').textContent.trim(),
+      '未选择工具，将保持普通对话',
+      'an empty MCP catalog must not display persisted selections as active tools',
+    );
+    assert.deepStrictEqual(state.selected, staleSelection,
+      'the stored preference must remain available for restoration when MCP services return');
+  } finally {
+    dom.window.close();
+  }
+}
+
 async function testPluginPanelShowsMcpListAndToolsView() {
   const fixture = createPluginWorkflowFixture([]);
   await fixture.workflow.loadPlugins();
@@ -3058,6 +3084,7 @@ module.exports = [
   testPluginServiceIgnoresRetiredGlobalMcpToggle,
   testPluginConfigEntryReplacesGlobalToggleAndOpensPanel,
   testMcpConfigBadgeShowsEnabledServiceCount,
+  testEmptyMcpCatalogDoesNotShowStaleSelectedTools,
   testPluginPanelShowsMcpListAndToolsView,
   testPluginToolViewSaveAndCancelReturnToList,
   testPluginToolViewMatchesServerCardsAndCloseReturnsToList,

@@ -9,7 +9,13 @@ const { readReleaseNotes } = require('../../server/services/release-notes.servic
 const { createVersionChangelogController } = require('../../client/ui/version-changelog');
 
 function testReleaseNotesAreOptionalAndVersionSorted() {
-  assert.deepStrictEqual(readReleaseNotes({ root: path.join(__dirname, '../..') }), []);
+  const missingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-release-notes-empty-'));
+  try {
+    assert.deepStrictEqual(readReleaseNotes({ root: missingRoot }), []);
+  } finally {
+    fs.rmSync(missingRoot, { recursive: true, force: true });
+  }
+
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-release-notes-'));
   try {
     const releasesDir = path.join(root, 'docs', 'releases');
@@ -22,6 +28,34 @@ function testReleaseNotesAreOptionalAndVersionSorted() {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+
+  const repositoryReleases = readReleaseNotes({ root: path.join(__dirname, '../..') });
+  for (let index = 1; index < repositoryReleases.length; index += 1) {
+    const previous = repositoryReleases[index - 1].version.replace(/^v/, '').split('.').map(Number);
+    const current = repositoryReleases[index].version.replace(/^v/, '').split('.').map(Number);
+    assert.ok(
+      previous[0] > current[0]
+        || (previous[0] === current[0] && previous[1] > current[1])
+        || (previous[0] === current[0] && previous[1] === current[1] && previous[2] > current[2]),
+      'repository release notes must be ordered newest first',
+    );
+  }
+}
+
+function testReleaseNotesAreShippedAndUsedForGitHubRelease() {
+  const root = path.join(__dirname, '../..');
+  const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  assert.ok(dockerfile.includes('COPY docs/releases ./docs/releases'),
+    'Docker runtime must include release notes for /api/changelog');
+  assert.ok(workflow.includes('name: Checkout release notes'),
+    'GitHub Release must check out the release tag before reading its notes');
+  assert.ok(workflow.includes('const notesPath = `docs/releases/${tag}.md`;'),
+    'GitHub Release must read the versioned release notes file');
+  assert.ok(workflow.includes("const body = fs.readFileSync(notesPath, 'utf8').trim();"));
+  assert.ok(workflow.includes('body,'));
+  assert.ok(!workflow.includes('generate_release_notes: true'),
+    'GitHub Release must use the checked-in changelog instead of generated notes');
 }
 
 function testVersionChangelogIsWiredToTheVersionBadges() {
@@ -133,6 +167,7 @@ function testMobileModelSelectScrolling() {
 
 module.exports = [
   testReleaseNotesAreOptionalAndVersionSorted,
+  testReleaseNotesAreShippedAndUsedForGitHubRelease,
   testVersionChangelogIsWiredToTheVersionBadges,
   testVersionChangelogRendersMarkdownThroughTheSharedRenderer,
   testVersionChangelogMarksAllReleasesRead,

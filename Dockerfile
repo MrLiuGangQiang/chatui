@@ -42,6 +42,7 @@ COPY client ./client
 COPY server ./server
 COPY shared ./shared
 COPY vendor ./vendor
+COPY docs/releases ./docs/releases
 COPY data ./data
 RUN mkdir -p /app/data && chown -R node:node /app/data
 

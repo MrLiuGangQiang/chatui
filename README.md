@@ -1222,13 +1222,13 @@ Docker Hub: liugangqiang/chatui
 
 ### Release 流程
 
-1. 从当前 `origin/main` 准备一个干净候选，运行 `npm run release:prepare`（默认自动递增；经确认的主版本升级可运行 `npm run release:prepare -- 2.0.0`）。该命令按 `a.b.c` 规则更新根目录 `version.json`（默认从 `c=99` 的下一版进位到 `b+1.0`），同步 `package.json`、`package-lock.json` 镜像字段。
+1. 从当前 `origin/main` 准备一个干净候选，在 `docs/releases/vMAJOR.MINOR.PATCH.md` 编写本次用户可读的更新日志，并运行 `npm run release:prepare`（默认自动递增；经确认的主版本升级可运行 `npm run release:prepare -- 2.0.0`）。该命令按 `a.b.c` 规则更新根目录 `version.json`（默认从 `c=99` 的下一版进位到 `b+1.0`），同步 `package.json`、`package-lock.json` 镜像字段。
 2. 本地只运行受影响的聚焦测试；本机有 Docker 时运行 `npm run preview:release` 验证候选镜像，不重复运行全量测试。
 3. 将候选提交推送到 `main`，等待日常 CI（静态检查和 `Exact Docker runtime`）全部通过。
 4. 在该已验证提交上创建并推送 annotated `vMAJOR.MINOR.PATCH` tag，触发发布流水线；其 `validate` 阶段对该候选只运行一次 `npm run check`，任何失败立即终止发版。
 5. 发布 workflow 构建带提交 SHA 和 runtime source fingerprint 的 ACR 候选镜像，以 digest 启动验证，再把同一 digest 提升为版本、`v` 前缀和 `latest` 标签；验证与提升之间不得重建。
 6. 确认 ACR 和 Docker Hub 标签均解析到已验证 digest，容器 `/api/version` 的版本、Git SHA、source fingerprint 一致。
-7. 发布 workflow 使用 GitHub 自动生成说明创建或更新非草稿 GitHub Release；只有镜像 workflow、两个仓库的标签验证与 GitHub Release 都成功后才算发布完成。
+7. 发布 workflow 在对应 tag 上读取 `docs/releases/vMAJOR.MINOR.PATCH.md`，用该更新日志创建或更新非草稿 GitHub Release；只有镜像 workflow、两个仓库的标签验证与 GitHub Release 都成功后才算发布完成。
 
 ### 镜像标签规则
 
@@ -1254,7 +1254,12 @@ data/announcements/announcement.md
 
 ### GitHub Release 说明
 
-正式发版由发布工作流使用 GitHub 自动生成说明创建或更新非草稿 GitHub Release；不得重新创建 `docs/releases/` 或要求本地发布说明文件。
+正式发版需在 `docs/releases/vMAJOR.MINOR.PATCH.md` 维护本次更新日志。该文件会同时用于：
+
+- 应用内更新日志：服务端 `/api/changelog` 读取 `docs/releases/`，Docker 镜像通过 `COPY docs/releases ./docs/releases` 提供该目录；
+- GitHub Release：发布 workflow checkout 对应 tag 后读取对应版本的更新日志文件，创建或更新非草稿 Release 正文。
+
+`docs/releases/` 仅用于发版更新日志，不要新增无关文档。
 
 ### 发布前检查
 
@@ -1271,6 +1276,7 @@ git diff --check
 COPY client ./client
 COPY server ./server
 COPY vendor ./vendor
+COPY docs/releases ./docs/releases
 ```
 
 ---

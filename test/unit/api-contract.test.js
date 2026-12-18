@@ -1,6 +1,8 @@
 const assert = require('assert');
+const path = require('path');
 
 const { createApp } = require('../../server/app');
+const { readReleaseNotes } = require('../../server/services/release-notes.service');
 const { createUsageRoutes } = require('../../server/api/routes/usage');
 const { sendJson, sendMethodNotAllowed } = require('../../server/http/response');
 
@@ -116,7 +118,11 @@ async function testApiContractCoreEndpointsKeepShape() {
     assert.strictEqual(changelog.res.status, 200);
     assertCorsJson(changelog);
     assert.ok(Array.isArray(changelog.json.releases));
-    assert.deepStrictEqual(changelog.json.releases, []);
+    assert.deepStrictEqual(
+      changelog.json.releases,
+      readReleaseNotes({ root: path.join(__dirname, '../..') }),
+      'the changelog endpoint must serve the repository release notes',
+    );
     const announcements = await request(baseUrl, '/api/announcements');
     assert.strictEqual(announcements.res.status, 200);
     assertCorsJson(announcements);

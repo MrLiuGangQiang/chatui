@@ -42,20 +42,20 @@ function testReleaseNotesAreOptionalAndVersionSorted() {
   }
 }
 
-function testReleaseNotesAreShippedAndUsedForGitHubRelease() {
+function testReleaseNotesRemainOptionalAndGitHubReleaseUsesGeneratedNotes() {
   const root = path.join(__dirname, '../..');
   const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
   assert.ok(dockerfile.includes('COPY docs/releases ./docs/releases'),
-    'Docker runtime must include release notes for /api/changelog');
-  assert.ok(workflow.includes('name: Checkout release notes'),
-    'GitHub Release must check out the release tag before reading its notes');
-  assert.ok(workflow.includes('const notesPath = `docs/releases/${tag}.md`;'),
-    'GitHub Release must read the versioned release notes file');
-  assert.ok(workflow.includes("const body = fs.readFileSync(notesPath, 'utf8').trim();"));
-  assert.ok(workflow.includes('body,'));
-  assert.ok(!workflow.includes('generate_release_notes: true'),
-    'GitHub Release must use the checked-in changelog instead of generated notes');
+    'Docker runtime must keep optional existing release notes for /api/changelog');
+  assert.ok(workflow.includes('generate_release_notes: true'),
+    'new GitHub Releases must use GitHub-generated notes');
+  assert.ok(!workflow.includes('name: Checkout release notes'),
+    'GitHub Release publishing must not require checked-in release notes');
+  assert.ok(!workflow.includes('docs/releases/${tag}.md'),
+    'GitHub Release publishing must not require a per-version docs file');
+  assert.ok(workflow.includes('getReleaseByTag') && workflow.includes('updateRelease') && workflow.includes('createRelease'),
+    'GitHub Release publishing must confirm an existing release or create a new one');
 }
 
 function testVersionChangelogIsWiredToTheVersionBadges() {
@@ -167,7 +167,7 @@ function testMobileModelSelectScrolling() {
 
 module.exports = [
   testReleaseNotesAreOptionalAndVersionSorted,
-  testReleaseNotesAreShippedAndUsedForGitHubRelease,
+  testReleaseNotesRemainOptionalAndGitHubReleaseUsesGeneratedNotes,
   testVersionChangelogIsWiredToTheVersionBadges,
   testVersionChangelogRendersMarkdownThroughTheSharedRenderer,
   testVersionChangelogMarksAllReleasesRead,

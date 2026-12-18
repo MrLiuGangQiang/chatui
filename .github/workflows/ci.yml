@@ -37,8 +37,11 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Run project checks
-        run: npm run check
+      - name: Run static checks
+        run: |
+          npm run check:project
+          npm run check:architecture
+          npm run check:syntax
 
   docker-build:
     name: Exact Docker runtime

@@ -116,10 +116,10 @@ function testCapabilityRegistryAppliesNegationAndLongestOverlapSemantics() {
     operation: 'text_to_image',
     input: '生成一张猫，不要高质量',
   });
-  assert.strictEqual(underspecifiedNegative.arguments, null, 'a negative directive with multiple valid alternatives must clarify instead of falling back to auto');
+  assert.strictEqual(underspecifiedNegative.arguments, null, 'a negative directive with multiple valid alternatives must fail closed instead of falling back to auto');
   assert.strictEqual(underspecifiedNegative.conflicts[0].name, 'quality');
-  assert.ok(!/自动/.test(capabilities.clarificationQuestion(underspecifiedNegative)),
-    'a clarification for an exclusion must not suggest auto, which could select an excluded value');
+  assert.ok(!/自动/.test(capabilities.executionArgumentError(underspecifiedNegative)),
+    'an exclusion error must not suggest auto, which could select an excluded value');
 
   const contradictoryBackground = capabilities.resolveExecutionArguments({
     operation: 'text_to_image',
@@ -127,11 +127,6 @@ function testCapabilityRegistryAppliesNegationAndLongestOverlapSemantics() {
   });
   assert.strictEqual(contradictoryBackground.arguments, null);
   assert.deepStrictEqual(contradictoryBackground.conflicts[0].values, ['opaque', 'white', 'black']);
-  assert.deepStrictEqual(
-    capabilities.choicesForArgument('background', contradictoryBackground.conflicts[0].values).map(choice => choice.value),
-    ['opaque', 'white', 'black'],
-    'contradictory clarification must not re-offer the explicitly excluded value',
-  );
 
   const fullyExcludedBackground = capabilities.resolveExecutionArguments({
     operation: 'text_to_image',
@@ -139,12 +134,7 @@ function testCapabilityRegistryAppliesNegationAndLongestOverlapSemantics() {
   });
   assert.strictEqual(fullyExcludedBackground.arguments, null);
   assert.deepStrictEqual(fullyExcludedBackground.conflicts[0].values, ['white', 'black']);
-  assert.deepStrictEqual(
-    capabilities.choicesForArgument('background', fullyExcludedBackground.conflicts[0].values).map(choice => choice.value),
-    ['white', 'black'],
-    'clarification must not re-offer values that the user explicitly excluded',
-  );
-  assert.ok(/请选择未被排除|没有可用/.test(capabilities.clarificationQuestion(fullyExcludedBackground)));
+  assert.ok(/请选择未被排除|没有可用/.test(capabilities.executionArgumentError(fullyExcludedBackground)));
 }
 
 function testCapabilityRegistryNormalizesFullWidthSyntaxWithoutTurningDimensionsIntoArguments() {
@@ -163,7 +153,7 @@ function testCapabilityRegistryFailsClosedOnConflictingParameters() {
   });
   assert.strictEqual(result.arguments, null);
   assert.strictEqual(result.conflicts[0].name, 'quality');
-  assert.ok(capabilities.clarificationQuestion(result).length > 0);
+  assert.ok(capabilities.executionArgumentError(result).length > 0);
 }
 
 function testCapabilityRegistryEnforcesOperationBindingSemantics() {

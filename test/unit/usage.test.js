@@ -81,9 +81,10 @@ function testUsageStatsFrontendHelpers() {
 }
 
 function testFeedbackContentKeepsAuthoritativeModelsWithinLengthLimit() {
-  const content = feedbackContent.feedbackWithModelContext('x'.repeat(4000), { routeModel: 'route-model', chatModel: 'chat-model' });
+  const content = feedbackContent.feedbackWithModelContext('x'.repeat(4000), { chatModel: 'chat-model' });
   assert.strictEqual(content.length, feedbackContent.MAX_FEEDBACK_LENGTH);
-  assert.ok(content.endsWith('意图模型：route-model\n聊天模型：chat-model'));
+  assert.ok(content.endsWith('聊天模型：chat-model'));
+  assert.ok(!content.includes('意图模型'));
 }
 
 
@@ -118,11 +119,12 @@ function testUsageStatsModuleLoadsWithCommonJsFacade() {
     assert.strictEqual(typeof usageStats.renderRanking, 'function');
     assert.strictEqual(typeof usageStats.renderDepartmentUsers, 'function');
     assert.strictEqual(usageStats.feedbackContentFromFields({ problem: '会话未切换', reproduction: '点击另一会话', expected: '应切换会话' }), '【问题描述】\n会话未切换\n\n【复现描述】\n点击另一会话\n\n【期望结果】\n应切换会话');
-    const draft = usageStats.feedbackDraft('', { routeModel: '', chatModel: 'chat-main' });
-    assert.strictEqual(draft, '【问题描述】\n\n【复现描述】\n\n【期望结果】\n\n【模型信息（自动填写）】\n意图模型：chat-main（跟随聊天模型）\n聊天模型：chat-main');
-    const updated = usageStats.feedbackDraft(draft.replace('【问题描述】', '【问题描述】\n移动端点击会话没有切换'), { routeModel: 'route-new', chatModel: 'chat-new' });
+    const draft = usageStats.feedbackDraft('', { chatModel: 'chat-main' });
+    assert.strictEqual(draft, '【问题描述】\n\n【复现描述】\n\n【期望结果】\n\n【模型信息（自动填写）】\n聊天模型：chat-main');
+    const updated = usageStats.feedbackDraft(draft.replace('【问题描述】', '【问题描述】\n移动端点击会话没有切换'), { chatModel: 'chat-new' });
     assert.ok(updated.includes('移动端点击会话没有切换'));
-    assert.ok(updated.includes('意图模型：route-new') && updated.includes('聊天模型：chat-new'));
+    assert.ok(updated.includes('聊天模型：chat-new'));
+    assert.ok(!updated.includes('意图模型'));
     assert.strictEqual((updated.match(/【模型信息（自动填写）】/g) || []).length, 1, 'refreshing a draft must replace the automatic model block');
   } finally {
     delete require.cache[usageStatsPath];
@@ -146,8 +148,7 @@ async function testDingTalkFeedbackSenderContracts() {
     fetchImpl: async (url, init) => { calls.push({ url, init }); return { ok: true, json: async () => ({ errcode: 0 }) }; },
     now: () => 0,
   });
-  assert.strictEqual(await sender.send('【问题描述】\n页面打不开\n\n【复现描述】\n打开首页即可复现\n\n【期望结果】\n页面应正常打开\n\n【模型信息（自动填写）】\n意图模型：伪造值  ', {
-    routeModel: 'route-model',
+  assert.strictEqual(await sender.send('【问题描述】\n页面打不开\n\n【复现描述】\n打开首页即可复现\n\n【期望结果】\n页面应正常打开\n\n【模型信息（自动填写）】\n聊天模型：伪造值  ', {
     chatModel: 'chat-model',
   }), true);
   assert.strictEqual(calls.length, 1);
@@ -156,7 +157,8 @@ async function testDingTalkFeedbackSenderContracts() {
   assert.ok(delivered.includes('#### 2. 复现描述\n打开首页即可复现'));
   assert.ok(delivered.includes('#### 3. 期望结果\n页面应正常打开'));
   assert.ok(delivered.includes('#### 模型信息'));
-  assert.ok(delivered.includes('意图模型：`route-model`') && delivered.includes('聊天模型：`chat-model`'));
+  assert.ok(delivered.includes('聊天模型：`chat-model`'));
+  assert.ok(!delivered.includes('意图模型'));
   assert.ok(!delivered.includes('伪造值'), 'server-normalized model context must replace user-edited model text');
   await assert.rejects(sender.send('   '), err => err.code === 'INVALID_FEEDBACK');
   const unavailable = dingTalkFeedback.createDingTalkFeedbackSender({ accessToken: '' });
@@ -201,10 +203,10 @@ function testUsageStatsScriptsLoadInExpectedOrder() {
   const viewIndex = index.indexOf('client/features/usage-stats/view-helpers.js');
   const uiIndex = index.indexOf('client/ui/usage-stats.js');
   assert.ok(serviceIndex > -1 && rangesIndex > -1 && rangesIndex < viewIndex && formatIndex > serviceIndex && authIndex > formatIndex && viewIndex > authIndex && uiIndex > viewIndex, 'usage stats scripts should load shared ranges before view helpers, then UI');
-  assert.ok(index.includes('client/services/usage-stats.js?v=1.2.79-feedback-reason'), 'feedback rejection reasons should ship with a fresh service cache version');
+  assert.ok(index.includes('client/services/usage-stats.js?v=1.2.80-chat-model-only'), 'feedback rejection reasons should ship with a fresh service cache version');
   assert.ok(index.includes('client/ui/usage-stats.js?v=1.3.5-outside-dismiss'), 'feedback form should ship with a fresh UI cache version');
   assert.ok(ui.includes('问题描述') && ui.includes('复现描述') && ui.includes('期望结果') && ui.includes('正在调用模型审核反馈内容'), 'feedback UI should present the three required sections and the model-review stage');
-  assert.ok(ui.includes('【模型信息（自动填写）】') && ui.includes('意图模型：') && ui.includes('聊天模型：'), 'feedback UI should include the automatic model context');
+  assert.ok(ui.includes('【模型信息（自动填写）】') && ui.includes('聊天模型：') && !ui.includes('意图模型：'), 'feedback UI should include only the automatic chat model context');
   assert.ok(ui.includes('id="usageStatsIconGradient"') && ui.includes('class="usage-stats-pulse"'), 'the usage launcher must use the neon dashboard icon');
   assert.ok(ui.includes('stop-color="#60a5fa"') && ui.includes('stop-color="#8b5cf6"') && !ui.includes('stop-color="#34d399"'), 'the usage launcher gradient should match the blue-cyan-violet entry palette');
   assert.ok(ui.includes('id="usageFeedbackIconGradient"') && ui.includes('class="usage-feedback-wave"'), 'the feedback launcher must use the neon waveform icon');
@@ -361,23 +363,13 @@ function testConfigPublicConfigReader() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-public-config-'));
   fs.mkdirSync(path.join(root, 'config'));
   const readPublicConfig = createPublicConfigReader({ root, contextWindowTokens: 123456 });
-  assert.deepStrictEqual(readPublicConfig(), { ui: {}, features: {}, context: { windowTokens: 123456, summarizeOmitted: false, intentPipelineDeadlineMs: 300000 } });
+  assert.deepStrictEqual(readPublicConfig(), { ui: {}, features: {}, context: { windowTokens: 123456, summarizeOmitted: false } });
   fs.writeFileSync(path.join(root, 'config', 'public.json'), JSON.stringify({ ui: { theme: 'flat' }, features: { usage: true }, context: { other: 'keep' }, ignored: true }));
-  assert.deepStrictEqual(readPublicConfig(), { ui: { theme: 'flat' }, features: { usage: true }, context: { other: 'keep', windowTokens: 123456, summarizeOmitted: false, intentPipelineDeadlineMs: 300000 } });
+  assert.deepStrictEqual(readPublicConfig(), { ui: { theme: 'flat' }, features: { usage: true }, context: { other: 'keep', windowTokens: 123456, summarizeOmitted: false } });
   fs.writeFileSync(path.join(root, 'config', 'public.json'), '[]');
-  assert.deepStrictEqual(readPublicConfig(), { ui: {}, features: {}, context: { windowTokens: 123456, summarizeOmitted: false, intentPipelineDeadlineMs: 300000 } });
+  assert.deepStrictEqual(readPublicConfig(), { ui: {}, features: {}, context: { windowTokens: 123456, summarizeOmitted: false } });
 }
 
-
-function testConfigPublicConfigReaderExposesConfiguredIntentDeadline() {
-  const fs2 = require('fs');
-  const os2 = require('os');
-  const path2 = require('path');
-  const root = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'chatui-public-config-deadline-'));
-  fs2.mkdirSync(path2.join(root, 'config'));
-  const readPublicConfig = createPublicConfigReader({ root, contextWindowTokens: 1000, intentPipelineDeadlineMs: 180000 });
-  assert.strictEqual(readPublicConfig().context.intentPipelineDeadlineMs, 180000);
-}
 
 async function testUsagePanelsDismissOnOutsidePointerDown() {
   const fs = require('fs');
@@ -388,7 +380,6 @@ async function testUsagePanelsDismissOnOutsidePointerDown() {
     <button id="outsideTarget" type="button">outside</button>
     <input id="apiKey" />
     <input id="chatModel" />
-    <input id="routeModel" />
   </body></html>`, { url: 'https://chatui.test' });
   const previousWindow = global.window;
   const previousDocument = global.document;
@@ -460,6 +451,5 @@ module.exports = [
   testUsageServiceOptimizesDepartmentExportWithBulkUsers,
   testUsageServiceOverviewCombinesPersonalAndRanking,
   testConfigPublicConfigReader,
-  testConfigPublicConfigReaderExposesConfiguredIntentDeadline,
   testConfigPublicConfigReaderExposesSummarizeToggle,
 ];

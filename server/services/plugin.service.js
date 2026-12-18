@@ -1,14 +1,25 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { Agent } = require('undici');
 const { createPublicLookup, assertResolvedUpstreamUrl, privateUpstreamAllowed } = require('../security/url-policy');
 const pluginContract = require('../../shared/plugin-contract');
 const { withChatuiUserAgent } = require('../proxy/headers');
 
 const DEFAULT_TIMEOUT_MS = 30 * 1000;
+const DEFAULT_DISCOVERY_TIMEOUT_MS = 10 * 1000;
+const DEFAULT_DISCOVERY_REFRESH_TIMEOUT_MS = 30 * 1000;
+const DEFAULT_DISCOVERY_CONCURRENCY = 4;
+const MAX_DISCOVERY_PAGES = 1024;
 const MAX_RESULT_BYTES = 512 * 1024;
+// Tool calls may carry inline images that are discarded before entering the
+// model context. Read a bounded transport envelope separately so a 700 KiB
+// ticket with screenshots is not rejected before the 512 KiB text cap applies.
+const MAX_TOOL_CALL_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
+const DEFAULT_ROUTING_METADATA_LOCAL_TTL_MS = 5 * 60 * 1000;
 const dispatcher = new Agent({ connect: { lookup: createPublicLookup({ allowPrivate: false }) } });
 
 function pluginError(message, code = 'PLUGIN_REQUEST_FAILED', statusCode = 502) {
@@ -18,21 +29,205 @@ function pluginError(message, code = 'PLUGIN_REQUEST_FAILED', statusCode = 502) 
   return error;
 }
 
-function readConfig({ filePath, fsImpl = fs } = {}) {
-  if (!filePath) return { schemaVersion: pluginContract.SCHEMA_VERSION, plugins: [] };
+function emptyInternalConfig() {
+  return { schemaVersion: pluginContract.SCHEMA_VERSION, plugins: [] };
+}
+
+function configInvalidError() {
+  return pluginError('MCP 配置文件格式无效，请修复或导入标准配置', 'MCP_CONFIG_INVALID', 409);
+}
+
+function readRawConfig({ filePath, fsImpl = fs } = {}) {
+  if (!filePath) {
+    return { exists: false, config: { mcpServers: {} }, normalized: emptyInternalConfig(), error: null };
+  }
   try {
     const stat = fsImpl.statSync(filePath);
-    if (!stat.isFile() || stat.size > pluginContract.MAX_CONFIG_BYTES) return { schemaVersion: pluginContract.SCHEMA_VERSION, plugins: [] };
-    const parsed = JSON.parse(fsImpl.readFileSync(filePath, 'utf8'));
-    return pluginContract.normalizePluginConfig(parsed) || { schemaVersion: pluginContract.SCHEMA_VERSION, plugins: [] };
-  } catch {
-    return { schemaVersion: pluginContract.SCHEMA_VERSION, plugins: [] };
+    if (!stat.isFile() || stat.size > pluginContract.MAX_CONFIG_BYTES) {
+      return { exists: true, config: null, normalized: emptyInternalConfig(), error: configInvalidError() };
+    }
+    const text = fsImpl.readFileSync(filePath, 'utf8');
+    const parsed = text.trim() ? JSON.parse(text) : { mcpServers: {} };
+    const normalized = pluginContract.normalizePluginConfig(parsed);
+    if (!normalized) {
+      return { exists: true, config: null, normalized: emptyInternalConfig(), error: configInvalidError() };
+    }
+    return { exists: true, config: parsed, normalized, error: null };
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { exists: false, config: { mcpServers: {} }, normalized: emptyInternalConfig(), error: null };
+    }
+    return { exists: true, config: null, normalized: emptyInternalConfig(), error: configInvalidError() };
   }
 }
 
-function bearerToken(auth = {}) {
-  if (auth?.type !== 'bearer') return '';
-  return String(process.env[auth.env] || '').trim();
+function readConfig({ filePath, fsImpl = fs } = {}) {
+  const raw = readRawConfig({ filePath, fsImpl });
+  if (raw.error) throw raw.error;
+  return raw.normalized;
+}
+
+function writeRawConfig({ filePath, config, fsImpl = fs } = {}) {
+  if (!filePath) throw pluginError('MCP 配置保存路径未配置', 'MCP_CONFIG_PATH_MISSING', 500);
+  const text = `${JSON.stringify(config, null, 2)}\n`;
+  if (Buffer.byteLength(text, 'utf8') > pluginContract.MAX_CONFIG_BYTES) {
+    throw pluginError('MCP 配置过大，请减少服务或请求头数量', 'MCP_CONFIG_TOO_LARGE', 400);
+  }
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
+    fsImpl.writeFileSync(tempPath, text, { encoding: 'utf8', mode: 0o600 });
+    fsImpl.renameSync(tempPath, filePath);
+  } catch (error) {
+    try { fsImpl.unlinkSync(tempPath); } catch {}
+    throw pluginError('MCP 配置保存失败，请检查服务端写入权限', 'MCP_CONFIG_WRITE_FAILED', 500);
+  }
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeTokenInput(value = '') {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const match = raw.match(/^Bearer(?:\s+([\s\S]+))?$/i);
+  return String(match ? match[1] || '' : raw).trim();
+}
+
+function existingPluginToken(plugin) {
+  if (!plugin || !plugin.auth) return '';
+  if (plugin.auth.type === 'client') return String(plugin.auth.testToken || '').trim();
+  if (plugin.auth.type === 'server' || plugin.auth.type === 'client-first') return String(plugin.auth.token || '').trim();
+  return '';
+}
+
+function adminValidationError(message, code = 'MCP_SERVER_INVALID') {
+  return pluginError(message, code, 400);
+}
+
+function buildRawServer(input, existingPlugin = null) {
+  if (!isPlainObject(input)) throw adminValidationError('MCP 服务配置必须是对象');
+  const id = pluginContract.serverId(input.id);
+  if (!id) throw adminValidationError('服务标识无效，请使用字母开头的 2-64 位小写字母、数字、- 或 _', 'MCP_SERVER_ID_INVALID');
+  const label = String(input.label ?? '').trim().slice(0, 80) || id;
+  const hasBusinessInput = Object.prototype.hasOwnProperty.call(input, 'businessDescription')
+    || Object.prototype.hasOwnProperty.call(input, 'businessScope');
+  const businessDescription = hasBusinessInput
+    ? pluginContract.normalizeServerBusinessDescription(input)
+    : pluginContract.normalizeBusinessDescription(existingPlugin?.businessDescription);
+  let toolsDefaultEnabled;
+  if (Object.prototype.hasOwnProperty.call(input, 'toolsDefaultEnabled')) {
+    if (typeof input.toolsDefaultEnabled !== 'boolean') {
+      throw adminValidationError('工具默认开启设置必须是布尔值', 'MCP_SERVER_TOOLS_DEFAULT_INVALID');
+    }
+    toolsDefaultEnabled = input.toolsDefaultEnabled;
+  } else {
+    toolsDefaultEnabled = existingPlugin?.toolsDefaultEnabled !== false;
+  }
+  const url = String(input.url ?? '').trim();
+  if (!/^https:\/\/[^\s]+$/i.test(url)) throw adminValidationError('MCP 地址必须是 HTTPS URL', 'MCP_SERVER_URL_INVALID');
+  const enabled = input.enabled !== false;
+
+  const existingMode = existingPlugin?.auth?.type || '';
+  let authMode = String(input.authMode ?? '').trim().toLowerCase();
+  if (!authMode) authMode = existingMode || (normalizeTokenInput(input.token) ? 'server' : 'none');
+  if (!['server', 'client', 'client-first', 'none'].includes(authMode)) {
+    throw adminValidationError('鉴权方式只能是服务端鉴权、客户端鉴权、客户端鉴权优先或无鉴权', 'MCP_SERVER_AUTH_MODE_INVALID');
+  }
+
+  const rawInputToken = String(input.token ?? '').trim();
+  const inputToken = normalizeTokenInput(rawInputToken);
+  if (/^Bearer$/i.test(rawInputToken) || inputToken.length > 4096 || /\s/.test(inputToken)) {
+    throw adminValidationError('Token 格式无效，请填写不含空白的 Bearer Token', 'MCP_SERVER_TOKEN_INVALID');
+  }
+  const token = authMode === 'none' ? '' : (inputToken || existingPluginToken(existingPlugin));
+  if (authMode !== 'none' && !token) {
+    throw adminValidationError('请填写该 MCP 服务的 Token', 'MCP_SERVER_TOKEN_REQUIRED');
+  }
+
+  let extraHeaders;
+  if (Object.prototype.hasOwnProperty.call(input, 'extraHeaders')) {
+    const normalizedHeaders = pluginContract.normalizeHeaders(input.extraHeaders ?? {});
+    if (!normalizedHeaders) {
+      throw adminValidationError('额外请求头无效，请填写合法 HTTP Header 名称和值', 'MCP_SERVER_HEADERS_INVALID');
+    }
+    if (Object.keys(normalizedHeaders).some(name => name.toLowerCase() === 'authorization')) {
+      throw adminValidationError('请在 Token 字段配置 Authorization，不要在额外请求头中重复填写', 'MCP_SERVER_HEADERS_INVALID');
+    }
+    extraHeaders = normalizedHeaders;
+  } else {
+    extraHeaders = existingPlugin?.extraHeaders ? { ...existingPlugin.extraHeaders } : {};
+  }
+
+  const headers = { ...extraHeaders };
+  if (authMode !== 'none') headers.Authorization = `Bearer ${token}`;
+  if (Object.keys(headers).length > pluginContract.MAX_HEADERS) {
+    throw adminValidationError('请求头总数不能超过 16 个', 'MCP_SERVER_HEADERS_INVALID');
+  }
+
+  const raw = { type: 'http', url };
+  if (label && label !== id) raw.label = label;
+  if (businessDescription) raw.businessDescription = businessDescription;
+  if (toolsDefaultEnabled === false) raw.toolsDefaultEnabled = false;
+  if (enabled === false) raw.enabled = false;
+  if (authMode !== 'server') raw.authMode = authMode;
+  if (Object.keys(headers).length) raw.headers = headers;
+  return { id, raw };
+}
+
+function mcpTestFailure(error) {
+  const errorCode = String(error?.code || '');
+  if (error?.name === 'AbortError' || ['ABORT_ERR', 'PLUGIN_TIMEOUT', 'MCP_DISCOVERY_TIMEOUT', 'MCP_DISCOVERY_ABORTED'].includes(errorCode)) {
+    return { code: 'MCP_TEST_TIMEOUT', message: '连接超时，请检查 MCP 地址或网络是否可达' };
+  }
+  const safeCodes = new Set([
+    'MCP_AUTH_FAILED',
+    'MCP_ADDRESS_BLOCKED',
+    'MCP_REDIRECT_INVALID',
+    'MCP_RESPONSE_INVALID',
+    'MCP_HTTP_ERROR',
+    'MCP_TOOL_ERROR',
+    'MCP_TOOL_LIST_INVALID',
+    'MCP_TOOL_SCHEMA_INVALID',
+    'MCP_DISCOVERY_PAGE_LIMIT',
+    'MCP_DISCOVERY_PAGE_TOO_LARGE',
+    'MCP_DISCOVERY_CURSOR_LOOP',
+    'PLUGIN_RESULT_TOO_LARGE',
+  ]);
+  const code = String(error?.code || 'MCP_TEST_FAILED');
+  if (safeCodes.has(code) && error?.message) {
+    return { code, message: String(error.message) };
+  }
+  return { code: 'MCP_TEST_FAILED', message: '连接失败，请检查 MCP 地址、网络或 Token' };
+}
+
+function authToken(auth = {}, { mode = 'server' } = {}) {
+  if (!auth || auth.type === 'none') return '';
+  if (auth.type === 'client') return mode === 'discovery' ? String(auth.testToken || '').trim() : '';
+  if (auth.type === 'client-first' || auth.type === 'server') return String(auth.token || '').trim();
+  return '';
+}
+
+function normalizeClientTokens(value = {}) {
+  if (value === undefined || value === null) return {};
+  if (!isPlainObject(value)) throw pluginError('插件客户端 Token 无效，请重新设置后重试', 'PLUGIN_CLIENT_TOKEN_INVALID', 400);
+  const entries = Object.entries(value);
+  if (entries.length > pluginContract.MAX_MCP_SERVERS) throw pluginError('插件客户端 Token 过多，请重新设置后重试', 'PLUGIN_CLIENT_TOKEN_INVALID', 400);
+  const tokens = {};
+  for (const [connectionId, rawToken] of entries) {
+    const key = String(connectionId || '').trim();
+    const token = normalizeTokenInput(rawToken);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(key) || !token || token.length > 4096 || /\s/.test(token)) {
+      throw pluginError('插件客户端 Token 无效，请重新设置后重试', 'PLUGIN_CLIENT_TOKEN_INVALID', 400);
+    }
+    tokens[key] = token;
+  }
+  return tokens;
+}
+
+function tokenFingerprint(token = '') {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex').slice(0, 16);
 }
 
 async function safeFetch(url, options = {}, fetchImpl = fetch, assertUrlImpl = assertResolvedUpstreamUrl) {
@@ -57,9 +252,10 @@ async function safeFetch(url, options = {}, fetchImpl = fetch, assertUrlImpl = a
   throw pluginError('插件地址重定向次数过多', 'PLUGIN_REDIRECT_INVALID');
 }
 
-async function readBoundedText(response) {
+async function readBoundedText(response, maxBytes = MAX_RESULT_BYTES) {
+  const limit = Math.max(1, Number(maxBytes) || MAX_RESULT_BYTES);
   const declared = Number(response.headers.get('content-length') || 0);
-  if (Number.isFinite(declared) && declared > MAX_RESULT_BYTES) {
+  if (Number.isFinite(declared) && declared > limit) {
     try { response.body?.cancel?.(); } catch {}
     throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
   }
@@ -72,7 +268,7 @@ async function readBoundedText(response) {
     const { done, value } = await reader.read();
     if (done) break;
     received += value?.byteLength || 0;
-    if (received > MAX_RESULT_BYTES) {
+    if (received > limit) {
       try { await reader.cancel(); } catch {}
       throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
     }
@@ -81,43 +277,201 @@ async function readBoundedText(response) {
   return text + decoder.decode();
 }
 
-async function parsePluginResponse(response) {
-  const text = await readBoundedText(response);
-  if (!text.trim()) return {};
-  try { return JSON.parse(text); } catch { return { content: text.slice(0, MAX_RESULT_BYTES) }; }
+function responseContentType(response) {
+  const headers = response?.headers;
+  if (!headers) return '';
+  if (typeof headers.get === 'function') return String(headers.get('content-type') || '').toLowerCase();
+  const key = Object.keys(headers).find(name => name.toLowerCase() === 'content-type');
+  return key ? String(headers[key] || '').toLowerCase() : '';
 }
 
-function httpPath(tool, args = {}) {
-  const pathKeys = new Set();
-  const path = String(tool.path || '').replace(/\{([A-Za-z0-9_]+)\}/g, (_match, key) => {
-    const value = args[key];
-    if (!['string', 'number', 'boolean'].includes(typeof value)) {
-      throw pluginError(`路径参数 ${key} 缺失或类型无效`, 'PLUGIN_ARGUMENT_INVALID', 400);
-    }
-    pathKeys.add(key);
-    return encodeURIComponent(String(value));
-  });
-  return { path, pathKeys };
+function isMcpRpcResponse(item) {
+  return isPlainObject(item)
+    && Object.prototype.hasOwnProperty.call(item, 'id')
+    && (Object.prototype.hasOwnProperty.call(item, 'result') || Object.prototype.hasOwnProperty.call(item, 'error'));
 }
 
-function httpQuery(tool, args = {}, pathKeys = new Set()) {
-  if (tool.method !== 'GET') return '';
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(args || {})) {
-    if (pathKeys.has(key) || value === undefined || value === null) continue;
-    if (Array.isArray(value) || typeof value === 'object') query.set(key, JSON.stringify(value));
-    else query.set(key, String(value));
+function selectMcpMessage(candidates = [], requestId = '') {
+  if (!candidates.length) return {};
+  const expectedId = String(requestId || '');
+  if (expectedId) {
+    return candidates.find(item => isMcpRpcResponse(item) && String(item.id) === expectedId) || {};
   }
-  const text = query.toString();
-  return text ? `?${text}` : '';
+  const responses = candidates.filter(isMcpRpcResponse);
+  if (responses.length) return responses[responses.length - 1];
+  const errored = candidates.find(item => isPlainObject(item) && item.error !== undefined && item.error !== null);
+  return errored || candidates[candidates.length - 1];
+}
+
+function parseMcpJson(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw pluginError('MCP 服务返回了无法解析的 JSON-RPC 响应', 'MCP_RESPONSE_INVALID', 502);
+  }
+}
+
+function mcpSseData(block = '') {
+  return String(block || '').split(/\r?\n/)
+    .filter(line => line.startsWith('data:'))
+    .map(line => line.slice(5).replace(/^ /, ''))
+    .join('\n')
+    .trim();
+}
+
+function parseMcpMessage(text = '', requestId = '') {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return {};
+  const candidates = [];
+  if (trimmed.startsWith('{')) {
+    const parsed = parseMcpJson(trimmed);
+    if (isPlainObject(parsed)) candidates.push(parsed);
+  } else {
+    for (const block of trimmed.split(/\r?\n\r?\n/)) {
+      const data = mcpSseData(block);
+      if (!data || data === '[DONE]') continue;
+      const parsed = parseMcpJson(data);
+      if (isPlainObject(parsed)) candidates.push(parsed);
+    }
+  }
+  return selectMcpMessage(candidates, requestId);
+}
+
+async function readMcpRpcMessage(response, requestId = '', { maxBytes = MAX_RESULT_BYTES } = {}) {
+  const limit = Math.max(1, Number(maxBytes) || MAX_RESULT_BYTES);
+  if (!responseContentType(response).includes('text/event-stream')) {
+    return parseMcpMessage(await readBoundedText(response, limit), requestId);
+  }
+  const reader = response.body?.getReader?.();
+  if (!reader) return {};
+  const decoder = new TextDecoder();
+  const candidates = [];
+  let buffer = '';
+  let received = 0;
+  const processBlock = block => {
+    const data = mcpSseData(block);
+    if (!data || data === '[DONE]') return null;
+    const parsed = parseMcpJson(data);
+    if (!isPlainObject(parsed)) return null;
+    if (isMcpRpcResponse(parsed) && String(parsed.id) === String(requestId || '')) return parsed;
+    candidates.push(parsed);
+    return null;
+  };
+  let streamEnded = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        streamEnded = true;
+        break;
+      }
+      received += Number(value?.byteLength) || 0;
+      if (received > limit) {
+        try { await reader.cancel(); } catch {}
+        throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+      for (const block of blocks) {
+        const matched = processBlock(block);
+        if (matched) return matched;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const matched = processBlock(buffer);
+      if (matched) return matched;
+    }
+    return selectMcpMessage(candidates, requestId);
+  } finally {
+    if (!streamEnded) {
+      try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+    }
+    try { reader.releaseLock?.(); } catch {}
+  }
+}
+
+function truncateUtf8(value, maxBytes = MAX_RESULT_BYTES) {
+  const text = String(value ?? '');
+  const total = Buffer.byteLength(text, 'utf8');
+  if (total <= maxBytes) return text;
+  const marker = `\n[工具输出已截断：原始 ${total} 字节]`;
+  let budget = Math.max(0, maxBytes - Buffer.byteLength(marker, 'utf8'));
+  let result = '';
+  let used = 0;
+  for (const character of text) {
+    const size = Buffer.byteLength(character, 'utf8');
+    if (used + size > budget) break;
+    result += character;
+    used += size;
+  }
+  return result + marker;
 }
 
 function normalizeResult(value) {
-  if (typeof value === 'string') return value.slice(0, MAX_RESULT_BYTES);
+  if (typeof value === 'string') {
+    if (!value.trim()) throw pluginError('MCP 工具没有返回可用内容', 'MCP_RESPONSE_INVALID', 502);
+    return truncateUtf8(value);
+  }
+  let serialized;
   try {
-    return JSON.stringify(value).slice(0, MAX_RESULT_BYTES);
+    serialized = JSON.stringify(value);
   } catch {
-    return String(value || '').slice(0, MAX_RESULT_BYTES);
+    throw pluginError('MCP 工具返回结果无法序列化', 'MCP_RESPONSE_INVALID', 502);
+  }
+  if (typeof serialized !== 'string' || !serialized.trim()) {
+    throw pluginError('MCP 工具没有返回可用内容', 'MCP_RESPONSE_INVALID', 502);
+  }
+  return truncateUtf8(serialized);
+}
+
+function boundedOption(value, fallback, min, max) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(number)));
+}
+
+async function requestWithTimeout(run, {
+  timeoutMs,
+  signal = null,
+  timeoutCode = 'PLUGIN_TIMEOUT',
+  abortedCode = 'PLUGIN_ABORTED',
+} = {}) {
+  if (signal?.aborted) throw pluginError('插件请求已取消', abortedCode, 499);
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer = null;
+  let onAbort = null;
+  const abortPromise = new Promise((_, reject) => {
+    if (!signal) return;
+    onAbort = () => {
+      controller.abort();
+      const error = pluginError('插件请求已取消', abortedCode, 499);
+      error.name = 'AbortError';
+      error.cancelled = true;
+      reject(error);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(pluginError('插件请求超时', timeoutCode, 504));
+    }, timeoutMs);
+  });
+  const work = Promise.resolve().then(() => run(controller.signal));
+  work.catch(() => {});
+  try {
+    return await Promise.race([work, timeoutPromise, abortPromise]);
+  } catch (error) {
+    if (timedOut) throw pluginError('插件请求超时', timeoutCode, 504);
+    if (signal?.aborted) throw pluginError('插件请求已取消', abortedCode, 499);
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -126,12 +480,70 @@ function createPluginService(options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const configPath = options.configPath || '';
   const timeoutMs = Math.max(1000, Math.min(Number(options.timeoutMs || DEFAULT_TIMEOUT_MS), 120000));
+  const discoveryTimeoutMs = boundedOption(options.discoveryTimeoutMs, DEFAULT_DISCOVERY_TIMEOUT_MS, 1000, 120000);
+  const discoveryRefreshTimeoutMs = boundedOption(
+    options.discoveryRefreshTimeoutMs,
+    DEFAULT_DISCOVERY_REFRESH_TIMEOUT_MS,
+    1000,
+    120000,
+  );
+  const discoveryConcurrency = boundedOption(
+    options.discoveryConcurrency,
+    DEFAULT_DISCOVERY_CONCURRENCY,
+    1,
+    8,
+  );
+  const discoveryTtlMs = Math.max(0, Number(options.discoveryTtlMs ?? 60 * 1000));
+  const localTtlOption = Number(options.routingMetadataLocalTtlMs ?? DEFAULT_ROUTING_METADATA_LOCAL_TTL_MS);
+  const routingMetadataLocalTtlMs = Number.isFinite(localTtlOption)
+    ? Math.max(0, localTtlOption)
+    : DEFAULT_ROUTING_METADATA_LOCAL_TTL_MS;
+  const cache = options.cache || null;
   const mcpSessions = new Map();
-  let currentConfig = pluginContract.normalizePluginConfig(options.initialConfig)
-    || readConfig({ filePath: configPath, fsImpl: options.fsImpl });
+  const discoveryCache = new Map();
+  let discoveryRefreshPromise = null;
+  let routingMetadataLocal = null;
+  let configError = null;
+  let currentConfig = emptyInternalConfig();
+  if (options.initialConfig !== undefined) {
+    const initial = pluginContract.normalizePluginConfig(options.initialConfig);
+    if (initial) currentConfig = initial;
+    else configError = configInvalidError();
+  } else {
+    try {
+      currentConfig = readConfig({ filePath: configPath, fsImpl: options.fsImpl });
+    } catch (error) {
+      configError = error;
+    }
+  }
+  for (const plugin of currentConfig.plugins) {
+    if (plugin.type === 'mcp') plugin.availability = 'unavailable';
+  }
+
+  function invalidateRoutingMetadataCache() {
+    routingMetadataLocal = null;
+  }
 
   function reload() {
-    currentConfig = readConfig({ filePath: configPath, fsImpl: options.fsImpl });
+    try {
+      currentConfig = readConfig({ filePath: configPath, fsImpl: options.fsImpl });
+      configError = null;
+    } catch (error) {
+      currentConfig = emptyInternalConfig();
+      configError = error;
+      discoveryCache.clear();
+      mcpSessions.clear();
+      discoveryRefreshPromise = null;
+      invalidateRoutingMetadataCache();
+      throw error;
+    }
+    for (const plugin of currentConfig.plugins) {
+      if (plugin.type === 'mcp') plugin.availability = 'unavailable';
+    }
+    discoveryCache.clear();
+    mcpSessions.clear();
+    discoveryRefreshPromise = null;
+    invalidateRoutingMetadataCache();
     return publicPlugins();
   }
 
@@ -145,7 +557,7 @@ function createPluginService(options = {}) {
   }
 
   function resolveSelectedTools(toolIds = []) {
-    const requested = (Array.isArray(toolIds) ? toolIds : []).map(value => String(value || '').trim()).filter(Boolean).slice(0, 32);
+    const requested = (Array.isArray(toolIds) ? toolIds : []).map(value => String(value || '').trim()).filter(Boolean);
     const selected = [];
     const seen = new Set();
     for (const toolId of requested) {
@@ -154,12 +566,11 @@ function createPluginService(options = {}) {
       const pluginId = toolId.slice(0, separator);
       const toolName = toolId.slice(separator + 1);
       const plugin = findPlugin(pluginId);
-      const tool = plugin?.tools?.find(item => item.name === toolName);
+      const tool = plugin?.availability === 'ready'
+        ? plugin.tools?.find(item => item.name === toolName)
+        : null;
       const key = `${pluginId}:${toolName}`;
       if (!plugin || !tool || seen.has(key)) continue;
-      if (tool.requiresApproval === true) {
-        throw pluginError(`插件 ${plugin.label} 的 ${tool.name} 需要逐次确认，当前版本不能由模型自动调用`, 'PLUGIN_APPROVAL_REQUIRED', 400);
-      }
       seen.add(key);
       selected.push({ plugin, tool, toolId: key });
     }
@@ -170,108 +581,377 @@ function createPluginService(options = {}) {
     return resolveSelectedTools(toolIds).map(({ tool }) => pluginContract.chatCompletionsTool(tool));
   }
 
-  async function executeHttpTool(plugin, tool, args = {}, context = {}) {
-    const failure = pluginContract.validateArguments(args, tool.inputSchema);
-    if (failure) throw pluginError(failure, 'PLUGIN_ARGUMENT_INVALID', 400);
-    const token = bearerToken(plugin.auth);
-    const { path, pathKeys } = httpPath(tool, args);
-    const url = `${plugin.baseUrl}${path}${httpQuery(tool, args, pathKeys)}`;
-    const init = {
-      method: tool.method,
-      headers: {
-        Accept: 'application/json, text/plain;q=0.8, */*;q=0.5',
-        ...(tool.method === 'GET' ? {} : { 'Content-Type': 'application/json' }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      signal: context.signal,
+  function mcpContext(plugin, context = {}) {
+    const token = String(context.authToken ?? authToken(plugin.auth)).trim();
+    const scope = String(context.sessionScope || 'server');
+    return {
+      ...context,
+      authToken: token,
+      sessionKey: context.sessionKey || `${plugin.id}:${scope}:${tokenFingerprint(token)}`,
     };
-    if (tool.method !== 'GET') init.body = JSON.stringify(args);
-    const response = await safeFetch(url, init, fetchImpl, assertUrl);
-    if (!response.ok) {
-      await readBoundedText(response).catch(() => '');
-      throw pluginError(`插件 ${plugin.label} 返回 ${response.status}`, 'PLUGIN_HTTP_ERROR', response.status >= 500 ? 502 : 400);
-    }
-    return normalizeResult(await parsePluginResponse(response));
-  }
-
-  function parseMcpMessage(text = '') {
-    const trimmed = String(text || '').trim();
-    if (!trimmed) return {};
-    if (trimmed.startsWith('{')) return JSON.parse(trimmed);
-    for (const block of trimmed.split(/\r?\n\r?\n/)) {
-      const data = block.split(/\r?\n/)
-        .filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trim())
-        .join('\n');
-      if (!data || data === '[DONE]') continue;
-      return JSON.parse(data);
-    }
-    throw pluginError('MCP 服务返回了无法解析的事件', 'MCP_RESPONSE_INVALID');
   }
 
   async function mcpRpc(plugin, method, params = {}, context = {}) {
-    const token = bearerToken(plugin.auth);
-    const sessionId = mcpSessions.get(plugin.id) || '';
-    const response = await safeFetch(plugin.serverUrl, {
+    const authContext = mcpContext(plugin, context);
+    const token = authContext.authToken;
+    const sessionId = mcpSessions.get(authContext.sessionKey) || '';
+    const requestTimeoutMs = Number(context.requestTimeoutMs) || timeoutMs;
+    const requestId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const response = await requestWithTimeout(signal => safeFetch(plugin.serverUrl, {
       method: 'POST',
       headers: {
+        ...(plugin.extraHeaders || {}),
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
         ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), method, params }),
-      signal: context.signal,
-    }, fetchImpl, assertUrl);
-    const text = await readBoundedText(response);
-    if (!response.ok) throw pluginError(`MCP 插件 ${plugin.label} 返回 ${response.status}`, 'MCP_HTTP_ERROR', response.status >= 500 ? 502 : 400);
+      body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }),
+      signal,
+    }, fetchImpl, assertUrl), {
+      timeoutMs: requestTimeoutMs,
+      signal: authContext.signal,
+      timeoutCode: String(context.timeoutCode || 'PLUGIN_TIMEOUT'),
+      abortedCode: String(context.abortedCode || 'PLUGIN_ABORTED'),
+    });
+    if (!response?.ok) {
+      const raw = await readBoundedText(response).catch(() => '');
+      if (response.status === 401 || response.status === 403) {
+        mcpSessions.delete(authContext.sessionKey);
+        const message = response.status === 403
+          ? `MCP 插件 ${plugin.label} 无权访问，请确认 Token 和账号权限后重试`
+          : `MCP 插件 ${plugin.label} 鉴权失败，请确认 Token 有效后重试`;
+        throw pluginError(message, 'MCP_AUTH_FAILED', response.status);
+      }
+      throw pluginError(
+        `MCP 插件 ${plugin.label} 返回 ${response.status}${raw ? '（响应无效）' : ''}`,
+        'MCP_HTTP_ERROR',
+        response.status >= 500 ? 502 : 400,
+      );
+    }
+    const responseLimit = method === 'tools/call' ? MAX_TOOL_CALL_RESPONSE_BYTES : MAX_RESULT_BYTES;
+    const message = await readMcpRpcMessage(response, requestId, { maxBytes: responseLimit });
     const nextSession = response.headers.get('mcp-session-id');
-    if (nextSession) mcpSessions.set(plugin.id, nextSession);
-    const message = parseMcpMessage(text);
-    if (message.error) throw pluginError(`MCP 插件 ${plugin.label} 调用失败`, 'MCP_TOOL_ERROR', 502);
-    return message.result || {};
+    if (nextSession) mcpSessions.set(authContext.sessionKey, nextSession);
+    if (!isPlainObject(message)) {
+      throw pluginError('MCP 服务返回了无效 JSON-RPC 响应', 'MCP_RESPONSE_INVALID', 502);
+    }
+    if (message.error !== undefined && message.error !== null) {
+      throw pluginError(
+        `MCP 插件 ${plugin.label} 调用失败`,
+        method === 'tools/call' ? 'MCP_TOOL_ERROR' : 'MCP_RESPONSE_INVALID',
+        502,
+      );
+    }
+    if (!Object.prototype.hasOwnProperty.call(message, 'result') || !isPlainObject(message.result)) {
+      throw pluginError('MCP 服务响应缺少合法 result', 'MCP_RESPONSE_INVALID', 502);
+    }
+    return message.result;
   }
 
   async function ensureMcpSession(plugin, context = {}) {
-    if (mcpSessions.has(plugin.id)) return;
+    const authContext = mcpContext(plugin, context);
+    if (mcpSessions.has(authContext.sessionKey)) return authContext;
     await mcpRpc(plugin, 'initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'chatui-plugins', version: '1' },
-    }, context);
+    }, authContext);
     // Streamable HTTP servers may return 202 for notifications. The safe fetch
     // contract still resolves it; no response body means the notification is
     // complete. Invalid session IDs fail on the next tools/list call.
-    await safeFetch(plugin.serverUrl, {
+    const requestTimeoutMs = Number(authContext.requestTimeoutMs) || timeoutMs;
+    await requestWithTimeout(signal => safeFetch(plugin.serverUrl, {
       method: 'POST',
       headers: {
+        ...(plugin.extraHeaders || {}),
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
-        'Mcp-Session-Id': mcpSessions.get(plugin.id) || '',
-        ...(bearerToken(plugin.auth) ? { Authorization: `Bearer ${bearerToken(plugin.auth)}` } : {}),
+        'Mcp-Session-Id': mcpSessions.get(authContext.sessionKey) || '',
+        ...(authContext.authToken ? { Authorization: `Bearer ${authContext.authToken}` } : {}),
       },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-      signal: context.signal,
-    }, fetchImpl, assertUrl).then(async response => { await readBoundedText(response).catch(() => ''); });
+      signal,
+    }, fetchImpl, assertUrl).then(response => {
+      if (!response?.ok) throw pluginError(`MCP 插件 ${plugin.label} 返回 ${response?.status || 0}`, 'MCP_HTTP_ERROR', response?.status >= 500 ? 502 : 400);
+      return readBoundedText(response);
+    }), {
+      timeoutMs: requestTimeoutMs,
+      signal: authContext.signal,
+      timeoutCode: String(authContext.timeoutCode || 'PLUGIN_TIMEOUT'),
+      abortedCode: String(authContext.abortedCode || 'PLUGIN_ABORTED'),
+    });
+    return authContext;
+  }
+
+  async function listMcpTools(plugin, context = {}) {
+    const authContext = await ensureMcpSession(plugin, context);
+    const tools = [];
+    const seenCursors = new Set();
+    let cursor = '';
+    let pageCount = 0;
+    for (;;) {
+      pageCount += 1;
+      if (pageCount > MAX_DISCOVERY_PAGES) {
+        throw pluginError('MCP 工具目录分页过多，已停止发现', 'MCP_DISCOVERY_PAGE_LIMIT', 502);
+      }
+      let result;
+      try {
+        result = await mcpRpc(plugin, 'tools/list', cursor ? { cursor } : {}, authContext);
+      } catch (error) {
+        if (String(error?.code || '') === 'PLUGIN_RESULT_TOO_LARGE') {
+          throw pluginError('MCP 工具目录单页超过 512 KiB', 'MCP_DISCOVERY_PAGE_TOO_LARGE', 502);
+        }
+        throw error;
+      }
+      if (!isPlainObject(result) || !Array.isArray(result.tools)) {
+        throw pluginError('MCP tools/list 未返回合法 tools 数组', 'MCP_RESPONSE_INVALID', 502);
+      }
+      for (const tool of result.tools) tools.push(tool);
+      if (result?.nextCursor !== undefined && result?.nextCursor !== null && typeof result.nextCursor !== 'string') {
+        throw pluginError('MCP tools/list 返回的 nextCursor 无效', 'MCP_RESPONSE_INVALID', 502);
+      }
+      const nextCursor = typeof result?.nextCursor === 'string' ? result.nextCursor.trim() : '';
+      if (!nextCursor) break;
+      if (seenCursors.has(nextCursor) || nextCursor === cursor) {
+        throw pluginError('MCP 工具目录出现重复分页游标', 'MCP_DISCOVERY_CURSOR_LOOP', 502);
+      }
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+    return tools;
   }
 
   async function mcpTool(plugin, allowedTool, context = {}) {
-    await ensureMcpSession(plugin, context);
-    const result = await mcpRpc(plugin, 'tools/list', {}, context);
-    const remote = (Array.isArray(result.tools) ? result.tools : []).find(tool => tool?.name === allowedTool.name);
-    if (!remote) throw pluginError(`MCP 插件 ${plugin.label} 没有授权工具 ${allowedTool.name}`, 'MCP_TOOL_NOT_FOUND', 400);
-    return { ...allowedTool, inputSchema: pluginContract.normalizeJsonSchema(remote.inputSchema) || { type: 'object', properties: {}, additionalProperties: false } };
+    if (!allowedTool?.name) throw pluginError(`MCP 插件 ${plugin.label} 没有授权工具`, 'MCP_TOOL_NOT_FOUND', 400);
+    const inputSchema = pluginContract.normalizeJsonSchema(allowedTool.inputSchema);
+    if (!inputSchema) throw pluginError(`MCP 插件 ${plugin.label} 的工具 Schema 无效`, 'MCP_TOOL_SCHEMA_INVALID', 502);
+    const authContext = await ensureMcpSession(plugin, context);
+    return {
+      authContext,
+      tool: {
+        ...allowedTool,
+        inputSchema,
+      },
+    };
+  }
+
+  function cacheUsable() {
+    return !!(cache && cache.enabled !== false && typeof cache.getJson === 'function' && typeof cache.setJson === 'function');
+  }
+
+  function discoveryCacheKey(plugin) {
+    const authFingerprint = crypto.createHash('sha256')
+      .update(JSON.stringify(plugin.auth || {}), 'utf8')
+      .digest('hex');
+    const material = JSON.stringify({
+      connectionId: plugin.connectionId || plugin.id,
+      url: plugin.serverUrl,
+      authFingerprint,
+      extraHeaders: plugin.extraHeaders || {},
+    });
+    const fingerprint = crypto.createHash('sha256').update(material, 'utf8').digest('hex').slice(0, 24);
+    return `chatui:plugins:tools:v2:${plugin.connectionId || plugin.id}:${fingerprint}`;
+  }
+
+  function cloneRoutingMetadata(servers = []) {
+    return servers.map(server => ({ ...server }));
+  }
+
+  function readLocalRoutingMetadata() {
+    if (routingMetadataLocalTtlMs <= 0 || !routingMetadataLocal) return null;
+    if (routingMetadataLocal.expiresAt <= Date.now()) {
+      routingMetadataLocal = null;
+      return null;
+    }
+    return cloneRoutingMetadata(routingMetadataLocal.servers);
+  }
+
+  function writeLocalRoutingMetadata(servers = []) {
+    if (routingMetadataLocalTtlMs <= 0) return;
+    routingMetadataLocal = {
+      servers: cloneRoutingMetadata(servers),
+      expiresAt: Date.now() + routingMetadataLocalTtlMs,
+    };
+  }
+
+  function buildCurrentRoutingMetadata() {
+    return pluginContract.buildRoutingMetadataPayload(currentConfig.plugins);
+  }
+
+  function refreshRoutingMetadataCache() {
+    const payload = buildCurrentRoutingMetadata();
+    writeLocalRoutingMetadata(payload.servers);
+    return cloneRoutingMetadata(payload.servers);
+  }
+
+  function routingMetadata() {
+    const local = readLocalRoutingMetadata();
+    if (local) return local;
+    const payload = buildCurrentRoutingMetadata();
+    writeLocalRoutingMetadata(payload.servers);
+    return cloneRoutingMetadata(payload.servers);
+  }
+
+  async function discoverConnectionTools(plugin, { signal = null, force = false } = {}) {
+    const cacheKey = plugin.connectionId || plugin.id;
+    const remoteKey = discoveryCacheKey(plugin);
+    if (!force && discoveryTtlMs > 0 && cacheUsable()) {
+      let cachedRemote = null;
+      try { cachedRemote = await cache.getJson(remoteKey); } catch {}
+      const cachedTools = Array.isArray(cachedRemote)
+        ? cachedRemote
+        : Array.isArray(cachedRemote?.tools) ? cachedRemote.tools : null;
+      if (cachedTools) {
+        try {
+          const normalized = pluginContract.normalizeCachedMcpToolList(cachedTools);
+          plugin.tools = normalized;
+          plugin.availability = 'ready';
+          discoveryCache.set(cacheKey, { tools: normalized, expiresAt: Date.now() + discoveryTtlMs });
+          return normalized;
+        } catch {}
+      }
+    }
+    const cached = discoveryCache.get(cacheKey);
+    if (!force && cached && cached.expiresAt > Date.now()) {
+      plugin.tools = cached.tools;
+      plugin.availability = 'ready';
+      return cached.tools;
+    }
+    try {
+      const tools = await listMcpTools(plugin, {
+        authToken: authToken(plugin.auth, { mode: 'discovery' }),
+        sessionScope: 'discovery',
+        signal,
+        requestTimeoutMs: discoveryTimeoutMs,
+        timeoutCode: 'MCP_DISCOVERY_TIMEOUT',
+        abortedCode: 'MCP_DISCOVERY_ABORTED',
+      });
+      const normalizedTools = pluginContract.normalizeMcpToolList(tools);
+      plugin.tools = normalizedTools;
+      plugin.availability = 'ready';
+      plugin.lastDiscoveryErrorCode = '';
+      discoveryCache.set(cacheKey, { tools: normalizedTools, expiresAt: Date.now() + discoveryTtlMs });
+      if (discoveryTtlMs > 0 && cacheUsable()) {
+        try {
+          await cache.setJson(
+            remoteKey,
+            { version: 1, tools: normalizedTools },
+            Math.max(1, Math.ceil(discoveryTtlMs / 1000)),
+          );
+        } catch {}
+      }
+      return normalizedTools;
+    } catch (error) {
+      plugin.tools = [];
+      plugin.availability = 'unavailable';
+      plugin.lastDiscoveryErrorCode = String(error?.code || 'MCP_DISCOVERY_FAILED');
+      discoveryCache.delete(cacheKey);
+      if (cacheUsable() && typeof cache.delete === 'function') {
+        try { await cache.delete(remoteKey); } catch {}
+      }
+      throw error;
+    }
+  }
+
+  async function ensureTools(options = {}) {
+    if (configError) throw configError;
+    const targets = currentConfig.plugins.filter(plugin => plugin.type === 'mcp' && plugin.enabled !== false);
+    if (!targets.length) return publicPlugins();
+    if (discoveryRefreshPromise) {
+      await discoveryRefreshPromise;
+      return publicPlugins();
+    }
+    discoveryRefreshPromise = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), discoveryRefreshTimeoutMs);
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(discoveryConcurrency, targets.length) }, async () => {
+        while (cursor < targets.length) {
+          const plugin = targets[cursor];
+          cursor += 1;
+          try {
+            await discoverConnectionTools(plugin, { signal: controller.signal, force: options.force === true });
+          } catch (error) {
+            plugin.tools = [];
+            plugin.availability = 'unavailable';
+            plugin.lastDiscoveryErrorCode = String(error?.code || 'MCP_DISCOVERY_FAILED');
+            discoveryCache.delete(plugin.connectionId || plugin.id);
+          }
+        }
+      });
+      try {
+        await Promise.all(workers);
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    try {
+      await discoveryRefreshPromise;
+    } finally {
+      discoveryRefreshPromise = null;
+    }
+    return publicPlugins();
+  }
+
+  async function publicPluginsForDisplay() {
+    await ensureTools();
+    return publicPlugins();
   }
 
   function mcpToolResult(result = {}) {
+    if (!isPlainObject(result)) {
+      throw pluginError('MCP 工具返回结果无效', 'MCP_RESPONSE_INVALID', 502);
+    }
+    if (result.content !== undefined && !Array.isArray(result.content)) {
+      throw pluginError('MCP content 必须是数组', 'MCP_RESPONSE_INVALID', 502);
+    }
     const content = Array.isArray(result.content) ? result.content : [];
-    const text = content
-      .filter(item => item && typeof item === 'object' && String(item.type || 'text') === 'text')
-      .map(item => String(item.text || ''))
-      .join('\n');
-    if (text) return normalizeResult(text);
-    if (result.structuredContent && typeof result.structuredContent === 'object') return normalizeResult(result.structuredContent);
-    return normalizeResult(result);
+    const texts = [];
+    for (const item of content) {
+      if (!isPlainObject(item) || typeof item.type !== 'string' || !item.type.trim()) {
+        throw pluginError('MCP 工具返回了无效内容项', 'MCP_RESPONSE_INVALID', 502);
+      }
+      if (item.type === 'text') {
+        if (typeof item.text !== 'string') throw pluginError('MCP 文本内容项缺少 text', 'MCP_RESPONSE_INVALID', 502);
+        texts.push(item.text);
+      }
+    }
+    if (texts.length) return normalizeResult(texts.join('\n'));
+    if (result.structuredContent !== undefined) {
+      if (!isPlainObject(result.structuredContent) && !Array.isArray(result.structuredContent)) {
+        throw pluginError('MCP structuredContent 格式无效', 'MCP_RESPONSE_INVALID', 502);
+      }
+      return normalizeResult(result.structuredContent);
+    }
+    if (content.length) return normalizeResult({ content });
+    throw pluginError('MCP 工具没有返回可用内容', 'MCP_RESPONSE_INVALID', 502);
+  }
+
+  function callAuthContext(plugin, context = {}) {
+    const authType = String(plugin.auth?.type || '').trim();
+    if (!['server', 'client', 'client-first', 'none'].includes(authType)) {
+      throw pluginError('MCP 服务鉴权配置无效', 'PLUGIN_CONFIG_INVALID', 500);
+    }
+    if (authType === 'client') {
+      const clientToken = normalizeTokenInput(context.clientToken);
+      if (!clientToken || clientToken.length > 4096 || /\s/.test(clientToken)) {
+        throw pluginError('请先在插件面板设置该 MCP 的用户 Token，再使用其工具。', 'PLUGIN_CLIENT_TOKEN_REQUIRED', 401);
+      }
+      return { authToken: clientToken, sessionScope: `user:${plugin.connectionId || plugin.id}` };
+    }
+    if (authType === 'client-first') {
+      const rawClientToken = String(context.clientToken ?? '').trim();
+      if (rawClientToken) {
+        const clientToken = normalizeTokenInput(rawClientToken);
+        if (!clientToken || clientToken.length > 4096 || /\s/.test(clientToken)) {
+          throw pluginError('用户 Token 格式无效，请重新设置后重试', 'PLUGIN_CLIENT_TOKEN_INVALID', 400);
+        }
+        return { authToken: clientToken, sessionScope: `user:${plugin.connectionId || plugin.id}` };
+      }
+      return { authToken: authToken(plugin.auth), sessionScope: 'server' };
+    }
+    return { authToken: authToken(plugin.auth), sessionScope: 'server' };
   }
 
   async function callTool(toolId, args = {}, context = {}) {
@@ -282,15 +962,17 @@ function createPluginService(options = {}) {
     const linkedAbort = () => controller.abort();
     context.signal?.addEventListener('abort', linkedAbort, { once: true });
     try {
-      if (selected.plugin.type === 'http') {
-        return { pluginId: selected.plugin.id, toolName: selected.tool.name, content: await executeHttpTool(selected.plugin, selected.tool, args, { signal: controller.signal }) };
-      }
-      const tool = await mcpTool(selected.plugin, selected.tool, { signal: controller.signal });
-      const failure = pluginContract.validateArguments(args, tool.inputSchema);
+      const authContext = callAuthContext(selected.plugin, context);
+      const toolResult = await mcpTool(selected.plugin, selected.tool, { ...authContext, signal: controller.signal });
+      const failure = pluginContract.validateArguments(args, toolResult.tool.inputSchema);
       if (failure) throw pluginError(failure, 'PLUGIN_ARGUMENT_INVALID', 400);
-      const result = await mcpRpc(selected.plugin, 'tools/call', { name: tool.name, arguments: args }, { signal: controller.signal });
-      if (result?.isError === true) throw pluginError(`MCP 插件 ${selected.plugin.label} 工具执行失败`, 'MCP_TOOL_ERROR', 502);
-      return { pluginId: selected.plugin.id, toolName: tool.name, content: mcpToolResult(result) };
+      const result = await mcpRpc(selected.plugin, 'tools/call', { name: toolResult.tool.name, arguments: args }, {
+        ...toolResult.authContext,
+        signal: controller.signal,
+      });
+      if (!isPlainObject(result)) throw pluginError('MCP 工具返回结果无效', 'MCP_RESPONSE_INVALID', 502);
+      if (result.isError === true) throw pluginError(`MCP 插件 ${selected.plugin.label} 工具执行失败`, 'MCP_TOOL_ERROR', 502);
+      return { pluginId: selected.plugin.id, toolName: toolResult.tool.name, content: mcpToolResult(result) };
     } catch (error) {
       if (error?.name === 'AbortError') throw pluginError('插件调用超时或已被停止', 'PLUGIN_TIMEOUT', 504);
       throw error;
@@ -300,11 +982,128 @@ function createPluginService(options = {}) {
     }
   }
 
-  return Object.freeze({ reload, publicPlugins, chatTools, resolveSelectedTools, callTool });
+  function adminServers() {
+    const raw = readRawConfig({ filePath: configPath, fsImpl: options.fsImpl });
+    if (raw.error) throw raw.error;
+    return raw.normalized.plugins.map(plugin => ({
+      id: plugin.id,
+      label: plugin.label,
+      businessDescription: plugin.businessDescription || '',
+      type: 'http',
+      url: plugin.serverUrl,
+      authMode: plugin.auth?.type || 'none',
+      enabled: plugin.enabled !== false,
+      toolsDefaultEnabled: plugin.toolsDefaultEnabled !== false,
+      hasToken: !!plugin.auth && plugin.auth.type !== 'none',
+      extraHeaderNames: Object.keys(plugin.extraHeaders || {}),
+    }));
+  }
+
+  async function saveMcpServers(value = [], saveOptions = {}) {
+    if (!Array.isArray(value)) throw adminValidationError('MCP 服务列表格式无效', 'MCP_SERVERS_INVALID');
+    if (value.length > pluginContract.MAX_MCP_SERVERS) throw adminValidationError(`最多配置 ${pluginContract.MAX_MCP_SERVERS} 个 MCP 服务`, 'MCP_SERVERS_LIMIT');
+    const raw = readRawConfig({ filePath: configPath, fsImpl: options.fsImpl });
+    if (raw.error && saveOptions?.replaceInvalid !== true) throw raw.error;
+    const existingPlugins = raw.error ? [] : raw.normalized.plugins;
+    const existingById = new Map(existingPlugins.map(plugin => [plugin.id, plugin]));
+    const seen = new Set();
+    const mcpServers = {};
+    for (const input of value) {
+      if (!isPlainObject(input)) throw adminValidationError('MCP 服务配置必须是对象');
+      const id = pluginContract.serverId(input.id);
+      if (!id) throw adminValidationError('服务标识无效，请使用字母开头的 2-64 位小写字母、数字、- 或 _', 'MCP_SERVER_ID_INVALID');
+      if (seen.has(id)) throw adminValidationError(`MCP 服务标识重复：${id}`, 'MCP_SERVER_ID_DUPLICATE');
+      seen.add(id);
+      const built = buildRawServer(input, existingById.get(id));
+      mcpServers[built.id] = built.raw;
+    }
+    const nextConfig = {
+      ...(isPlainObject(raw.config) && !raw.error ? raw.config : {}),
+      mcpServers,
+    };
+    const normalized = pluginContract.normalizePluginConfig(nextConfig);
+    if (!normalized) throw adminValidationError('MCP 配置校验失败，请检查各服务配置', 'MCP_CONFIG_INVALID');
+    if (cacheUsable() && typeof cache.delete === 'function') {
+      for (const plugin of currentConfig.plugins) {
+        try { await cache.delete(discoveryCacheKey(plugin)); } catch {}
+      }
+    }
+    writeRawConfig({ filePath: configPath, config: nextConfig, fsImpl: options.fsImpl });
+    for (const plugin of normalized.plugins) {
+      if (plugin.type === 'mcp') plugin.availability = 'unavailable';
+    }
+    currentConfig = normalized;
+    configError = null;
+    discoveryCache.clear();
+    discoveryRefreshPromise = null;
+    mcpSessions.clear();
+    refreshRoutingMetadataCache();
+    return adminServers();
+  }
+
+  async function testMcpServer(input = {}) {
+    const raw = readRawConfig({ filePath: configPath, fsImpl: options.fsImpl });
+    const candidateId = pluginContract.serverId(input.id);
+    const existing = raw.error ? null : raw.normalized.plugins.find(plugin => plugin.id === candidateId) || null;
+    const built = buildRawServer(input, existing);
+    const normalized = pluginContract.normalizePluginConfig({ mcpServers: { [built.id]: built.raw } });
+    if (!normalized) throw adminValidationError('MCP 配置校验失败，请检查服务配置', 'MCP_CONFIG_INVALID');
+    const plugin = normalized.plugins[0];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const remoteTools = await listMcpTools(plugin, {
+        authToken: authToken(plugin.auth, { mode: 'discovery' }),
+        sessionScope: 'admin-test',
+        signal: controller.signal,
+        requestTimeoutMs: discoveryTimeoutMs,
+        timeoutCode: 'MCP_DISCOVERY_TIMEOUT',
+        abortedCode: 'MCP_DISCOVERY_ABORTED',
+      });
+      const tools = pluginContract.normalizeMcpToolList(remoteTools);
+      const toolsDefaultEnabled = plugin.toolsDefaultEnabled !== false;
+      return {
+        connected: true,
+        toolCount: tools.length,
+        toolsDefaultEnabled,
+        tools: tools.map(tool => ({
+          name: tool.name,
+          description: tool.description,
+          risk: tool.risk,
+          requiresApproval: tool.requiresApproval,
+          defaultEnabled: toolsDefaultEnabled && tool.risk !== 'destructive',
+        })),
+      };
+    } catch (error) {
+      return { connected: false, ...mcpTestFailure(error) };
+    } finally {
+      clearTimeout(timer);
+      for (const key of [...mcpSessions.keys()]) {
+        if (key.startsWith(`${plugin.id}:admin-test:`)) mcpSessions.delete(key);
+      }
+    }
+  }
+
+  return Object.freeze({
+    reload,
+    publicPlugins,
+    publicPluginsForDisplay,
+    routingMetadata,
+    ensureTools,
+    normalizeClientTokens,
+    chatTools,
+    resolveSelectedTools,
+    callTool,
+    adminServers,
+    saveMcpServers,
+    testMcpServer,
+  });
 }
 
-module.exports = { createPluginService, readConfig, normalizeResult };
-
-
-
-
+module.exports = {
+  createPluginService,
+  readConfig,
+  readRawConfig,
+  normalizeResult,
+  normalizeClientTokens,
+};

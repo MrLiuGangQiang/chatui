@@ -85,7 +85,6 @@ function testMessagePreviewPassesAllMessageImagesAndSelectedPosition() {
       </div></article>
       <article class="message user"><div class="content">
         <img id="second" data-persisted-src="indexeddb://second" data-filename="second.png" />
-        <img class="clarification-choice-image" data-persisted-src="indexeddb://excluded" />
       </div></article>
     </div>
   </body>`);

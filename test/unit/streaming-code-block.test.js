@@ -107,8 +107,11 @@ function testClosingFenceFinalizesThroughMarkdownRenderer() {
     assert.ok(container.querySelector('.code-block > pre'), 'a closed fence should keep the code-block shell while the response continues streaming');
     assert.strictEqual(container.querySelector('pre code').textContent, 'const html = "<img onerror=alert(1)>";\n');
 
+    const codeBlock = container.querySelector('.code-block');
     const result = renderer.final(container);
-    assert.strictEqual(result.mode, 'canonical-final');
+    assert.match(result.mode, /^canonical-final/);
+    assert.strictEqual(result.replacedBlocks, 0, 'an already canonical closed fence must not be rebuilt at completion');
+    assert.strictEqual(container.querySelector('.code-block'), codeBlock, 'closing completion must preserve the code block DOM node');
     assert.ok(phases.some(phase => phase.final), 'finalization should still invoke the existing enhancement path for copy controls and other enhancements');
   });
 }

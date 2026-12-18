@@ -310,7 +310,7 @@
     const currentIsImageResult = isDurableImageMessage(current);
     const nextIsImageResult = isDurableImageMessage(next);
     // A completed image is the only durable record that can restore the generated
-    // result. It must win if a stale clarification/pending reply reused its index.
+    // result. It must win if a stale pending reply reused its index.
     if (currentIsImageResult !== nextIsImageResult) return nextIsImageResult ? next : current;
     if (currentIsImageResult && nextIsImageResult) {
       const currentRevision = imageResultRevision(current);
@@ -412,6 +412,22 @@
     return result;
   }
 
+  function stripPersistedAgentProcessSummary(html = '', documentRef = root.document) {
+    const source = String(html || '');
+    if (!source.includes('agent-process-summary')) return source;
+    try {
+      const template = documentRef?.createElement?.('template');
+      if (template?.content && typeof template.content.querySelectorAll === 'function') {
+        template.innerHTML = source;
+        template.content.querySelectorAll('.agent-process-summary').forEach(node => node?.remove?.());
+        if (typeof template.innerHTML === 'string') return template.innerHTML;
+      }
+    } catch {}
+    return source.replace(
+      /<details\b[^>]*\sclass\s*=\s*(?:"[^"]*\bagent-process-summary\b[^"]*"|'[^']*\bagent-process-summary\b[^']*')[^>]*>[\s\S]*?<\/details>/gi,
+      '',
+    );
+  }
   function stripGeneratedImageActionMarkup(html = '', documentRef = root.document) {
     const text = String(html || '');
     if (!/(data-(?:download|copy|share)-image|image-download-row|generated-image-actions|image-icon-btn)/i.test(text)) return text;
@@ -508,7 +524,7 @@
     const clean = { ...item };
     const rawText = stripLargeDataUrlsFromText(clean.rawText || '');
     clean.rawText = stripLeadingMessageMeta(rawText, clean.metaText);
-    clean.html = stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.html || ''), deps.document);
+    clean.html = stripPersistedAgentProcessSummary(stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.html || ''), deps.document), deps.document);
     if (clean.rawText !== rawText && clean.html && !displayHtmlHasRichMedia(clean.html)) clean.html = '';
     clean.imageContext = sanitizeAttachmentContextForStorage(clean.imageContext, stripLargeDataUrlsFromText);
     clean.attachmentContext = sanitizeAttachmentContextForStorage(clean.attachmentContext, stripLargeDataUrlsFromText);
@@ -517,7 +533,7 @@
     }
     if (clean.presentation && typeof clean.presentation === 'object' && !Array.isArray(clean.presentation)) {
       clean.presentation = sanitizeStorageValue(clean.presentation, stripLargeDataUrlsFromText);
-      clean.presentation.html = stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.presentation.html || ''), deps.document);
+      clean.presentation.html = stripPersistedAgentProcessSummary(stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.presentation.html || ''), deps.document), deps.document);
     }
     return clean;
   }
@@ -528,7 +544,7 @@
     if (typeof clean.content === 'string') clean.content = stripLeadingMessageMeta(clean.content, clean.metaText);
     const rawText = stripLargeDataUrlsFromText(clean.rawText || '');
     clean.rawText = stripLeadingMessageMeta(rawText, clean.metaText);
-    clean.html = stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.html || ''), deps.document);
+    clean.html = stripPersistedAgentProcessSummary(stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.html || ''), deps.document), deps.document);
     if ((clean.rawText !== rawText || (typeof message.content === 'string' && clean.content !== message.content)) && clean.html && !displayHtmlHasRichMedia(clean.html)) clean.html = '';
     clean.imageContext = sanitizeAttachmentContextForStorage(clean.imageContext, stripLargeDataUrlsFromText);
     clean.attachmentContext = sanitizeAttachmentContextForStorage(clean.attachmentContext, stripLargeDataUrlsFromText);
@@ -537,7 +553,7 @@
     }
     if (clean.presentation && typeof clean.presentation === 'object' && !Array.isArray(clean.presentation)) {
       clean.presentation = sanitizeStorageValue(clean.presentation, stripLargeDataUrlsFromText);
-      clean.presentation.html = stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.presentation.html || ''), deps.document);
+      clean.presentation.html = stripPersistedAgentProcessSummary(stripTransientBlobUrlsFromHtml(stripLargeDataUrlsFromText(clean.presentation.html || ''), deps.document), deps.document);
     }
     return clean;
   }
@@ -593,7 +609,7 @@
     return null;
   }
 
-  const api = Object.freeze({ parseMessageOrderIndex, normalizeMessageOrderFields, messageSortIndex, roleSortWeight, stableIdentityValue, createMessageTurnIdentity, ensureCanonicalMessageIdentity, resolveUserMessageTurn, reindexCanonicalMessagePositions, hasCanonicalMessagePositions, repairCanonicalMessageSequence, truncateConversationForRegeneration, ensureAssistantReplacementSlot, removeAssistantDisplayItemsForTurn, sortCanonicalMessages, cloneMessageList, mergeMessageMeta, compactAdjacentDuplicateMessages, compactDisplayItems, stripGeneratedImageActionMarkup, stripTransientBlobUrlsFromHtml, sanitizeAttachmentContextForStorage, sanitizeStoredDisplayItem, sanitizeStoredMessage, safeSetJsonStorage, stripLargePayloadData, compactJobForStorage, safeSetJobStorage });
+  const api = Object.freeze({ parseMessageOrderIndex, normalizeMessageOrderFields, messageSortIndex, roleSortWeight, stableIdentityValue, createMessageTurnIdentity, ensureCanonicalMessageIdentity, resolveUserMessageTurn, reindexCanonicalMessagePositions, hasCanonicalMessagePositions, repairCanonicalMessageSequence, truncateConversationForRegeneration, ensureAssistantReplacementSlot, removeAssistantDisplayItemsForTurn, sortCanonicalMessages, cloneMessageList, mergeMessageMeta, compactAdjacentDuplicateMessages, compactDisplayItems, stripPersistedAgentProcessSummary, stripGeneratedImageActionMarkup, stripTransientBlobUrlsFromHtml, sanitizeAttachmentContextForStorage, sanitizeStoredDisplayItem, sanitizeStoredMessage, safeSetJsonStorage, stripLargePayloadData, compactJobForStorage, safeSetJobStorage });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.ChatUIAppSessionPersistence = api;
   if (root?.window) root.window.ChatUIAppSessionPersistence = api;

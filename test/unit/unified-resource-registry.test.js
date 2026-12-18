@@ -2,7 +2,6 @@
 
 const assert = require('assert');
 const helpers = require('../../client/app/submit-workflow.helpers');
-const routeService = require('../../client/services/route-service');
 
 function executionResource({ key = 'r1', type = 'image', resourceId, id, source = 'history', role = 'target', index = 1, referenceId = '' } = {}) {
   return {
@@ -143,76 +142,6 @@ function testMessagesUseTheSameCanonicalRegistry() {
   assert.strictEqual(media.chatMessages[0].routeOriginSource, 'history');
 }
 
-function testEighthModelCandidateBindsAssistantHistoryImageByCanonicalIdentity() {
-  const intent = {
-    operation: 'edit_image',
-    relation: 'new',
-    goal: '测试用户目标',
-    task_shape: 'single',
-    resource_refs: [{ candidate_key: 'i8', role: 'target' }],
-  };
-  const imageCandidates = Array.from({ length: 8 }, (_value, index) => {
-    const candidateIndex = index + 1;
-    const selected = candidateIndex === 8;
-    return {
-      index: candidateIndex,
-      source_index: candidateIndex,
-      source: selected ? 'history' : 'current',
-      target: 'previous',
-      image_id: selected ? 'idle-4.png' : `other-${candidateIndex}`,
-      reference_id: selected ? 'imgref-idle-4' : `ref-${candidateIndex}`,
-      description: selected ? 'assistant generated idle-4.png' : `other image ${candidateIndex}`,
-    };
-  });
-  const inspected = routeService.inspectModelRouteResult(JSON.stringify(intent), {
-    input: '修改之前生成的图片，把猫的表情改为惊讶。',
-    attachments: [],
-    context: { recent_messages: [], image_candidates: imageCandidates, file_candidates: [] },
-  });
-  assert.ok(inspected.route, `the route intent must compile locally: ${inspected.reason}`);
-  const compiled = inspected.route;
-  assert.strictEqual(compiled.dispatchContract.schema_version, 'dispatch_contract.v1');
-  assert.strictEqual(compiled.dispatchContract.bindings[0].resource_id, 'res:image:idle-4.png');
-  assert.strictEqual(compiled.resources[0].resource_id, 'res:image:idle-4.png');
-  assert.strictEqual(compiled.executionResources.version, 'execution_resources.v2');
-  assert.strictEqual(compiled.executionResources.images[0].resource_id, 'res:image:idle-4.png');
-
-  const media = helpers.projectRouteExecutionMedia(compiled, pools({
-    current: [{ resource_id: 'res:image:user-upload', imageId: 'user-upload', type: 'image/png', persistedSrc: 'indexeddb://user-upload' }],
-    history: [{ resource_id: 'res:image:idle-4.png', imageId: 'idle-4.png', type: 'image/png', persistedSrc: 'indexeddb://idle-4' }],
-  }));
-  assert.strictEqual(media.targets[0].imageId, 'idle-4.png');
-  assert.strictEqual(media.targets[0].resource_id, 'res:image:idle-4.png');
-  assert.strictEqual(media.targets[0].routeOriginSource, 'history');
-}
-
-function testRouteMessageCandidatePreservesExplicitCanonicalIdentity() {
-  const catalog = routeService.buildRouteResourceCandidates({
-    attachments: [],
-    context: {
-      recent_messages: [{
-        index: 1,
-        id: 'runtime-alias',
-        resource_id: 'res:message:canonical-answer',
-        role: 'assistant',
-        content: 'selected answer',
-      }],
-      quoted_message: {
-        index: 1,
-        id: 'runtime-alias',
-        resource_id: 'res:message:canonical-answer',
-        role: 'assistant',
-      },
-      image_candidates: [],
-      file_candidates: [],
-    },
-  });
-  const message = catalog.find(candidate => candidate.type === 'message');
-  assert.ok(message);
-  assert.strictEqual(message.resource_id, 'res:message:canonical-answer');
-  assert.ok(message.identity_aliases.includes('runtime-alias'));
-}
-
 module.exports = [
   testUserUploadAndAssistantHistoryShareOneRegistryWithoutIdentityCollision,
   testCanonicalIdentityResolvesAcrossOriginChanges,
@@ -225,6 +154,4 @@ module.exports = [
   testTypeNamespaceSeparatesImageAndFileWithSameNativeId,
   testRestoredHistoryUsesCanonicalIdentityInsteadOfPosition,
   testMessagesUseTheSameCanonicalRegistry,
-  testEighthModelCandidateBindsAssistantHistoryImageByCanonicalIdentity,
-  testRouteMessageCandidatePreservesExplicitCanonicalIdentity,
 ];

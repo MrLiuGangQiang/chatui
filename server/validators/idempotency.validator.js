@@ -36,13 +36,6 @@ function deriveIdempotencyKey(plan = {}) {
     : `ep1-${contentFingerprint(plan).slice(0, 16)}`;
 }
 
-// Clarification-layer key (doc 10): clarify_id + ":" + state_version + ":"
-// + choice/patch fingerprint. The same clarification with a changed selection
-// increments state_version and derives a new key, which is a legal operation.
-function clarificationIdempotencyKey(clarifyId = '', stateVersion = 0, selectionFingerprint = '') {
-  return `clr-${String(clarifyId || '')}:${Number(stateVersion) || 0}:${String(selectionFingerprint || '').slice(0, 32)}`;
-}
-
 function executionIdempotencyScope(ownerScope = '', submissionId = '', fallbackId = '') {
   const owner = String(ownerScope || '').trim();
   const submission = String(submissionId || fallbackId || '').trim();
@@ -202,13 +195,6 @@ function executionIdempotencyConflictError(result = null) {
   return error;
 }
 
-function clarificationConsumedError() {
-  const error = new Error('该澄清请求已处理，未重复提交。请刷新查看最新状态。');
-  error.code = 'clarification.consumed';
-  error.statusCode = 409;
-  return error;
-}
-
 module.exports = {
   IDEMPOTENCY_TTL_MS,
   MAX_IDEMPOTENCY_ENTRIES,
@@ -216,9 +202,7 @@ module.exports = {
   contentFingerprint,
   deriveIdempotencyKey,
   executionIdempotencyScope,
-  clarificationIdempotencyKey,
   createIdempotencyTable,
   executionConsumedError,
   executionIdempotencyConflictError,
-  clarificationConsumedError,
 };

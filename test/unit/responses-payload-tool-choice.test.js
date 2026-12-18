@@ -4,10 +4,8 @@
 //   "When using `tool_choice`, `tools` must be set."
 //
 // Strict OpenAI-compatible gateways reject a payload that carries tool_choice
-// without a tools array. ChatUI's intent/image-instruction one-shot requests
-// passed toolChoice: 'none' with no tools, so every such request failed on
-// Qwen. tool_choice is only meaningful alongside tools; `none` is the implicit
-// default when no tools exist and must simply be omitted.
+// without a tools array. tool_choice is only meaningful alongside tools;
+// `none` is the implicit default when no tools exist and must simply be omitted.
 
 const assert = require('assert');
 const chatService = require('../../client/services/chat-service');
@@ -21,7 +19,6 @@ function messages() {
 function testToolChoiceNoneWithoutToolsIsOmitted() {
   const payload = buildResponsesPayload('qwen-test', messages(), {
     stream: false,
-    noReasoning: true,
     toolChoice: 'none',
   });
   assert.ok(!Object.prototype.hasOwnProperty.call(payload, 'tool_choice'),

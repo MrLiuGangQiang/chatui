@@ -103,19 +103,6 @@ function testExecutionConsumedErrorShape() {
   assert.deepStrictEqual(error.previousResult, { jobId: 'job-1' });
 }
 
-function testClarificationConsumedErrorShape() {
-  const error = idempotency.clarificationConsumedError();
-  assert.strictEqual(error.code, 'clarification.consumed');
-  assert.strictEqual(error.statusCode, 409);
-}
-
-function testClarificationIdempotencyKeyTracksStateVersion() {
-  const base = idempotency.clarificationIdempotencyKey('clarify-1', 1, 'abc');
-  const next = idempotency.clarificationIdempotencyKey('clarify-1', 2, 'abc');
-  assert.notStrictEqual(base, next, 'state_version bump must derive a new key');
-  assert.match(base, /^clr-clarify-1:1:abc$/);
-}
-
 // Fingerprint-index lifecycle (regression: content dedup must stay correct
 // now that check() resolves fingerprints through a secondary index instead
 // of a full table scan).
@@ -203,8 +190,6 @@ module.exports = [
   testTtlExpiryAllowsResubmission,
   testBoundedTableEvictsOldestEntry,
   testExecutionConsumedErrorShape,
-  testClarificationConsumedErrorShape,
-  testClarificationIdempotencyKeyTracksStateVersion,
   testFingerprintIndexExpiresWithTtl,
   testFingerprintIndexRehomesAfterDuplicateKeyExpiry,
   testFingerprintIndexFollowsKeyReconsume,

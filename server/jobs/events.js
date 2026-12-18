@@ -5,6 +5,7 @@ const { getJobIdFromUrl } = require('./job-url');
 const { findOwnedJob, jobOwnedBy } = require('../security/job-ownership');
 const { JOB_NOT_FOUND_MESSAGE, JOB_SSE_HEADERS } = require('./http-contract');
 const { requestJobCancellation } = require('./cancellation');
+const agentContract = require('../../shared/agent-contract');
 
 const COMPACT_FRAME_UNITS = 8192;
 const PUMP_FRAME_LIMIT = 16;
@@ -84,6 +85,7 @@ function publicJob(job, options = {}) {
     data: job.data || null,
     metrics,
     ...(Array.isArray(job.pluginTrace) ? { pluginTrace: job.pluginTrace } : {}),
+    ...(job.agentTrace && typeof job.agentTrace === 'object' ? { agentTrace: agentContract.normalizeTrace(job.agentTrace) } : {}),
     error: job.error ? { message: job.error } : null,
   };
 }

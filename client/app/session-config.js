@@ -1,6 +1,10 @@
 (function initChatUIAppSessionConfig(root) {
   'use strict';
 
+  function normalizedModel(value = '') {
+    return String(value || '').trim();
+  }
+
   function getEffectiveImageStylePrompt({ session = null, config = {} } = {}) {
     return String(session?.hasImageStylePromptOverride ? session.imageStylePrompt || '' : config.imageStylePrompt || '').trim();
   }
@@ -13,24 +17,31 @@
     return !!(session?.hasImageStylePromptOverride && String(session?.imageStylePrompt || '').trim());
   }
 
-  function getSessionChatModel({ session = null, config = {}, models = [] } = {}) {
-    const selected = String(session?.chatModel || '').trim();
-    return selected && models.includes(selected) ? selected : config.chatModel;
+  function getSessionModelOverride(session = null, models = []) {
+    const selected = normalizedModel(session?.chatModel);
+    return selected && Array.isArray(models) && models.includes(selected) ? selected : '';
   }
 
-  function getSessionRouteModel({ session = null, config = {}, models = [] } = {}) {
-    const configuredRouteModel = String(config.routeModel || '').trim();
-    return configuredRouteModel || getSessionChatModel({ session, config, models });
+  function getSessionChatModel({ session = null, config = {}, models = [] } = {}) {
+    return getSessionModelOverride(session, models) || normalizedModel(config.chatModel);
+  }
+
+  function getGlobalAgentModel(config = {}) {
+    return normalizedModel(config.agentModel) || normalizedModel(config.chatModel);
+  }
+
+  function getEffectiveAgentModel({ session = null, config = {}, models = [] } = {}) {
+    return getSessionModelOverride(session, models) || getGlobalAgentModel(config);
   }
 
   function sessionChatModelValue(session = null, models = []) {
-    const selected = String(session?.chatModel || '').trim();
-    return selected && models.includes(selected) ? selected : '';
+    return getSessionModelOverride(session, models);
   }
 
-  function sessionModelOptions({ models = [], globalChatModel = '', isAllowed = () => true } = {}) {
+  function sessionModelOptions({ models = [], globalChatModel = '', globalAgentModel = '', isAllowed = () => true } = {}) {
     const chatModels = [...new Set(models)].filter(model => isAllowed(model, 'chat'));
-    return [{ value: '', label: `跟随全局${globalChatModel ? ` · ${globalChatModel}` : ''}` }]
+    const followModel = normalizedModel(globalAgentModel) || normalizedModel(globalChatModel);
+    return [{ value: '', label: `跟随全局${followModel ? ` · ${followModel}` : ''}` }]
       .concat(chatModels.map(model => ({ value: model, label: model })));
   }
 
@@ -43,7 +54,8 @@
     hasSessionPromptContent,
     hasSessionImageStyleContent,
     getSessionChatModel,
-    getSessionRouteModel,
+    getGlobalAgentModel,
+    getEffectiveAgentModel,
     sessionChatModelValue,
     sessionModelOptions,
     normalizeSessionChatModel,

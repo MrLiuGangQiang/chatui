@@ -10,22 +10,22 @@ const { createAccessLogger } = require('../../server/logging/access-log');
 
 function testProxyAccessAuditCorrelatesStructuredStagesWithoutPromptOrCredentials() {
   const audit = proxyAccessAudit({
-    requestPurpose: 'intent_recognition',
+    requestPurpose: 'final_execution',
     submissionId: 'submit-20260817-abc',
     apiKey: 'sk-should-never-appear',
     headers: { Authorization: 'Bearer secret-token' },
     payload: {
-      model: 'route-model',
+      model: 'chat-model',
       input: [{ role: 'user', content: '画一个中国美女 一个俄罗斯美女 给我两个图' }],
-      text: { format: { name: 'chatui_route_intent_v3' } },
+      text: { format: { name: 'chatui_agent_response_v1' } },
     },
   });
 
   assert.deepStrictEqual(audit, {
-    request_purpose: 'intent_recognition',
+    request_purpose: 'final_execution',
     submission_id: 'submit-20260817-abc',
-    model: 'route-model',
-    response_format: 'chatui_route_intent_v3',
+    model: 'chat-model',
+    response_format: 'chatui_agent_response_v1',
   });
   const serialized = JSON.stringify(audit);
   assert.doesNotMatch(serialized, /中国美女|俄罗斯美女|sk-should-never-appear|secret-token/);
@@ -40,10 +40,10 @@ async function testAccessLogWritesTheSafeProxyAuditFields() {
       url: '/api/responses',
       headers: {},
       _accessAudit: {
-        request_purpose: 'image_instruction_materialization',
+        request_purpose: 'final_execution',
         submission_id: 'submit-audit-1',
-        model: 'route-model',
-        response_format: 'chatui_image_instruction_v1',
+        model: 'chat-model',
+        response_format: 'chatui_agent_response_v1',
       },
     }, {}, { statusCode: 200, route: 'proxy', traceId: 'trace-audit-1' });
     assert.strictEqual(written, true);
@@ -51,10 +51,10 @@ async function testAccessLogWritesTheSafeProxyAuditFields() {
 
     const [line] = fs.readFileSync(path.join(root, 'temp', 'logs', 'access.ndjson'), 'utf8')
       .trim().split(/\r?\n/).map(entry => JSON.parse(entry));
-    assert.strictEqual(line.request_purpose, 'image_instruction_materialization');
+    assert.strictEqual(line.request_purpose, 'final_execution');
     assert.strictEqual(line.submission_id, 'submit-audit-1');
-    assert.strictEqual(line.model, 'route-model');
-    assert.strictEqual(line.response_format, 'chatui_image_instruction_v1');
+    assert.strictEqual(line.model, 'chat-model');
+    assert.strictEqual(line.response_format, 'chatui_agent_response_v1');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -82,41 +82,44 @@ async function testAccessLogRedactsMcpQueryTokens() {
   }
 }
 
-function testProxyAccessAuditLogsRepairReasonCodes() {
+function testProxyAccessAuditDropsRetiredRoutePurposeAndRepairFields() {
   const audit = proxyAccessAudit({
     requestPurpose: 'route_repair',
-    submissionId: 'submit-repair-1',
+    submissionId: 'submit-retired-purpose',
     repairReasons: [
-      { code: 'quoted_evidence_requires_followup', message: '本轮存在 quoted 引用证据时 relation 不得为 new/continuation。' },
+      { code: 'quoted_evidence_requires_followup', message: 'model-facing prose must never be audited' },
       'route_intent_invalid',
     ],
-    payload: { model: 'route-model' },
+    payload: { model: 'chat-model' },
   });
-  assert.strictEqual(audit.request_purpose, 'route_repair');
-  assert.strictEqual(audit.repair_reasons, 'quoted_evidence_requires_followup,route_intent_invalid');
-  assert.doesNotMatch(JSON.stringify(audit), /new\/continuation/,
-    'repair reason audit fields must be limited to stable codes, never model-facing prose');
+  assert.deepStrictEqual(audit, {
+    submission_id: 'submit-retired-purpose',
+    model: 'chat-model',
+  });
+  assert.strictEqual(Object.hasOwn(audit, 'request_purpose'), false);
+  assert.strictEqual(Object.hasOwn(audit, 'repair_reasons'), false);
 }
 
-async function testAccessLogWritesRepairReasonCodes() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-access-repair-'));
+async function testAccessLogDropsRetiredRepairFields() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-access-retired-'));
   try {
     const logger = createAccessLogger({ root, enabled: true, maxBytes: 1024 * 1024, rotations: 1 });
     const written = logger.log({
       method: 'POST', url: '/api/responses', headers: {},
       _accessAudit: {
-        request_purpose: 'route_repair',
-        submission_id: 'submit-repair-2',
-        model: 'route-model',
-        response_format: 'chatui_route_intent_v3',
-        repair_reasons: 'quoted_evidence_requires_followup',
+        request_purpose: 'final_execution',
+        submission_id: 'submit-clean-2',
+        model: 'chat-model',
+        response_format: 'chatui_agent_response_v1',
+        repair_reasons: 'retired_route_code',
       },
-    }, {}, { statusCode: 200, route: 'proxy', traceId: 'trace-repair-2' });
+    }, {}, { statusCode: 200, route: 'proxy', traceId: 'trace-clean-2' });
     assert.strictEqual(written, true);
     await logger.flush();
     const [line] = fs.readFileSync(path.join(root, 'temp', 'logs', 'access.ndjson'), 'utf8')
       .trim().split(/\r?\n/).map(entry => JSON.parse(entry));
-    assert.strictEqual(line.repair_reasons, 'quoted_evidence_requires_followup');
+    assert.strictEqual(line.request_purpose, 'final_execution');
+    assert.strictEqual(Object.hasOwn(line, 'repair_reasons'), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -126,6 +129,6 @@ module.exports = [
   testProxyAccessAuditCorrelatesStructuredStagesWithoutPromptOrCredentials,
   testAccessLogWritesTheSafeProxyAuditFields,
   testAccessLogRedactsMcpQueryTokens,
-  testProxyAccessAuditLogsRepairReasonCodes,
-  testAccessLogWritesRepairReasonCodes,
+  testProxyAccessAuditDropsRetiredRoutePurposeAndRepairFields,
+  testAccessLogDropsRetiredRepairFields,
 ];

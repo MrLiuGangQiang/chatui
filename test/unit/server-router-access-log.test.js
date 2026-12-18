@@ -25,6 +25,9 @@ function createTestRouter({
   serveStatic = async (_req, res) => send(res, 200, 'static'),
   accessLog = null,
   errorLog = null,
+  accountService = null,
+  pluginService = null,
+  requestPrincipal = null,
 } = {}) {
   const records = [];
   const route = createRouter({
@@ -65,7 +68,16 @@ function createTestRouter({
     feedbackSender: { async send() { return true; } },
     accessLog: accessLog || { log: (_req, _res, record) => records.push(record) },
     errorLog,
-    requestPrincipal: principalService,
+    pluginService: pluginService || {
+      adminServers: () => [],
+      saveMcpServers: async () => [],
+      testMcpServer: async () => ({ connected: true, toolCount: 0, tools: [] }),
+    },
+    accountService: accountService || {
+      getSessionInfo: async () => ({ authenticated: false, user: null, setupRequired: true }),
+      session: async () => null,
+    },
+    requestPrincipal: requestPrincipal || principalService,
   });
   return { route, records };
 }
@@ -144,6 +156,53 @@ async function testRouterLogsPresenceSnapshotAsItsOwnRoute() {
   assert.strictEqual(records[0].route, 'presence');
 }
 
+async function testRouterDispatchesAuthAndAdminRoutesBeforeProxy() {
+  let proxyCalled = false;
+  const { route, records } = createTestRouter({
+    proxy: async (_req, res) => {
+      proxyCalled = true;
+      sendJson(res, 200, { proxied: true });
+    },
+  });
+  await route({ method: 'GET', url: '/api/auth/session', headers: {} }, response());
+  assert.strictEqual(proxyCalled, false);
+  assert.strictEqual(records[0].route, 'auth');
+  assert.strictEqual(records[0].statusCode, 200);
+
+  await route({ method: 'GET', url: '/api/admin/mcp-servers', headers: {} }, response());
+  assert.strictEqual(proxyCalled, false);
+  assert.strictEqual(records[1].route, 'admin');
+  assert.strictEqual(records[1].statusCode, 401);
+}
+
+async function testRouterKeepsAccountRoutesFreeOfCorsAndAnonymousPrincipal() {
+  let attachCalls = 0;
+  const scopedPrincipal = {
+    attach(...args) {
+      attachCalls += 1;
+      return principalService.attach(...args);
+    },
+  };
+  const { route, records } = createTestRouter({ requestPrincipal: scopedPrincipal });
+
+  const accountPreflight = response();
+  await route({ method: 'OPTIONS', url: '/api/auth/login', headers: {} }, accountPreflight);
+  assert.strictEqual(accountPreflight.statusCode, 204);
+  assert.strictEqual(accountPreflight.headers['Access-Control-Allow-Origin'], undefined);
+  assert.strictEqual(accountPreflight.headers['Cache-Control'], 'no-store');
+  assert.strictEqual(attachCalls, 0);
+
+  await route({ method: 'GET', url: '/api/auth/session', headers: {} }, response());
+  await route({ method: 'GET', url: '/api/admin/mcp-servers', headers: {} }, response());
+  await route({ method: 'GET', url: '/admin', headers: {} }, response());
+  assert.strictEqual(attachCalls, 0);
+
+  const proxyPreflight = response();
+  await route({ method: 'OPTIONS', url: '/api/chat/completions', headers: {} }, proxyPreflight);
+  assert.strictEqual(proxyPreflight.headers['Access-Control-Allow-Origin'], '*');
+  assert.strictEqual(records.length, 5);
+}
+
 module.exports = [
   testRouterLogsCoreOptionsAndStaticRoutesExactlyOnce,
   testRouterLogsThrownApiFailuresExactlyOnce,
@@ -151,4 +210,6 @@ module.exports = [
   testRouterReportsAccessLogWriteFailureWithoutChangingResponse,
   testRouterLogsImplicitResponseStatus,
   testRouterLogsPresenceSnapshotAsItsOwnRoute,
+  testRouterDispatchesAuthAndAdminRoutesBeforeProxy,
+  testRouterKeepsAccountRoutesFreeOfCorsAndAnonymousPrincipal,
 ];

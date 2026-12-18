@@ -31,6 +31,19 @@
       try { return JSON.parse(value); } catch { return null; }
     });
 
+    function lookupSession(sessionId) {
+      const state = getState();
+      const sessions = Array.isArray(state?.sessions) ? state.sessions : [];
+      const requestedId = String(sessionId || state?.activeSessionId || '').trim();
+      if (requestedId) {
+        const matched = sessions.find(item => item?.id === requestedId);
+        if (matched) return matched;
+      }
+      const active = getActiveSession();
+      if (!requestedId || active?.id === requestedId) return active || null;
+      return null;
+    }
+
     function serializeAttachmentEntry(item, index = 0) {
       const name = item?.name || item?.file?.name || 'attachment';
       const type = item?.type || item?.file?.type || 'application/octet-stream';
@@ -79,15 +92,19 @@
 
     function serializeImageAttachment(item) {
       if (!item || !isImageFile(item)) return null;
-      const base = serializeAttachmentEntry(item);
       const src = preferredImageAttachmentSrc(item);
       if (!src) return null;
+      const dataMime = /^data:(image\/[a-z0-9.+-]+)/i.exec(String(src))?.[1]?.toLowerCase() || '';
+      const declaredType = String(item.type || item.mime || item.file?.type || '').split(';')[0].trim().toLowerCase();
+      const type = /^image\/[a-z0-9][a-z0-9.+-]*$/.test(declaredType) ? declaredType : dataMime;
+      if (!type) return null;
+      const base = serializeAttachmentEntry(item);
       if (typeof normalizeStoredImageAttachment !== 'function') throw new Error('Image attachment storage normalizer is unavailable');
       return normalizeStoredImageAttachment({
         ...item,
         id: base.id,
-        name: base.name || 'image.png',
-        type: base.type || 'image/png',
+        name: base.name || 'image',
+        type,
         size: base.size || 0,
         src,
       });
@@ -376,15 +393,14 @@
     }
 
     function getLatestUploadedImageContext(sessionId = getState().activeSessionId) {
-      const state = getState();
-      const session = state.sessions.find(item => item.id === sessionId) || getActiveSession();
+      const session = lookupSession(sessionId);
       for (const item of [...(session?.display || [])].reverse()) {
         const context = parseImageContext(item?.imageContext);
-        if (context?.attachments?.length && (context.target === 'uploaded' || context.mode === 'edit_image')) return context;
+        if (context?.attachments?.length && context.target === 'uploaded') return context;
       }
       for (const item of [...(session?.messages || [])].reverse()) {
         const context = parseImageContext(item?.imageContext);
-        if (context?.attachments?.length && (context.target === 'uploaded' || context.mode === 'edit_image')) return context;
+        if (context?.attachments?.length && context.target === 'uploaded') return context;
       }
       return null;
     }
@@ -394,14 +410,14 @@
       if (!rawReference || !String(rawReference).startsWith('uploaded_')) return null;
       const messageIndex = Number(String(rawReference).replace(/^uploaded_/, '')) - 1;
       if (!Number.isFinite(messageIndex) || messageIndex < 0) return null;
-      const state = getState();
-      const session = state.sessions.find(item => item.id === sessionId) || getActiveSession();
+      const session = lookupSession(sessionId);
       const context = parseImageContext(session?.messages?.[messageIndex]?.imageContext);
-      return context?.attachments?.length && (context.target === 'uploaded' || context.mode === 'edit_image') ? context : null;
+      return context?.attachments?.length && context.target === 'uploaded' ? context : null;
     }
 
     function getUploadedImageContext(sessionId = getState().activeSessionId, referenceId = '') {
-      return getUploadedImageContextByReference(sessionId, referenceId) || getLatestUploadedImageContext(sessionId);
+      if (String(referenceId || '').trim()) return getUploadedImageContextByReference(sessionId, referenceId);
+      return getLatestUploadedImageContext(sessionId);
     }
 
     async function restoreImageAttachmentsFromContext(context, { role = 'target' } = {}) {
@@ -418,11 +434,14 @@
         // from the persisted context, otherwise imageFilesToJobPayload rejects
         // the partial binding with EXECUTION_RESOURCE_BINDING_INVALID after a
         // refresh/resume of an edit or reference-generation job.
+        const dataMime = /^data:(image\/[a-z0-9.+-]+)/i.exec(String(item.src || ''))?.[1]?.toLowerCase() || '';
+        const mime = String(item.type || file.type || dataMime || '').trim().toLowerCase();
+        if (!mime) throw new Error('图片上下文缺少 MIME 类型，请重新上传后重试');
         result.push({
           ...item,
           file,
           name: item.name || file.name,
-          type: item.type || file.type || 'image/png',
+          type: mime,
           size: file.size,
           dataUrl: item.src,
           text: '',
@@ -463,9 +482,14 @@
       const context = getUploadedImageContextByReference(sessionId, referenceId);
       if (!context?.attachments?.length) return null;
       return {
-        images: context.attachments.map(item => ({
+        updatedAt: context.updatedAt || context.updated_at || 0,
+        referenceId: context.referenceId || '',
+        images: context.attachments.map((item, index) => ({
           src: item.src,
-          filename: item.name || item.filename || 'previous-image.png',
+          filename: item.name || item.filename || `previous-image-${index + 1}`,
+          type: item.type || item.mime || '',
+          sourceIndex: Number(item.sourceIndex) || index + 1,
+          updatedAt: item.updatedAt || item.updated_at || context.updatedAt || context.updated_at || 0,
           label: item.label || item.subject || item.description || '',
         })),
       };
@@ -485,10 +509,11 @@
       const item = images[sourceIndex - 1];
       if (!item?.src) return null;
       const file = await imageRefToFile(item.src, item.filename || item.name || `previous-image-${sourceIndex}.png`);
+      const dataMime = /^data:(image\/[a-z0-9.+-]+)/i.exec(String(item.src || ''))?.[1]?.toLowerCase() || '';
       return {
         file,
         name: file.name,
-        type: file.type || 'image/png',
+        type: item.type || item.mime || file.type || dataMime,
         size: file.size,
         dataUrl: item.src,
         text: '',
@@ -496,6 +521,7 @@
         sourceIndex,
         imageId: imageId || makeImageItemId(referenceId, sourceIndex),
         referenceId,
+        updatedAt: Number(item.updatedAt) || Number(image?.updatedAt) || 0,
         label: item.label || item.subject || item.description || '',
       };
     }
@@ -526,8 +552,11 @@
       }
 
       const reference = parseImageReferenceId(referenceId);
-      const normalizedReferenceId = makeImageReferenceId(reference || 'latest');
-      const image = historicalImageForReference(sessionId, normalizedReferenceId);
+      const requestedReferenceId = makeImageReferenceId(reference || 'latest');
+      const image = historicalImageForReference(sessionId, requestedReferenceId);
+      const effectiveReferenceId = makeImageReferenceId(
+        image?.referenceId || image?.reference_id || requestedReferenceId
+      );
       const images = Array.isArray(image?.images) && image.images.length
         ? image.images
         : image?.src
@@ -537,7 +566,7 @@
       const result = [];
       for (let index = 0; index < images.length; index += 1) {
         if (selection?.length && !selection.includes(index + 1)) continue;
-        const attachment = await previousAttachmentFromImage(image, index + 1, normalizedReferenceId);
+        const attachment = await previousAttachmentFromImage(image, index + 1, effectiveReferenceId);
         if (attachment) result.push(attachment);
       }
       return result;
@@ -578,10 +607,6 @@
 
     function getAssistantImageContext(node) {
       if (!node) return null;
-      // Numbered clarification cards only mirror existing image candidates.
-      // Quoting that assistant message must not turn the previews into a new
-      // multi-image attachment source.
-      if (node.matches?.('[data-clarification-image-choices="1"]') || node.querySelector?.('[data-clarification-image-choices="1"]')) return null;
       const candidates = [node.dataset.imageContext || '', node.__displayItem?.imageContext || ''];
       const session = getActiveSession();
       const displayItemId = node.dataset.displayItemId || node.__displayItem?.id || '';
@@ -607,9 +632,13 @@
           const sourceIndex = Number(img.dataset.imageIndex) || index + 1;
           const imageId = img.dataset.imageId || '';
           const referenceFromImageId = imageId.match(/^img_(imgref_.+)_\d+$/)?.[1] || '';
+          const dataMime = /^data:(image\/[a-z0-9.+-]+)/i.exec(String(src))?.[1]?.toLowerCase() || '';
+          const declaredType = String(img.dataset.mime || img.dataset.type || '').trim().toLowerCase();
+          const type = declaredType.startsWith('image/') ? declaredType : dataMime;
+          if (!type) return null;
           return {
-            name: img.dataset.filename || `quoted-image-${sourceIndex}.png`,
-            type: 'image/png',
+            name: img.dataset.filename || `quoted-image-${sourceIndex}`,
+            type,
             src,
             imageId: imageId || makeImageItemId('quote', sourceIndex),
             referenceId: img.dataset.referenceId || referenceFromImageId || makeImageReferenceId(displayItemId || 'quote'),

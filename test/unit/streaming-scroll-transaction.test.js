@@ -328,13 +328,17 @@ function testAllChatStreamingEntryPointsConvergeOnOneCommitPath() {
   const chat = read('client/app/chat-workflow.js');
   const regenerate = read('client/app/regenerate-workflow.js');
   const submit = read('client/app/submit-workflow.js');
+  const agent = read('client/app/agent-workflow.js');
   const app = read('app.js');
 
   assert.match(chat, /updateMessageContentLight\(outputNode,z,\{[\s\S]{0,500}streamKind:"chat"[\s\S]{0,500}tailLock:streamTailLock/,
     'the chat sender must route every text token through the shared live-message renderer');
-    assert.ok(regenerate.includes('submitWorkflow.onSubmit({preventDefault(){}},{promptOverride:s})'),
-    'regeneration must delegate to the same sendChat stream owned by submit');  assert.match(submit, /await sendChat\(chatPrompt,[\s\S]{0,700}replaceAssistantIndex:replacementResponseIndex/,
-    'edit/resend must enter the same sendChat stream rather than write a separate token renderer');
+  assert.ok(regenerate.includes('submitWorkflow.onSubmit({preventDefault(){}},{promptOverride:s})'),
+    'regeneration must delegate to the shared submit workflow');
+  assert.match(submit, /deps\.agentWorkflow\.runAgent\(\{[\s\S]{0,900}replacementIndex:replacement\?replacement\.index:null[\s\S]{0,900}responseIndex:agentResponseIndex/,
+    'edit/resend must enter the shared Agent workflow rather than write a separate token renderer');
+  assert.ok(agent.includes('const updater = deps.updateMessageContentLight || deps.updateMessage;') && agent.includes("streamKind: 'chat'"),
+    'Agent streaming must use the shared live-message renderer');
   assert.ok(app.includes('const displayItemNodeCache=new WeakMap')
     && app.includes('const cachedNode=displayItemNodeCache.get(e)'),
     'live display-item lookup must reuse its connected node instead of scanning the complete message list for every token');
@@ -343,7 +347,6 @@ function testAllChatStreamingEntryPointsConvergeOnOneCommitPath() {
   assert.strictEqual(app.includes('setTimeout(()=>{armStreamingOutputFocus'), false,
     'preparation paths must not schedule a second stream-focus lifecycle after sendChat owns the stream');
 }
-
 module.exports = [
   testStreamingRenderAndOutputPinCommitInOneTask,
   testLargeChatStreamingReusesTheLayoutAnchorCommit,

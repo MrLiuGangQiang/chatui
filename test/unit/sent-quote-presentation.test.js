@@ -20,11 +20,11 @@ function testExplicitUserQuotePreviewRemainsVisible() {
 
 function testInternalPendingQuoteMetadataIsHiddenWithoutStretchingTheBubble() {
   const css = fs.readFileSync(CSS_PATH, 'utf8');
-  const internal = ruleBody(css, String.raw`\.message\.user\s+\.sent-quote-preview\.pending-clarification-source`);
+  const internal = ruleBody(css, String.raw`\.message\.user\s+\.sent-quote-preview\.sent-quote-preview--pending`);
   const content = ruleBody(css, String.raw`\.message\.user\.has-quote\s+\.content`);
   const bubble = ruleBody(css, String.raw`\.message\.user\.has-quote\s+\.bubble`);
   assert.match(internal, /display\s*:\s*none\s*!important/i,
-    'only the internal clarification projection may be hidden');
+    'only the internal pending quote projection may be hidden');
   assert.match(content, /width\s*:\s*auto\s*!important/i,
     'quote metadata must not force the actual user body to full width');
   assert.ok(!/width\s*:\s*100%\s*!important/i.test(content));

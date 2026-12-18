@@ -1,0 +1,1306 @@
+'use strict';
+
+const assert = require('assert');
+const { Readable } = require('stream');
+const contract = require('../../shared/agent-contract');
+const {
+  AGENT_SYSTEM_PROMPT,
+  AGENT_FINALIZE_NOTICE,
+  buildAgentInput,
+  buildResponsesPayload,
+  buildTurnTools,
+  createResponsesDriver,
+  normalizeResponseObject,
+} = require('../../server/services/agent/responses-driver.service');
+const { runAgentKernel } = require('../../server/services/agent/kernel.service');
+
+function makeRequest(overrides = {}) {
+  return contract.assertAgentRunRequest({
+    schema_version: 'agent_run.v1',
+    model: { chat: 'gpt-test', image: 'image-test' },
+    messages: [{ role: 'user', content: '你好' }],
+    resources: [],
+    mode: 'auto',
+    capabilities: { webSearch: true, images: true, mcp: { enabled: false } },
+    options: { reasoningEnabled: false },
+    ...overrides,
+  });
+}
+
+function sseEvent(value, event = '') {
+  return `${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(value)}\n\n`;
+}
+
+function streamResponse(text, contentType = 'text/event-stream') {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? contentType : null; } },
+    body: Readable.from([Buffer.from(text, 'utf8')]),
+  };
+}
+
+function jsonResponse(value, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'application/json' : null; } },
+    body: Readable.from([Buffer.from(typeof value === 'string' ? value : JSON.stringify(value), 'utf8')]),
+  };
+}
+
+function mockUpstreamHandler(responses, calls) {
+  let index = 0;
+  return (url, options) => {
+    calls.push({ url: String(url), options, body: JSON.parse(options.body) });
+    const response = responses[Math.min(index, responses.length - 1)];
+    index += 1;
+    return {
+      response: Promise.resolve(response),
+      touch() {},
+      cleanup() {},
+    };
+  };
+}
+
+function testResponsesPayloadBuildsMultimodalInputAndTools() {
+  const request = makeRequest({
+    model: { chat: 'qwen-plus', image: 'image-test' },
+    messages: [
+      { role: 'system', content: '保持简洁' },
+      { role: 'user', content: '看图回答' },
+    ],
+    resources: [
+      { id: 'img_current_1', type: 'image', name: 'cat.png', mime: 'image/png', source: 'current', data: 'data:image/png;base64,AAAA' },
+      { id: 'file_current_1', type: 'file', name: 'notes.txt', mime: 'text/plain', source: 'current', text: 'hello' },
+    ],
+  });
+  const input = buildAgentInput(request);
+  assert.strictEqual(input[0].role, 'system');
+  assert.ok(input[0].content.includes('保持简洁'));
+  assert.ok(input[0].content.includes(AGENT_SYSTEM_PROMPT));
+  assert.ok(input[0].content.includes('img_current_1'));
+  assert.ok(!input[0].content.includes('data:image/png;base64,AAAA'), 'the manifest must not embed resource bytes');
+  assert.strictEqual(input[1].role, 'user');
+  assert.ok(Array.isArray(input[1].content));
+  assert.ok(input[1].content.some(part => part.type === 'input_image' && part.image_url.startsWith('data:image/png;base64,')));
+  assert.ok(input[1].content.some(part => part.type === 'input_text' && part.text.includes('hello')));
+
+  const payload = buildResponsesPayload({ request, input, tools: buildTurnTools([], [{ type: 'web_search' }]) });
+  assert.strictEqual(payload.model, 'qwen-plus');
+  assert.strictEqual(payload.stream, true);
+  assert.deepStrictEqual(payload.tools, [{ type: 'web_search' }]);
+  assert.deepStrictEqual(payload.reasoning, { effort: 'none' });
+  assert.strictEqual(Object.hasOwn(payload, 'enable_thinking'), false, 'model-family names must not add provider-specific fields');
+  assert.strictEqual(Object.hasOwn(payload, 'thinking'), false, 'model-family names must not add provider-specific fields');
+
+  const tools = buildTurnTools([
+    {
+      name: 'image_generate',
+      title: '生成图片',
+      description: '生成图片',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+    },
+  ]);
+  assert.deepStrictEqual(tools, [{
+    type: 'function',
+    name: 'image_generate',
+    description: '生成图片',
+    parameters: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+  }]);
+}
+
+function testResponsesPayloadPrefersDedicatedAgentModel() {
+  const request = makeRequest({ model: { chat: 'chat-fallback', agent: 'qwen-plus' } });
+  const payload = buildResponsesPayload({
+    request,
+    input: buildAgentInput(request),
+    tools: [],
+  });
+  assert.strictEqual(payload.model, 'qwen-plus', 'Agent model must win over the chat fallback');
+  assert.deepStrictEqual(payload.reasoning, { effort: 'none' });
+  assert.strictEqual(Object.hasOwn(payload, 'enable_thinking'), false);
+  assert.strictEqual(Object.hasOwn(payload, 'thinking'), false);
+}
+
+function testResponsesPayloadSetsRequiredToolChoiceForToolPhase() {
+  const request = makeRequest();
+  const tools = buildTurnTools([
+    {
+      name: 'mcp__orders__query',
+      title: '查询订单',
+      description: '查询订单',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    },
+  ]);
+  const required = buildResponsesPayload({ request, input: buildAgentInput(request), tools, requireToolCall: true });
+  assert.strictEqual(required.tool_choice, 'required');
+  const optional = buildResponsesPayload({ request, input: buildAgentInput(request), tools, requireToolCall: false });
+  assert.strictEqual(Object.hasOwn(optional, 'tool_choice'), false);
+  const noTools = buildResponsesPayload({ request, input: buildAgentInput(request), tools: [], requireToolCall: true });
+  assert.strictEqual(Object.hasOwn(noTools, 'tool_choice'), false);
+}
+
+function testResponsesDriverDropsReadyHandoffFromReplayHistory() {
+  const calls = [];
+  const firstStream = [
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_real', type: 'function_call', call_id: 'call_real', name: 'mcp__orders__query', arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_real', delta: '{"id":"42"}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_real', type: 'function_call', call_id: 'call_real', name: 'mcp__orders__query', arguments: '{"id":"42"}' } }),
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: 'chatui_ready_to_answer', arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_ready', delta: '{}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: 'chatui_ready_to_answer', arguments: '{}' } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [
+          { id: 'fc_real', type: 'function_call', call_id: 'call_real', name: 'mcp__orders__query', arguments: '{"id":"42"}' },
+          { id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: 'chatui_ready_to_answer', arguments: '{}' },
+        ],
+      },
+    }),
+  ].join('');
+  const secondStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: '最终回答。' }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '最终回答。' }] }],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(firstStream), streamResponse(secondStream)], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  return session.runTurn({
+    round: 1,
+    requireToolCall: true,
+    tools: [{ name: 'mcp__orders__query', description: 'query', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }],
+  }).then(first => {
+    assert.deepStrictEqual(first.functionCalls.map(call => call.name), ['mcp__orders__query', 'chatui_ready_to_answer']);
+    return session.runTurn({
+      round: 2,
+      tools: [],
+      functionOutputs: [{ callId: 'call_real', name: 'mcp__orders__query', output: '{"ok":true}' }],
+    });
+  }).then(() => {
+    const replayed = calls[1].body.input;
+    const functionCallIds = replayed.filter(item => item.type === 'function_call').map(item => item.call_id);
+    assert.deepStrictEqual(functionCallIds, ['call_real'], 'ready handoff must not be replayed as a dangling function call');
+    assert.ok(replayed.some(item => item.type === 'function_call_output' && item.call_id === 'call_real'));
+    assert.ok(!replayed.some(item => item.call_id === 'call_ready'));
+  });
+}
+
+async function testResponsesDriverMapsUnsupportedToolChoiceError() {
+  const calls = [];
+  const rejection = jsonResponse({
+    error: {
+      code: 'invalid_request_error',
+      param: 'tool_choice',
+      message: "Invalid value for 'tool_choice': 'required'",
+    },
+  }, 400);
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([rejection], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  await assert.rejects(
+    () => session.runTurn({
+      round: 1,
+      requireToolCall: true,
+      tools: [{ name: 'mcp__orders__query', description: 'query', inputSchema: { type: 'object', properties: {} } }],
+    }),
+    error => error.code === 'AGENT_TOOL_CHOICE_UNSUPPORTED',
+  );
+  assert.strictEqual(calls[0].body.tool_choice, 'required');
+}
+
+function testResponsesPayloadDisablesReasoningWithoutModelNameHeuristics() {
+  for (const model of ['qwen-plus', 'qwq-32b', 'glm-4.5', 'deepseek-reasoner', 'kimi-k2']) {
+    const request = makeRequest({
+      model: { chat: model, image: 'image-test' },
+      options: { reasoningEnabled: false },
+    });
+    const payload = buildResponsesPayload({
+      request,
+      input: buildAgentInput(request),
+      tools: [],
+    });
+    assert.deepStrictEqual(payload.reasoning, { effort: 'none' }, `${model} must use the standard Responses reasoning envelope`);
+    assert.strictEqual(Object.hasOwn(payload, 'enable_thinking'), false, `${model} must not receive guessed vendor fields`);
+    assert.strictEqual(Object.hasOwn(payload, 'thinking'), false, `${model} must not receive guessed vendor fields`);
+  }
+  assert.throws(
+    () => buildResponsesPayload({
+      request: { model: { chat: 'qwen-plus' }, options: {} },
+      input: [],
+      tools: [],
+    }),
+    error => error.code === 'AGENT_RUN_INVALID',
+    'missing reasoningEnabled must fail closed instead of degrading to disabled',
+  );
+}
+
+function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
+  const historyImage = {
+    id: 'history_image_1',
+    type: 'image',
+    name: 'cat-history.png',
+    mime: 'image/png',
+    source: 'history',
+    data: 'data:image/png;base64,HISTORY_IMAGE',
+  };
+  const request = makeRequest({
+    messages: [
+      { role: 'user', content: '画一只卡通加菲猫，我需要五张图片五个视角' },
+      { role: 'assistant', content: '[图片生成完成] 画一只卡通加菲猫，我需要五张图片五个视角' },
+      { role: 'user', content: '2026121400036 这个工单什么情况了' },
+    ],
+    resources: [historyImage],
+  });
+  const input = buildAgentInput(request);
+  const lastUser = input.at(-1);
+
+  assert.ok(input[0].content.includes('history_image_1'), 'history image must remain in the manifest for explicit image references');
+  assert.ok(input[0].content.includes('"source":"history"'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('仅当最后一条用户消息明确要求生成或编辑图片时'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不得仅因历史中出现过生图、改图或查询请求就重复执行它们'));
+  assert.strictEqual(lastUser.role, 'user');
+  assert.strictEqual(
+    lastUser.content,
+    '2026121400036 这个工单什么情况了',
+    'history images must not be attached to a text-only current user turn',
+  );
+  assert.ok(!JSON.stringify(input).includes('HISTORY_IMAGE'), 'history image bytes must not be injected as current-turn evidence');
+
+  const explicitRequest = makeRequest({
+    messages: [{ role: 'user', content: '分析本轮附件' }],
+    resources: [
+      historyImage,
+      { id: 'current_image_1', type: 'image', name: 'current.png', mime: 'image/png', source: 'current', data: 'data:image/png;base64,CURRENT_IMAGE' },
+      { id: 'quoted_file_1', type: 'file', name: 'quoted.txt', mime: 'text/plain', source: 'quoted', text: 'quoted content' },
+    ],
+  });
+  const explicitInput = buildAgentInput(explicitRequest);
+  const explicitUser = explicitInput.at(-1);
+  assert.ok(Array.isArray(explicitUser.content), 'current attachments must still become inline evidence');
+  const inlineImages = explicitUser.content.filter(part => part.type === 'input_image');
+  assert.strictEqual(inlineImages.length, 1, 'only explicit current attachments are inline image evidence');
+  assert.ok(inlineImages[0].image_url.includes('CURRENT_IMAGE'));
+  assert.ok(!JSON.stringify(explicitUser.content).includes('HISTORY_IMAGE'), 'history image bytes must stay out of the current user turn');
+  assert.ok(explicitUser.content.some(part => part.type === 'input_text' && part.text.includes('quoted content')), 'quoted attachments remain inline evidence');
+}
+
+function testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs() {
+  const calls = [];
+  const firstStream = [
+    sseEvent({ type: 'response.reasoning_summary_text.delta', delta: '先确认参数。' }),
+    sseEvent({ type: 'response.output_text.delta', delta: '我先查询。' }),
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_1', delta: '{"id":' }),
+    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_1', delta: '"42"}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' } }),
+    sseEvent({ type: 'response.completed', response: { id: 'resp_1', status: 'completed', usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 }, output: [{ id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' }] } }),
+  ].join('');
+  const secondStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: '订单 42 已发货。' }),
+    sseEvent({ type: 'response.completed', response: { id: 'resp_2', status: 'completed', output: [{ type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: '订单 42 已发货。' }] }] } }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    upstreamFetch: mockUpstreamHandler([streamResponse(firstStream), streamResponse(secondStream)], calls),
+  });
+  const textDeltas = [];
+  const reasoningDeltas = [];
+  const session = driver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => textDeltas.push(delta),
+    onReasoningDelta: delta => reasoningDeltas.push(delta),
+  });
+  const first = session.runTurn({ round: 1, tools: [{ name: 'mcp__orders__query', description: 'query', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }] });
+  return first.then(result => {
+    assert.deepStrictEqual(textDeltas, ['我先查询。']);
+    assert.deepStrictEqual(reasoningDeltas, ['先确认参数。']);
+    assert.strictEqual(result.streamedText, true);
+    assert.strictEqual(result.streamedReasoning, true);
+    assert.deepStrictEqual(result.functionCalls, [{ callId: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' }]);
+    assert.deepStrictEqual(result.usage, { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 });
+    assert.strictEqual(calls[0].url, 'https://api.example.com/v1/responses');
+    assert.strictEqual(calls[0].options.headers.Authorization, 'Bearer sk-test');
+
+    return session.runTurn({
+      round: 2,
+      tools: [],
+      functionOutputs: [{ callId: 'call_1', name: 'mcp__orders__query', output: '{"status":"shipped"}' }],
+    }).then(second => {
+      assert.strictEqual(second.text, '订单 42 已发货。');
+      const replay = calls[1].body.input;
+      assert.ok(replay.some(item => item.type === 'function_call' && item.call_id === 'call_1'));
+      assert.ok(replay.some(item => item.type === 'function_call_output' && item.call_id === 'call_1' && item.output === '{"status":"shipped"}'));
+    });
+  });
+}
+
+function testResponsesDriverRoutesCommentaryToProcessChannelAndFinalAnswerToBody() {
+  const calls = [];
+  const firstStream = [
+    sseEvent({
+      type: 'response.output_item.added',
+      item: {
+        id: 'msg_commentary',
+        type: 'message',
+        role: 'assistant',
+        phase: 'commentary',
+        status: 'in_progress',
+        content: [],
+      },
+    }),
+    sseEvent({
+      type: 'response.output_text.delta',
+      item_id: 'msg_commentary',
+      output_index: 0,
+      content_index: 0,
+      delta: '我先查询订单。',
+    }),
+    sseEvent({
+      type: 'response.output_text.done',
+      item_id: 'msg_commentary',
+      output_index: 0,
+      content_index: 0,
+      text: '我先查询订单。',
+    }),
+    sseEvent({
+      type: 'response.output_item.done',
+      item: {
+        id: 'msg_commentary',
+        type: 'message',
+        role: 'assistant',
+        phase: 'commentary',
+        status: 'completed',
+        content: [{ type: 'output_text', text: '我先查询订单。', annotations: [] }],
+      },
+    }),
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.done', item_id: 'fc_1', arguments: '{"id":"42"}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        id: 'resp_1',
+        status: 'completed',
+        output_text: '我先查询订单。',
+        output: [
+          {
+            id: 'msg_commentary',
+            type: 'message',
+            role: 'assistant',
+            phase: 'commentary',
+            content: [{ type: 'output_text', text: '我先查询订单。' }],
+          },
+          { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' },
+        ],
+      },
+    }),
+  ].join('');
+  const secondStream = [
+    sseEvent({
+      type: 'response.output_item.added',
+      item: {
+        id: 'msg_final',
+        type: 'message',
+        role: 'assistant',
+        phase: 'final_answer',
+        status: 'in_progress',
+        content: [],
+      },
+    }),
+    sseEvent({ type: 'response.output_text.delta', item_id: 'msg_final', delta: '订单 42 已发货。' }),
+    sseEvent({
+      type: 'response.output_item.done',
+      item: {
+        id: 'msg_final',
+        type: 'message',
+        role: 'assistant',
+        phase: 'final_answer',
+        status: 'completed',
+        content: [{ type: 'output_text', text: '订单 42 已发货。' }],
+      },
+    }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        id: 'resp_2',
+        status: 'completed',
+        output_text: '订单 42 已发货。',
+        output: [{
+          id: 'msg_final',
+          type: 'message',
+          role: 'assistant',
+          phase: 'final_answer',
+          content: [{ type: 'output_text', text: '订单 42 已发货。' }],
+        }],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(firstStream), streamResponse(secondStream)], calls),
+  });
+  const textDeltas = [];
+  const textPhases = [];
+  const session = driver.createSession({
+    request: makeRequest(),
+    onTextDelta: (delta, meta) => {
+      textDeltas.push(delta);
+      textPhases.push(meta?.phase || '');
+    },
+  });
+
+  return session.runTurn({
+    round: 1,
+    tools: [{
+      name: 'mcp__orders__query',
+      description: 'query',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    }],
+  }).then(first => {
+    assert.deepStrictEqual(textDeltas, ['我先查询订单。'], 'commentary must be delivered to the process-card channel');
+    assert.deepStrictEqual(textPhases, ['commentary'], 'commentary must stay identified by phase');
+    assert.strictEqual(first.text, '', 'commentary must not become round output text');
+    assert.strictEqual(first.streamedText, false);
+    assert.deepStrictEqual(first.functionCalls, [{ callId: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' }]);
+
+    return session.runTurn({
+      round: 2,
+      tools: [],
+      functionOutputs: [{ callId: 'call_1', name: 'mcp__orders__query', output: '{"status":"shipped"}' }],
+    }).then(second => {
+      assert.deepStrictEqual(textDeltas, ['我先查询订单。', '订单 42 已发货。'], 'final_answer must keep streaming normally after commentary');
+      assert.deepStrictEqual(textPhases, ['commentary', 'final_answer'], 'the driver must preserve both phases for the kernel');
+      assert.strictEqual(second.text, '订单 42 已发货。');
+      assert.strictEqual(second.streamedText, true);
+    });
+  });
+}
+
+function testResponsesDriverUsesContentPartPhaseForCommentaryAndFinalAnswer() {
+  const calls = [];
+  const firstStream = [
+    sseEvent({ type: 'response.output_item.added', item: { id: 'msg_commentary_part', type: 'message', role: 'assistant', status: 'in_progress', content: [] } }),
+    sseEvent({ type: 'response.content_part.added', item_id: 'msg_commentary_part', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [], phase: 'commentary' } }),
+    sseEvent({ type: 'response.output_text.delta', item_id: 'msg_commentary_part', output_index: 0, content_index: 0, delta: '我先查询订单。' }),
+    sseEvent({ type: 'response.output_text.done', item_id: 'msg_commentary_part', output_index: 0, content_index: 0, text: '我先查询订单。' }),
+    sseEvent({ type: 'response.content_part.done', item_id: 'msg_commentary_part', output_index: 0, content_index: 0, part: { type: 'output_text', text: '我先查询订单。', annotations: [], phase: 'commentary' } }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'msg_commentary_part', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '我先查询订单。', annotations: [], phase: 'commentary' }] } }),
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.done', item_id: 'fc_1', arguments: '{"id":"42"}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        id: 'resp_part_1',
+        status: 'completed',
+        output_text: '我先查询订单。',
+        output: [
+          { id: 'msg_commentary_part', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '我先查询订单。', phase: 'commentary' }] },
+          { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' },
+        ],
+      },
+    }),
+  ].join('');
+  const secondStream = [
+    sseEvent({ type: 'response.output_item.added', item: { id: 'msg_final_part', type: 'message', role: 'assistant', status: 'in_progress', content: [] } }),
+    sseEvent({ type: 'response.content_part.added', item_id: 'msg_final_part', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [], phase: 'final_answer' } }),
+    sseEvent({ type: 'response.output_text.delta', item_id: 'msg_final_part', output_index: 0, content_index: 0, delta: '订单 42 已发货。' }),
+    sseEvent({ type: 'response.output_text.done', item_id: 'msg_final_part', output_index: 0, content_index: 0, text: '订单 42 已发货。' }),
+    sseEvent({ type: 'response.content_part.done', item_id: 'msg_final_part', output_index: 0, content_index: 0, part: { type: 'output_text', text: '订单 42 已发货。', annotations: [], phase: 'final_answer' } }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'msg_final_part', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '订单 42 已发货。', annotations: [], phase: 'final_answer' }] } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        id: 'resp_part_2',
+        status: 'completed',
+        output_text: '订单 42 已发货。',
+        output: [{ id: 'msg_final_part', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '订单 42 已发货。', phase: 'final_answer' }] }],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(firstStream), streamResponse(secondStream)], calls),
+  });
+  const textDeltas = [];
+  const textPhases = [];
+  const session = driver.createSession({
+    request: makeRequest(),
+    onTextDelta: (delta, meta) => {
+      textDeltas.push(delta);
+      textPhases.push(meta?.phase || '');
+    },
+  });
+
+  return session.runTurn({ round: 1, tools: [{ name: 'mcp__orders__query', description: 'query', inputSchema: { type: 'object' } }] })
+    .then(first => {
+      assert.deepStrictEqual(textDeltas, ['我先查询订单。'], 'content-part commentary must be delivered to the process-card channel');
+      assert.deepStrictEqual(textPhases, ['commentary']);
+      assert.strictEqual(first.text, '');
+      assert.deepStrictEqual(first.functionCalls, [{ callId: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' }]);
+      return session.runTurn({
+        round: 2,
+        tools: [],
+        functionOutputs: [{ callId: 'call_1', name: 'mcp__orders__query', output: '{"status":"shipped"}' }],
+      });
+    })
+    .then(second => {
+      assert.deepStrictEqual(textDeltas, ['我先查询订单。', '订单 42 已发货。'], 'content-part final_answer must keep streaming');
+      assert.deepStrictEqual(textPhases, ['commentary', 'final_answer']);
+      assert.strictEqual(second.text, '订单 42 已发货。');
+      assert.strictEqual(second.streamedText, true);
+    });
+}
+
+function testResponsesDriverResolvesPhaseByOutputIndexWhenDeltaOmitsItemId() {
+  const calls = [];
+  const stream = [
+    sseEvent({
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: { id: 'msg_by_index', type: 'message', role: 'assistant', phase: 'commentary', status: 'in_progress', content: [] },
+    }),
+    sseEvent({
+      type: 'response.output_text.delta',
+      output_index: 0,
+      content_index: 0,
+      delta: '先查订单。',
+    }),
+    sseEvent({ type: 'response.output_item.added', output_index: 1, item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{}' } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [
+          { id: 'msg_by_index', type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: '先查订单。', phase: 'commentary' }] },
+          { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{}' },
+        ],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], calls),
+  });
+  const deltas = [];
+  const session = driver.createSession({
+    request: makeRequest(),
+    onTextDelta: (delta, meta) => deltas.push({ delta, phase: meta?.phase || '' }),
+  });
+  return session.runTurn({ round: 1, tools: [{ name: 'mcp__orders__query', description: 'query', inputSchema: { type: 'object' } }] })
+    .then(result => {
+      assert.deepStrictEqual(deltas, [{ delta: '先查订单。', phase: 'commentary' }]);
+      assert.strictEqual(result.text, '');
+      assert.deepStrictEqual(result.functionCalls, [{ callId: 'call_1', name: 'mcp__orders__query', arguments: '{}' }]);
+    });
+}
+
+function testResponsesDriverExcludesCommentaryFromCompletedOutputText() {
+  const output = [
+    {
+      id: 'msg_commentary',
+      type: 'message',
+      role: 'assistant',
+      phase: 'commentary',
+      content: [{ type: 'output_text', text: '我先检查配置，然后回答。' }],
+    },
+    {
+      id: 'msg_final',
+      type: 'message',
+      role: 'assistant',
+      phase: 'final_answer',
+      content: [{ type: 'output_text', text: '最终结论。' }],
+    },
+  ];
+  const withConvenienceText = normalizeResponseObject({
+    status: 'completed',
+    output_text: '我先检查配置，然后回答。最终结论。',
+    output,
+  });
+  const withOutputItemsOnly = normalizeResponseObject({ status: 'completed', output });
+
+  assert.strictEqual(withConvenienceText.text, '最终结论。');
+  assert.strictEqual(withOutputItemsOnly.text, '最终结论。');
+}
+
+function testResponsesDriverRecordsNativeWebSearchAndAppendsSources() {
+  const calls = [];
+  const stream = [
+    sseEvent({ type: 'response.output_item.added', item: { id: 'ws_1', type: 'web_search_call', status: 'in_progress' } }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'ws_1', type: 'web_search_call', status: 'completed' } }),
+    sseEvent({ type: 'response.output_text.delta', delta: '最新结论。' }),
+    sseEvent({ type: 'response.output_text.annotation.added', annotation: { type: 'url_citation', url: 'https://example.com/news', title: '新闻来源' } }),
+    sseEvent({ type: 'response.completed', response: { status: 'completed', output: [{ id: 'ws_1', type: 'web_search_call', status: 'completed' }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '最新结论。' }] }] } }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], calls),
+  });
+  const nativeTools = [];
+  const session = driver.createSession({
+    request: makeRequest(),
+    onNativeTool: tool => nativeTools.push(tool),
+  });
+  return session.runTurn({ round: 1, providerTools: [{ type: 'web_search' }] }).then(result => {
+    assert.ok(nativeTools.some(tool => tool.type === 'web_search' && tool.phase === 'completed'));
+    assert.deepStrictEqual(result.sources, [{ url: 'https://example.com/news', title: '新闻来源' }]);
+    assert.ok(result.text.includes('### 来源'));
+    assert.ok(result.text.includes('[新闻来源](https://example.com/news)'));
+  });
+}
+
+async function testResponsesDriverEmitsStreamingTextBeforeCompletion() {
+  let releaseCompletion;
+  const completionGate = new Promise(resolve => { releaseCompletion = resolve; });
+  let resolveFirstDelta;
+  const firstDelta = new Promise(resolve => { resolveFirstDelta = resolve; });
+  const body = (async function* stream() {
+    yield Buffer.from(sseEvent({ type: 'response.output_text.delta', delta: '第一段' }), 'utf8');
+    await completionGate;
+    yield Buffer.from(sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '第一段第二段' }] }],
+      },
+    }), 'utf8');
+  })();
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: () => ({
+      response: Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: name => String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null },
+        body,
+      }),
+      touch() {},
+      cleanup() {},
+    }),
+  });
+  const session = driver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => resolveFirstDelta(delta),
+  });
+  const running = session.runTurn({ round: 1 });
+  const delta = await Promise.race([
+    firstDelta,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('text delta was buffered until completion')), 300)),
+  ]);
+  assert.strictEqual(delta, '第一段', 'streaming deltas must reach the caller before response.completed');
+  releaseCompletion();
+  const result = await running;
+  assert.strictEqual(result.text, '第一段', 'only actually streamed deltas may be returned');
+  assert.strictEqual(result.streamedText, true);
+}
+
+async function testResponsesDriverPreservesUpstreamStreamingAndNonStreamingModes() {
+  const completedBody = {
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '非流式回答' }] }],
+  };
+  const jsonCalls = [];
+  const jsonDriver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([jsonResponse(completedBody)], jsonCalls),
+  });
+  const jsonDeltas = [];
+  const jsonResult = await jsonDriver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => jsonDeltas.push(delta),
+  }).runTurn({ round: 1 });
+  assert.strictEqual(jsonResult.text, '非流式回答', 'non-streaming JSON must keep its complete text');
+  assert.strictEqual(jsonResult.streamedText, false);
+  assert.deepStrictEqual(jsonDeltas, [], 'non-streaming JSON must not be converted into synthetic deltas');
+  assert.ok(String(jsonCalls[0]?.options?.headers?.Accept || '').includes('text/event-stream'));
+  assert.ok(String(jsonCalls[0]?.options?.headers?.Accept || '').includes('application/json'), 'the driver must advertise both streaming and JSON response modes');
+
+  const completedOnly = [
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '只在终态出现的回答' }] }],
+      },
+    }),
+  ].join('');
+  const completedDeltas = [];
+  const completedOnlyDriver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(completedOnly)], []),
+  });
+  const completedResult = await completedOnlyDriver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => completedDeltas.push(delta),
+  }).runTurn({ round: 1 });
+  assert.deepStrictEqual(completedDeltas, [], 'SSE without text deltas must not fabricate streaming chunks');
+  assert.strictEqual(completedResult.text, '只在终态出现的回答');
+  assert.strictEqual(completedResult.streamedText, false);
+
+  const partialDelta = [
+    sseEvent({ type: 'response.output_text.delta', delta: '已流出的前缀' }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '已流出的前缀和未流出的后缀' }] }],
+      },
+    }),
+  ].join('');
+  const partialDeltas = [];
+  const partialDriver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(partialDelta)], []),
+  });
+  const partialResult = await partialDriver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => partialDeltas.push(delta),
+  }).runTurn({ round: 1 });
+  assert.deepStrictEqual(partialDeltas, ['已流出的前缀']);
+  assert.strictEqual(partialResult.text, '已流出的前缀', 'terminal-only suffix must never be appended after streaming started');
+}
+
+async function testResponsesDriverSanitizesUpstreamAuthErrors() {
+  const authDriver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([jsonResponse({ error: { message: 'invalid api key sk-secret-value-1234567890' } }, 401)], []),
+  });
+  await assert.rejects(
+    () => authDriver.createSession({ request: makeRequest() }).runTurn({ round: 1 }),
+    error => {
+      assert.strictEqual(error.code, 'AGENT_UPSTREAM_AUTH_FAILED');
+      assert.ok(error.message.includes('HTTP 401'));
+      assert.ok(!error.message.includes('sk-secret-value'));
+      return true;
+    },
+  );
+}
+
+function testResponsesDriverFailsClosedWithoutRetryWhenWebSearchRejected() {
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({ error: { code: 'web_search_not_supported', message: 'web_search tool is not supported by this model' } }, 400),
+      jsonResponse({ error: { message: 'must not be retried' } }, 500),
+    ], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  return session.runTurn({ round: 1, providerTools: [{ type: 'web_search' }] }).then(
+    () => { throw new Error('expected web_search rejection'); },
+    error => {
+      assert.strictEqual(error.code, 'AGENT_WEB_SEARCH_UNSUPPORTED');
+      assert.strictEqual(calls.length, 1, 'web_search rejection must fail closed without auto-removing the tool and retrying');
+      assert.ok((calls[0].body.tools || []).some(tool => tool.type === 'web_search'));
+    },
+  );
+}
+
+function testResponsesDriverDoesNotGuessWebSearchRejectionFromMessageText() {
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({ error: { message: 'web_search tool is not supported by this model' } }, 400),
+    ], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  return session.runTurn({ round: 1, providerTools: [{ type: 'web_search' }] }).then(
+    () => { throw new Error('expected upstream rejection'); },
+    error => {
+      assert.strictEqual(error.code, 'AGENT_UPSTREAM_REJECTED', 'classification must rely on structured code/param, not message text');
+      assert.strictEqual(calls.length, 1);
+    },
+  );
+}
+
+function testResponsesDriverHonorsAbortSignal() {
+  const controller = new AbortController();
+  controller.abort();
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([jsonResponse({})], []),
+  });
+  const session = driver.createSession({ request: makeRequest(), signal: controller.signal });
+  return session.runTurn({ round: 1 }).then(
+    () => { throw new Error('expected abort'); },
+    error => {
+      assert.strictEqual(error.name, 'AbortError');
+      assert.strictEqual(error.code, 'AGENT_CANCELLED');
+    },
+  );
+}
+
+function testResponsesToolDescriptionPreservesLargeSelectorCatalog() {
+  const marker = '末尾服务 svc_50';
+  const description = '可选服务列表 ' + '长描述'.repeat(4500) + marker;
+  assert.ok(description.length > 12000 && description.length < 16000);
+  const tools = buildTurnTools([{
+    name: 'mcp_select_server',
+    description,
+    inputSchema: {
+      type: 'object',
+      properties: { server_id: { type: 'string' } },
+      required: ['server_id'],
+    },
+  }]);
+  assert.strictEqual(tools.length, 1);
+  assert.strictEqual(tools[0].description, description, 'selector catalog must not be clipped at the old 2000-character driver cap');
+  assert.ok(tools[0].description.endsWith(marker));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('next_cursor'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(String(contract.AGENT_MCP_TOOL_BATCH_SIZE)));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('工具会直接以 mcp__<服务>__<工具> 提供'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不要先选服'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('只有目录超预算或需要切换服务、翻页时才会提供 mcp_select_server'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('各服务的业务说明'));
+  assert.strictEqual(AGENT_SYSTEM_PROMPT.includes('业务范围'), false, 'Agent system prompt must not revive the retired businessScope concept');
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('用户明确点名系统时'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不要用综合平台中的同类工具替代专用系统'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('当前批次已经包含所需工具时直接调用，不要重复选择同一服务'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('目标是最短且合理的路径'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('同一个检索或查询工具不要用近义关键词反复搜索同一事实'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('仍无结果就直接说明未找到及缺少的条件'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('相互独立的只读查询应在同一轮一次发起多个工具调用'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不要为单点查询提交异步委派任务'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不要连续空轮询'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('调用工具前不要输出任何过渡、预告或计划文字'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('只有准备给出最终回答时才输出面向用户的正文'));
+}
+
+function testResponsesDriverFinalizeTurnDisablesToolsAndAddsNotice() {
+  const calls = [];
+  const finalStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: '基于已有证据回答。' }),
+    sseEvent({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '基于已有证据回答。' }] }] } }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(finalStream)], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  return session.runTurn({
+    round: 2,
+    tools: [{ name: 'search_java', description: '检索 Java 源码' }],
+    providerTools: [{ type: 'web_search' }],
+    finalize: true,
+  }).then(result => {
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].body.tools, undefined, 'finalize turn must not expose local or native tools');
+    assert.ok(calls[0].body.input.some(item => item.role === 'system' && String(item.content).includes(AGENT_FINALIZE_NOTICE)));
+    assert.strictEqual(result.text, '基于已有证据回答。');
+  });
+}
+
+async function testResponsesDriverRejectsIncompleteStreamsWithoutCompletedEvent() {
+  for (const streamText of [
+    'data: [DONE]\n\n',
+    sseEvent({ type: 'response.output_text.delta', delta: '半截回答' }),
+  ]) {
+    const calls = [];
+    const driver = createResponsesDriver({
+      baseUrl: 'https://api.example.com/v1',
+      upstreamFetch: mockUpstreamHandler([streamResponse(streamText)], calls),
+    });
+    const session = driver.createSession({ request: makeRequest() });
+    await assert.rejects(
+      () => session.runTurn({ round: 1 }),
+      error => error.code === 'AGENT_RESPONSE_INCOMPLETE',
+      'EOF or [DONE] without response.completed must fail instead of succeeding',
+    );
+    assert.strictEqual(calls.length, 1);
+  }
+}
+
+function testResponsesDriverRejectsEmptyCommentaryAndFailedResponses() {
+  assert.throws(
+    () => normalizeResponseObject({ status: 'completed', output: [] }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+  );
+  assert.throws(
+    () => normalizeResponseObject({
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: '只输出过程说明' }] }],
+    }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+    'commentary-only output must not become a final answer',
+  );
+  assert.throws(
+    () => normalizeResponseObject({ status: 'failed', error: { code: 'server_error', message: 'raw upstream detail' } }),
+    error => error.code === 'AGENT_MODEL_FAILED' && !error.message.includes('raw upstream detail'),
+  );
+  assert.throws(
+    () => normalizeResponseObject({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }),
+    error => error.code === 'AGENT_RESPONSE_INCOMPLETE' && error.message.includes('回答过长'),
+  );
+  assert.throws(
+    () => normalizeResponseObject({ status: 'in_progress', output: [] }),
+    error => error.code === 'AGENT_RESPONSE_INCOMPLETE',
+  );
+}
+
+function testResponsesDriverRejectsInvalidToolCallsAndUnexpectedNativeSearch() {
+  assert.throws(
+    () => normalizeResponseObject({
+      status: 'completed',
+      output: [{ type: 'function_call', call_id: 'call_1', name: 'mcp__orders__query', arguments: '{bad' }],
+    }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+  );
+  assert.throws(
+    () => normalizeResponseObject({
+      status: 'completed',
+      output: [{ type: 'function_call', id: 'fc_1', name: 'mcp__orders__query', arguments: '{}' }],
+    }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+    'a function call without call_id must fail instead of falling back to item.id',
+  );
+  assert.throws(
+    () => normalizeResponseObject({
+      status: 'completed',
+      output: [
+        { type: 'web_search_call', id: 'ws_1', status: 'completed' },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '答案' }] },
+      ],
+    }, { offeredWebSearch: false }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+    'native web_search must fail when it was not offered in this round',
+  );
+}
+
+async function testResponsesDriverRejectsOversizedNonStreamingResponse() {
+  const calls = [];
+  const oversized = { output_text: 'x'.repeat(8 * 1024 * 1024 + 1024) };
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([jsonResponse(oversized)], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  await assert.rejects(
+    () => session.runTurn({ round: 1 }),
+    error => error.code === 'AGENT_RESPONSE_TOO_LARGE',
+  );
+  assert.strictEqual(calls.length, 1);
+}
+
+async function testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAnswer() {
+  const calls = [];
+  const events = [];
+  const firstStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: '我先查一下。' }),
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_query', type: 'function_call', call_id: 'call_query', name: 'mcp__orders__query', arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_query', delta: '{"id":"42"}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_query', type: 'function_call', call_id: 'call_query', name: 'mcp__orders__query', arguments: '{"id":"42"}' } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [
+          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '我先查一下。' }] },
+          { id: 'fc_query', type: 'function_call', call_id: 'call_query', name: 'mcp__orders__query', arguments: '{"id":"42"}' },
+        ],
+      },
+    }),
+  ].join('');
+  const secondStream = [
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_ready', delta: '{}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '{}' } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '{}' }],
+      },
+    }),
+  ].join('');
+  const thirdStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: '最终回答。' }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '最终回答。' }] }],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      streamResponse(firstStream),
+      streamResponse(secondStream),
+      streamResponse(thirdStream),
+    ], calls),
+  });
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '查一下订单 42' }] }),
+    driver,
+    toolRuntime: {
+      listTools() {
+        return [{
+          name: 'mcp__orders__query',
+          title: '查询订单',
+          description: '查询订单',
+          inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+          source: 'mcp',
+          capability: 'mcp',
+          stage: 'execute_capability',
+          risk: 'read',
+          effect: 'none',
+          cachePolicy: 'reuse',
+          toolName: 'query',
+          serverName: 'orders',
+          timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
+          outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
+        }];
+      },
+      async execute() {
+        return { content: '{"status":"shipped"}', display: { capability: 'mcp', label: '查询订单', summary: '已完成能力调用：查询订单' } };
+      },
+    },
+    onEvent: event => events.push(event),
+  });
+
+  assert.strictEqual(calls.length, 3);
+  assert.strictEqual(calls[0].body.tool_choice, 'required');
+  assert.ok(calls[0].body.tools.some(tool => tool.name === contract.AGENT_READY_TOOL_NAME));
+  assert.strictEqual(calls[1].body.tool_choice, 'required');
+  assert.strictEqual(Object.hasOwn(calls[2].body, 'tools'), false, 'the final round must not offer tools');
+  assert.strictEqual(Object.hasOwn(calls[2].body, 'tool_choice'), false, 'the final round must not force a tool call');
+  assert.ok(calls[2].body.input[0].content.includes(AGENT_FINALIZE_NOTICE));
+  assert.ok(!calls[2].body.input.some(item => item.call_id === 'call_ready'), 'handoff calls must never be replayed upstream');
+  assert.deepStrictEqual(
+    events.filter(event => event.type === 'text_delta').map(event => event.delta),
+    ['最终回答。'],
+    'only the dedicated final round may emit assistant body text',
+  );
+  assert.strictEqual(result.text, '最终回答。');
+  assert.strictEqual(result.rounds, 3);
+  assert.strictEqual(result.toolCalls, 1);
+  assert.strictEqual(result.trace.progressText, '我先查一下。');
+}
+
+async function testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks() {
+  const dsmlBlock = [
+    '<｜DSML｜function_calls>',
+    '<｜DSML｜invoke name="chatui_ready_to_answer">',
+    '<｜DSML｜parameter name="note" string="true">TOOL_SECRET</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜function_calls>',
+  ].join('\n');
+  const rawText = `前文\n${dsmlBlock}\n后文 <span>ok</span> 且 a < b，保留 <|not-dsml|> 与 <T>`;
+  const chunks = [
+    '前文\n<｜DS',
+    'ML｜function_calls>\n<｜DSML｜invoke name="chatui_ready_to_answer">\n<｜DSML｜parameter name="note" string="true">TOOL',
+    '_SECRET</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>\n后文 <span>ok</span> 且 a <',
+    ' b，保留 <|not-',
+    'dsml|> 与 <T>',
+  ];
+  assert.strictEqual(chunks.join(''), rawText);
+  const calls = [];
+  const stream = [
+    ...chunks.map(delta => sseEvent({ type: 'response.output_text.delta', delta })),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: rawText }] }],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], calls),
+  });
+  const emitted = [];
+  const result = await driver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => emitted.push(delta),
+  }).runTurn({ round: 1 });
+
+  const emittedText = emitted.join('');
+  assert.strictEqual(result.text, emittedText, 'streamed and final sanitized text must match');
+  assert.strictEqual(
+    emittedText.replace(/\s+/g, ' ').trim(),
+    '前文 后文 <span>ok</span> 且 a < b，保留 <|not-dsml|> 与 <T>',
+    'ordinary HTML, less-than comparisons, and non-DSML pipe tags must be preserved',
+  );
+  assert.ok(!/DSML|chatui_ready_to_answer|TOOL_SECRET/.test(result.text));
+  assert.ok(emitted.every(delta => !/DSML|chatui_ready_to_answer|TOOL_SECRET/.test(delta)),
+    'no streaming delta may leak a complete or partial DSML marker');
+}
+
+async function testResponsesDriverStripsDsmlMarkupFromNonStreamingJson() {
+  const rawText = '图片已生成。\n< | | DSML | | calls>\n< | | DSML | | invoke name="chatui_ready_to_answer">\nTOOL_SECRET\n</ | | DSML | | invoke>\n</ | | DSML | | calls>\n正文保留 <T> 与 <strong>HTML</strong>。';
+  const body = {
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: rawText }] }],
+  };
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([jsonResponse(body)], calls),
+  });
+  const result = await driver.createSession({ request: makeRequest() }).runTurn({ round: 1 });
+  assert.strictEqual(result.streamedText, false);
+  assert.ok(result.text.includes('图片已生成。'));
+  assert.ok(result.text.includes('正文保留 <T> 与 <strong>HTML</strong>。'),
+    'ordinary HTML-like text and comparison text must be preserved');
+  assert.ok(!/DSML|chatui_ready_to_answer|TOOL_SECRET/.test(result.text));
+
+  const unclosed = normalizeResponseObject({
+    status: 'completed',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '仅保留正文<｜DSML｜tool_calls><｜DSML｜invoke name="chatui_ready_to_answer">TOOL_SECRET' }],
+    }],
+  });
+  assert.strictEqual(unclosed.text, '仅保留正文');
+
+  const dsmlOnly = {
+    status: 'completed',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{
+        type: 'output_text',
+        text: '<｜DSML｜function_calls><｜DSML｜invoke name="chatui_ready_to_answer"></｜DSML｜invoke></｜DSML｜function_calls>',
+      }],
+    }],
+  };
+  assert.throws(
+    () => normalizeResponseObject(dsmlOnly),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+    'DSML-only text must not masquerade as a valid answer without artifacts',
+  );
+  assert.strictEqual(normalizeResponseObject(dsmlOnly, { allowEmptyText: true }).text, '');
+}
+
+async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped() {
+  const calls = [];
+  const events = [];
+  const firstStream = [
+    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_img', type: 'function_call', call_id: 'call_img', name: 'image_generate', arguments: '' } }),
+    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_img', delta: '{"prompt":"cat"}' }),
+    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_img', type: 'function_call', call_id: 'call_img', name: 'image_generate', arguments: '{"prompt":"cat"}' } }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ id: 'fc_img', type: 'function_call', call_id: 'call_img', name: 'image_generate', arguments: '{"prompt":"cat"}' }],
+      },
+    }),
+  ].join('');
+  const secondStream = sseEvent({
+    type: 'response.completed',
+    response: {
+      status: 'completed',
+      output: [{ id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: 'chatui_ready_to_answer', arguments: '{}' }],
+    },
+  });
+  const rawDsml = '\n<｜DSML｜function_calls>\n<｜DSML｜invoke name="chatui_ready_to_answer">\n<｜DSML｜parameter name="prompt" string="true">cat</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>\n';
+  const thirdStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: rawDsml.slice(0, 4) }),
+    sseEvent({ type: 'response.output_text.delta', delta: rawDsml.slice(4, 20) }),
+    sseEvent({ type: 'response.output_text.delta', delta: rawDsml.slice(20) }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: rawDsml }] }],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      streamResponse(firstStream),
+      streamResponse(secondStream),
+      streamResponse(thirdStream),
+    ], calls),
+  });
+  const imageTool = {
+    name: 'image_generate',
+    title: '生成图片',
+    description: '生成图片',
+    inputSchema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'], additionalProperties: false },
+    source: 'builtin',
+    capability: 'image',
+    stage: 'execute_capability',
+    risk: 'read',
+    effect: 'none',
+    cachePolicy: 'reuse',
+    timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
+    outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
+    toolName: 'image_generate',
+  };
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '生成一只猫' }] }),
+    driver,
+    toolRuntime: {
+      listTools() { return [imageTool]; },
+      async execute() {
+        return {
+          content: '{"images":1}',
+          artifacts: [{ id: 'art_cat_1', filename: 'cat.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 }],
+          display: { capability: 'image', label: '生成图片', summary: '已生成图片' },
+        };
+      },
+    },
+    onEvent: event => events.push(event),
+  });
+
+  assert.strictEqual(calls.length, 3);
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.text, '', 'a DSML-only final reply must not become user-visible text');
+  assert.strictEqual(result.artifacts.length, 1);
+  assert.deepStrictEqual(events.filter(event => event.type === 'text_delta'), [],
+    'DSML tool markup must never leak to any streaming text event');
+  assert.ok(!JSON.stringify(result).includes('DSML'));
+}
+
+module.exports = [
+  testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks,
+  testResponsesDriverStripsDsmlMarkupFromNonStreamingJson,
+  testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped,
+  testResponsesPayloadBuildsMultimodalInputAndTools,
+  testResponsesPayloadPrefersDedicatedAgentModel,
+  testResponsesPayloadSetsRequiredToolChoiceForToolPhase,
+  testResponsesPayloadDisablesReasoningWithoutModelNameHeuristics,
+  testResponsesDriverDropsReadyHandoffFromReplayHistory,
+  testResponsesDriverMapsUnsupportedToolChoiceError,
+  testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAnswer,
+  testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
+  testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,
+  testResponsesDriverRoutesCommentaryToProcessChannelAndFinalAnswerToBody,
+  testResponsesDriverUsesContentPartPhaseForCommentaryAndFinalAnswer,
+  testResponsesDriverResolvesPhaseByOutputIndexWhenDeltaOmitsItemId,
+  testResponsesDriverExcludesCommentaryFromCompletedOutputText,
+  testResponsesDriverRecordsNativeWebSearchAndAppendsSources,
+  testResponsesDriverEmitsStreamingTextBeforeCompletion,
+  testResponsesDriverPreservesUpstreamStreamingAndNonStreamingModes,
+  testResponsesDriverSanitizesUpstreamAuthErrors,
+  testResponsesDriverFailsClosedWithoutRetryWhenWebSearchRejected,
+  testResponsesDriverDoesNotGuessWebSearchRejectionFromMessageText,
+  testResponsesDriverHonorsAbortSignal,
+  testResponsesToolDescriptionPreservesLargeSelectorCatalog,
+  testResponsesDriverFinalizeTurnDisablesToolsAndAddsNotice,
+  testResponsesDriverRejectsIncompleteStreamsWithoutCompletedEvent,
+  testResponsesDriverRejectsEmptyCommentaryAndFailedResponses,
+  testResponsesDriverRejectsInvalidToolCallsAndUnexpectedNativeSearch,
+  testResponsesDriverRejectsOversizedNonStreamingResponse,
+];

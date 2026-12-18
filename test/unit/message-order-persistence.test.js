@@ -148,17 +148,18 @@ function testEverySubmitModePublishesCanonicalMessageBeforeDomProjection() {
   assert.ok(app.includes('ChatUIAppDisplayItems?.insertMessageNodeAtDisplayPosition'), 'the root runtime must use the shared guarded display-order method');
 }
 
-function testEditSubmitAlwaysUsesReplacementPathAndCommitsBeforeRouting() {
+function testEditSubmitAlwaysUsesReplacementPathAndCommitsBeforeAgentExecution() {
   const submit = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
   const unifiedEdit = 'if(initialEditMessageIndex!==null&&isTargetActive())replacement=applyPendingEdit(promptText,{submissionId,messageIndex:initialEditMessageIndex,node:state.editingNode})';
-  const committedReplacement = 'prepareManagedChatJobForLiveItem();if(typeof replaceSessionMessages==="function")await replaceSessionMessages(sessionId,state.messages,{lastGeneratedImage:null});else await persistTargetMessages()';
+  const committedReplacement = 'if(typeof replaceSessionMessages==="function")await replaceSessionMessages(sessionId,state.messages,{lastGeneratedImage:null});else await persistTargetMessages()';
 
   assert.ok(submit.includes(unifiedEdit), 'editing must replace the selected turn regardless of the current chat/image mode');
   assert.ok(app.includes('applyPendingEdit,') && app.includes('async function onSubmit(e){return getSubmitWorkflow().onSubmit(e)}'), 'the root runtime must delegate edit submission to the canonical workflow');
   assert.ok(!submit.includes('state.editingNode&&"chat"===submitMode'), 'image mode must not turn an edit into a newly appended message group');
   assert.ok(submit.includes('editExisting:initialEditMessageIndex!==null') && submit.includes('editMessageIndex:initialEditMessageIndex'), 'pending recovery must retain the edit target identity');
-  assert.ok(submit.includes(committedReplacement), 'the edited canonical turn must replace the persisted image result before route execution or recovery handoff');
+  const committedAt = submit.indexOf(committedReplacement);
+  assert.ok(committedAt > submit.indexOf(unifiedEdit) && committedAt < submit.indexOf('deps.agentWorkflow.runAgent({'), 'the edited canonical turn must replace the persisted image result before Agent execution or recovery handoff');
 }
 
 function testReplacingAnExistingAssistantClearsOldImageResultBeforePersistence() {
@@ -191,7 +192,7 @@ module.exports = [
   testResumedSubmitUsesOnlyExplicitNonNegativeIndexes,
   testReplacementResolverUsesOneCanonicalTurnForEditAndRegenerate,
   testReplacementSlotNeverOverwritesTheNextQuestion,
-  testEditSubmitAlwaysUsesReplacementPathAndCommitsBeforeRouting,
+  testEditSubmitAlwaysUsesReplacementPathAndCommitsBeforeAgentExecution,
   testCanonicalDomReconciliationRemovesLateRecoveryDuplicate,
   testBlankDisplayIndexLeavesFreshMessageAtVisibleTail,
   testEverySubmitModePublishesCanonicalMessageBeforeDomProjection,

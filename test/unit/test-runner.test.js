@@ -34,7 +34,7 @@ function testRunnerDiscoversAndFiltersFocusedSuites() {
   const smokeFiles = discoverTestFiles({ filters: ['test/smoke'] });
   assert.ok(smokeFiles.length >= 2);
   assert.ok(smokeFiles.every(file => path.relative(path.join(__dirname, '..', 'smoke'), file).split(path.sep)[0] !== '..'));
-  assert.ok(smokeFiles.some(file => path.basename(file) === 'multi-image-compose-flow.test.js'));
+  assert.ok(smokeFiles.some(file => path.basename(file) === 'image-editor-erase-flow.test.js'));
   assert.ok(smokeFiles.some(file => path.basename(file) === 'server-smoke.test.js'));
 
   const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-runner-discovery-'));

@@ -56,7 +56,7 @@ function testStatusDetectionNeverClassifiesRealAnswerContent() {
   const appStatuses = [
     '正在接收任务',
     '正在准备消息',
-    '正在识别任务',
+    '正在准备请求',
     '正在连接模型',
     '正在启动图片任务',
     '正在处理中 请稍后',

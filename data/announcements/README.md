@@ -24,7 +24,6 @@ announcement.md
 
 ```json
 {
-  "route_model": "gpt-6-astra",
   "chat_model": "gpt-6-astra",
   "image_model": "gpt-image-2",
   "note": "处理文档、联网搜索请使用 GPT 系列。"

@@ -275,7 +275,6 @@
     function previewItemsFromConversation(message) {
       const messages = document?.getElementById?.('messages') || message?.closest?.('#messages') || message;
       return [...messages.querySelectorAll('.message .content img, .content img')]
-        .filter(image => !image.classList?.contains?.('clarification-choice-image'))
         .map(previewItemFromImage)
         .filter(item => item.source);
     }
@@ -289,7 +288,7 @@
 
     function bindImagePreview(e){
       e.querySelectorAll("[data-download-image]").forEach(bindImageDownload),e.querySelectorAll("[data-copy-image]").forEach(bindImageCopy),e.querySelectorAll("[data-share-image]").forEach(bindImageShare);
-      e.querySelectorAll(".content img").forEach(img=>{if(img.classList?.contains?.("clarification-choice-image")||"1"===img.dataset.previewBound)return;img.dataset.previewBound="1";img.addEventListener("click",event=>{event.stopPropagation();openMessageImagePreview(e,img)})});
+      e.querySelectorAll(".content img").forEach(img=>{if("1"===img.dataset.previewBound)return;img.dataset.previewBound="1";img.addEventListener("click",event=>{event.stopPropagation();openMessageImagePreview(e,img)})});
       e.querySelectorAll(".generated-image-item").forEach(item=>{if("1"!==item.dataset.previewBound){item.dataset.previewBound="1";item.addEventListener("click",event=>{if(event.target?.closest?.("button,a"))return;const img=item.querySelector("img.generated-thumb");img&&openMessageImagePreview(e,img)})}})
     }
 

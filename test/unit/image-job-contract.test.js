@@ -174,6 +174,11 @@ async function testImageJobAsyncCompletionContract() {
   const job = result.imageJobs.get('imgjob-complete1');
   assert.strictEqual(job.status, 'done');
   assert.deepStrictEqual(job.data, { data: [{ url: 'https://img.example/out.png' }] });
+  assert.deepStrictEqual(job.files, [], 'completed image jobs must release uploaded input buffers');
+  assert.deepStrictEqual(job.masks, []);
+  assert.strictEqual(job.apiKey, '', 'completed image jobs must release credentials');
+  assert.deepStrictEqual(job.extraHeaders, {});
+  assert.strictEqual(job.payload, null, 'completed image jobs must release request payload objects');
   assert.strictEqual(typeof job.durationMs, 'number');
   assert.ok(job.durationMs >= 0);
   assert.strictEqual(job.controller, undefined);
@@ -187,6 +192,25 @@ async function testImageJobAsyncCompletionContract() {
   });
   assert.strictEqual(result.fetchCalls.length, 1);
   assert.strictEqual(String(result.fetchCalls[0].url), 'https://api.example.com/v1/images/generations');
+}
+
+async function testImageJobReleasesUploadedInputsAfterEditCompletes() {
+  const file = imageFile();
+  const result = await invokeStart(finalImageRequest({
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-edit-secret',
+    jobId: 'imgjob-editdone1',
+    payload: { model: 'gpt-image-1', prompt: '改成蓝色', images: [file] },
+  }, editPlan('改成蓝色')), { waitForJob: true });
+
+  assert.strictEqual(result.res.status, 202);
+  const job = result.imageJobs.get('imgjob-editdone1');
+  assert.strictEqual(job.status, 'done');
+  assert.deepStrictEqual(job.data, { data: [{ url: 'https://img.example/out.png' }] }, 'result stays available until the client consumes and disposes the job');
+  assert.deepStrictEqual(job.files, [], 'edit input image must be released as soon as the upstream call finishes');
+  assert.deepStrictEqual(job.masks, []);
+  assert.strictEqual(job.apiKey, '');
+  assert.deepStrictEqual(job.extraHeaders, {});
 }
 
 async function testImageJobAsyncErrorContract() {
@@ -751,6 +775,7 @@ module.exports = [
   testImageJobStartGenerationContract,
   testImageJobExecutionBoundaryEmitsAcceptedAndRejectedContractEvidence,
   testImageJobAsyncCompletionContract,
+  testImageJobReleasesUploadedInputsAfterEditCompletes,
   testImageJobAsyncErrorContract,
   testImageApiHttp200ErrorPayloadBecomesJobError,
   testImageApiHttp200MissingImagePayloadBecomesJobError,

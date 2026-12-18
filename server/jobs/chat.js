@@ -213,6 +213,7 @@ async function runPluginChatJob(job) {
       }
       const result = await pluginService.callTool(`${selected.pluginId}:${selected.toolName}`, args, {
         signal: jobCancellationSignal(job),
+        clientToken: job.pluginClientTokens?.[selected.connectionId] || '',
       });
       trace.push({ pluginId: result.pluginId, toolName: result.toolName, status: 'done' });
       job.pluginTrace = trace.slice(-16);
@@ -495,6 +496,7 @@ let api = body.api === 'responses' ? 'responses' : 'chat';
 let payload = body.payload || {};
 let jobId = String(body?.jobId || '');
 let validationStage = 'prepare_payload';
+let pluginClientTokens = {};
 const traceExecution = (event, extra = {}) => requestTrace?.[event]?.({
   traceId: req._traceId || '',
   rootTraceId: req._rootTraceId || '',
@@ -504,13 +506,17 @@ const traceExecution = (event, extra = {}) => requestTrace?.[event]?.({
   body,
   payload,
   transportApi: api,
-  secrets: [apiKey],
+  secrets: [apiKey, ...Object.values(pluginClientTokens)],
   stage: validationStage,
   ...extra,
 });
 try {
   const principal = assertRequestPrincipal(req);
   jobId = makeJobId(body.jobId).replace(/^imgjob-/, 'chatjob-');
+  validationStage = 'plugin_client_auth';
+  pluginClientTokens = pluginService?.normalizeClientTokens
+    ? pluginService.normalizeClientTokens(body.pluginClientTokens)
+    : {};
   const existingJob = chatJobs.get(jobId);
   if (existingJob) {
     validationStage = 'job_owner';
@@ -526,6 +532,7 @@ try {
   if (body.pluginToolIds !== undefined) {
     if (!pluginService) throw pluginUnavailableError();
     if (api !== 'chat') throw pluginUnsupportedTransportError();
+    if (typeof pluginService.ensureTools === 'function') await pluginService.ensureTools();
     const tools = pluginService.chatTools(body.pluginToolIds);
     const selected = pluginService.resolveSelectedTools(body.pluginToolIds);
     if (!tools.length || tools.length !== selected.length) {
@@ -535,7 +542,11 @@ try {
       throw error;
     }
     payload = { ...payload, tools, stream: false };
-    pluginTools = selected.map(({ plugin, tool }) => ({ pluginId: plugin.id, toolName: tool.name }));
+    pluginTools = selected.map(({ plugin, tool }) => ({
+      pluginId: plugin.id,
+      toolName: tool.name,
+      connectionId: plugin.connectionId || plugin.id,
+    }));
   }
   safeLog('[chat-job] upstream payload', { ...summarizeChatPayload(payload), api });
   if (existingJob) {
@@ -588,6 +599,7 @@ try {
     bindingEvidence: executionContract.bindingEvidence,
     payload: { ...payload, stream: false },
     ...(pluginTools.length ? { pluginTools } : {}),
+    ...(Object.keys(pluginClientTokens).length ? { pluginClientTokens } : {}),
     data: null,
     error: '',
     ...(idempotencyEntry ? {

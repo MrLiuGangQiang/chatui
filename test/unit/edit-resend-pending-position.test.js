@@ -44,8 +44,10 @@ function extractFunction(source, name) {
 
 function testEditResendKeepsPendingResponseIndexFromReplacement() {
   const source = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
-  const fragment = 'canonicalEditIndex=String(replacement?.responseIndex??responseIndex)';
-  assert.ok(source.includes(fragment), 'the managed chat job binding must keep the replacement response index for edited messages');
+  assert.ok(source.includes('const agentResponseIndex=replacement?.responseIndex??responseIndex;'),
+    'the Agent handoff must keep the replacement response index for edited messages');
+  assert.ok(source.includes('liveItem.responseIndex=String(agentResponseIndex)') && source.includes('responseIndex:agentResponseIndex'),
+    'pending Agent bindings must project the replacement response index');
 }
 
 function testRoutePreparationKeepsEditedResponseAtItsCanonicalSlot() {

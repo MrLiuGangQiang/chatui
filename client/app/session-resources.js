@@ -19,6 +19,7 @@
     const sessionStorageKey = deps.sessionStorageKey;
     const sessionChatJobKey = deps.sessionChatJobKey;
     const sessionImageJobKey = deps.sessionImageJobKey;
+    const sessionAgentJobKey = deps.sessionAgentJobKey;
     const pendingSubmitKey = deps.pendingSubmitKey || (sessionId => `openapi-chat-image-pending-submit-v1:${sessionId || 'default'}`);
     const constants = deps.constants || {};
     const CHAT_KEY = constants.CHAT_KEY || 'openapi-chat-image-chat-v1';
@@ -55,6 +56,7 @@
         sessionStorageKey?.(LAST_IMAGE_KEY, sessionId),
         sessionChatJobKey?.(sessionId),
         sessionImageJobKey?.(sessionId),
+        sessionAgentJobKey?.(sessionId),
         pendingSubmitKey?.(sessionId),
         batchHelpers.imageBatchIndexKey?.(sessionId),
       ].filter(Boolean);
@@ -71,9 +73,11 @@
       const localStorageKeys = storageKeysForSession(sessionId);
       const chatJob = parseStoredJson(safeStorageGet(sessionChatJobKey?.(sessionId)));
       const imageJob = parseStoredJson(safeStorageGet(sessionImageJobKey?.(sessionId)));
+      const agentJob = parseStoredJson(safeStorageGet(sessionAgentJobKey?.(sessionId)));
       const managedJobs = new Map();
       addManagedJob(managedJobs, 'chat', chatJob?.id);
       addManagedJob(managedJobs, 'image', imageJob?.id);
+      addManagedJob(managedJobs, 'agent', agentJob?.id);
       const batch = parseStoredJson(safeStorageGet(batchHelpers.imageBatchIndexKey?.(sessionId)));
       addManagedJob(managedJobs, 'image_batch', batch?.parentJobId || batch?.batchId);
       for (const child of Array.isArray(batch?.children) ? batch.children : []) {
@@ -99,12 +103,13 @@
         if (!item?.jobId) continue;
         const batchId = item.batchJobId || (/^imgbatch-/.test(item.jobId) ? item.jobId : '');
         if (batchId) addManagedJob(managedJobs, 'image_batch', batchId);
+        else if (/^agentjob-/.test(String(item.jobId))) addManagedJob(managedJobs, 'agent', item.jobId);
         else addManagedJob(managedJobs, isImagePendingDisplayItem(item) ? 'image' : 'chat', item.jobId);
       }
       const activeRun = state.activeRuns?.get?.(sessionId);
       for (const value of activeRun?.jobIds || []) {
         const [kind, ...parts] = String(value || '').split(':');
-        if (kind === 'chat' || kind === 'image' || kind === 'image_batch') addManagedJob(managedJobs, kind, parts.join(':'));
+        if (kind === 'chat' || kind === 'image' || kind === 'image_batch' || kind === 'agent') addManagedJob(managedJobs, kind, parts.join(':'));
       }
       const imageKeys = new Set(collectSessionImageKeys(session));
       return Object.freeze({
@@ -171,9 +176,11 @@
       state.resumingJobs?.delete?.(`chat:${sessionId}`);
       state.resumingJobs?.delete?.(`image:${sessionId}`);
       state.resumingJobs?.delete?.(`image_batch:${sessionId}`);
+      state.resumingJobs?.delete?.(`agent:${sessionId}`);
       for (const job of manifest.managedJobs) {
         state.followingChatJobs?.delete?.(job.jobId);
         state.followingImageJobs?.delete?.(job.jobId);
+        state.followingAgentJobs?.delete?.(job.jobId);
       }
       if (state.activeOutputNode?.dataset?.sessionId === sessionId) state.activeOutputNode = null;
     }

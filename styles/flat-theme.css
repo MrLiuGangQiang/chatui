@@ -1263,7 +1263,6 @@ body {
 #baseUrl,
 #apiKey,
 #chatModel,
-#routeModel,
 #imageModel,
 #imageSize {
   background: var(--surface) !important;
@@ -1276,7 +1275,6 @@ body {
 #baseUrl:focus,
 #apiKey:focus,
 #chatModel:focus,
-#routeModel:focus,
 #imageModel:focus,
 #imageSize:focus {
   border-color: var(--accent) !important;
@@ -2076,13 +2074,22 @@ button:disabled,
 .message.error .generated-image-grid{
   justify-content:flex-start!important;
 }
-.message.user img.user-attachment-image,
-.generated-thumb{
+.message.user img.user-attachment-image{
   flex:0 0 auto!important;
   width:var(--thumb-w, auto)!important;
   height:var(--thumb-h, auto)!important;
   max-width:min(180px,100%)!important;
   max-height:180px!important;
+  object-fit:contain!important;
+  cursor:zoom-in!important;
+}
+.generated-thumb{
+  flex:0 0 auto!important;
+  width:auto!important;
+  height:120px!important;
+  max-width:100%!important;
+  max-height:120px!important;
+  aspect-ratio:auto!important;
   object-fit:contain!important;
   cursor:zoom-in!important;
 }
@@ -2095,11 +2102,8 @@ button:disabled,
   justify-content:center!important;
 }
 @media (max-width:640px){
-  .message.user img.user-attachment-image,
-  .generated-thumb{
-    max-width:min(148px,100%)!important;
-    max-height:148px!important;
-  }
+  .message.user img.user-attachment-image{max-width:min(148px,100%)!important;max-height:148px!important;}
+  .generated-thumb{max-width:100%!important;max-height:120px!important;}
 }
 
 
@@ -2188,8 +2192,8 @@ body{
   height:100%!important;
   max-height:100%!important;
   overflow-y:auto!important;
-  padding:clamp(40px,6vh,72px) clamp(18px,5vw,72px) calc(var(--composer-safe-bottom,168px) + 28px)!important;
-  scroll-padding-bottom:calc(var(--composer-safe-bottom,168px) + 40px)!important;
+  padding:clamp(40px,6vh,72px) clamp(18px,5vw,72px) 44px!important;
+  scroll-padding-bottom:44px!important;
 }
 
 .messages>.message{
@@ -2372,7 +2376,7 @@ body{
   display:flex!important;
   align-items:center!important;
   justify-content:center!important;
-  padding:clamp(16px,2.5vh,28px) clamp(14px,3vw,36px) var(--composer-safe-bottom,168px)!important;
+  padding:clamp(16px,2.5vh,28px) clamp(14px,3vw,36px) 24px!important;
 }
 .empty-welcome{
   box-sizing:border-box!important;
@@ -3532,7 +3536,7 @@ body{
 @media (max-width:840px){
   :root{--ds-chat-column:calc(100vw - 24px)!important;}
   .messages{
-    padding:34px 12px calc(var(--composer-safe-bottom,168px) + 18px)!important;
+    padding:34px 12px 44px!important;
   }
   /* Multi-slot batches fill the available phone width instead of keeping
      desktop fixed slot widths. Single-image results retain their stable box. */
@@ -4345,8 +4349,8 @@ body{
 }
 .messages{
   min-height:0!important;
-  height:100%!important;
-  max-height:100%!important;
+  height:calc(100% - var(--composer-safe-bottom,168px))!important;
+  max-height:calc(100% - var(--composer-safe-bottom,168px))!important;
   overflow-y:auto!important;
   overflow-x:hidden!important;
   /* Reserve the scrollbar lane before hover reveals it. Otherwise a live
@@ -4354,6 +4358,8 @@ body{
   scrollbar-gutter:stable!important;
   overscroll-behavior-y:contain!important;
   overflow-anchor:none!important;
+  padding-bottom:44px!important;
+  scroll-padding-bottom:44px!important;
 }
 @media (min-width:841px){
   .main{
@@ -4823,7 +4829,7 @@ body{
 @media (max-width:760px){
   .messages:has(>.empty-welcome:only-child){
     align-items:flex-start!important;
-    padding:10px 8px max(var(--composer-safe-bottom,154px),132px)!important;
+    padding:10px 8px 24px!important;
   }
   .empty-welcome{gap:10px!important;}
   .welcome-hero{
@@ -4858,7 +4864,7 @@ body{
 }
 @media (max-width:640px){
   .messages:has(>.empty-welcome:only-child){
-    padding:8px 8px max(var(--composer-safe-bottom,136px),120px)!important;
+    padding:8px 8px 20px!important;
   }
   .empty-welcome{gap:8px!important;}
   .welcome-hero{padding:16px 15px 14px!important;border-radius:15px!important;}
@@ -4905,7 +4911,7 @@ body{
   .messages:has(>.empty-welcome:only-child){
     align-items:center!important;
     padding-top:10px!important;
-    padding-bottom:max(var(--composer-safe-bottom,168px),132px)!important;
+    padding-bottom:24px!important;
   }
   .empty-welcome{
     width:min(100%,1000px)!important;
@@ -5375,7 +5381,6 @@ body{
 .message .content:has(.generated-image-grid){
   border-radius:4px!important;
 }
-
 
 .usage-stats-button,.announcement-toolbar-button{border-color:var(--base-accent-border, #bfdbfe)!important;background:var(--base-accent-soft, #eff6ff)!important;color:var(--base-accent-hover, #1d4ed8)!important;box-shadow:0 1px 3px var(--flat-r-0-0-0-8, rgba(0,0,0,.08))!important}
 .usage-stats-button:hover,.announcement-toolbar-button:hover{background:var(--base-accent-soft, #dbeafe)!important;box-shadow:0 4px 12px var(--flat-r-3700-9900-23500-18, rgba(37,99,235,.18))!important}

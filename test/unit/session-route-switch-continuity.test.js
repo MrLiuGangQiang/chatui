@@ -121,6 +121,7 @@ function testSessionSwitchRecoveryRebindsWithoutDuplicateExecution() {
   const root = path.join(__dirname, '../..');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const submit = fs.readFileSync(path.join(root, 'client/app/submit-workflow.js'), 'utf8');
+  const agent = fs.readFileSync(path.join(root, 'client/app/agent-workflow.js'), 'utf8');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
   const resumeStart = app.indexOf('function resumeSessionJobs');
@@ -132,8 +133,9 @@ function testSessionSwitchRecoveryRebindsWithoutDuplicateExecution() {
   assert.ok(submit.includes('beginPendingSubmitResume?.(deps.state, sessionId)') && submit.includes('finishPendingSubmitResume?.(deps.state, sessionId)'), 'pending-submit recovery must hold a per-session single-flight owner');
   assert.ok(app.includes('if(pendingSubmit&&!handoffOwner){if(!chatJob?.id&&!imageJob?.id)'), 'a stale pending-submit record must not discard an available durable chat or image job');
   assert.ok(app.includes('getSubmitWorkflow().clearPendingSubmit?.(e)}handoffOwner&&'), 'an available durable job must clear the stale pending-submit record and continue recovery');
-  assert.ok(submit.includes('(!assistantNode||!assistantNode.isConnected)') && submit.includes('findMessageNodeByDisplayItem(liveItem)||assistantNode'), 'dispatch must rebind the assistant node rendered after switching back');
-  assert.ok(app.includes('updateLiveDisplay(e,n,"assistant",l'), 'intent-recognition stage updates must target the currently rendered display item, not a detached pre-switch node');
+  assert.ok(agent.includes('if (context?.assistantNode?.isConnected) return context.assistantNode;') && agent.includes('deps.findMessageNodeByDisplayItem(context.liveItem)'), 'Agent rendering must rebind the assistant node rendered after switching back');
+  assert.ok(agent.includes("deps.updateLiveDisplay(context.sessionId, context.liveItem, 'assistant', html") && agent.includes("deps.updateLiveDisplay(context.sessionId, context.liveItem, 'assistant', value"),
+    'Agent trace and token updates must target the currently rendered display item, not a detached pre-switch node');
   assert.ok(app.includes('isImagePendingDisplayItem,addDisplayItemNode,insertMessageNodeAtDisplayPosition,addMessage'),
     'pending display restoration must receive the canonical DOM position reconciler');
   assertAssetVersionAtLeast(index, 'runs.js', [1, 2, 66]);

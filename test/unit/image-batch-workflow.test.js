@@ -375,6 +375,33 @@ async function testTerminalBatchErrorWinsOverQueuedProjectionFailure() {
   }
 }
 
+
+async function testStaleRuntimeBlocksBatchBeforeRecoveryStateOrDispatch() {
+  const previousLocalStorage = globalThis.localStorage;
+  globalThis.localStorage = memoryStorage();
+  try {
+    const fixture = makeDeps({ parentStatus: 'done' });
+    fixture.deps.ensureRuntimeCurrent = async () => false;
+    const workflow = imageBatchWorkflow.createImageBatchWorkflow(fixture.deps);
+    const result = await workflow.runImageBatch(fixture.session.id, {
+      items: [fixtureItem('a cat'), fixtureItem('a dog')],
+      batchJobId: 'imgbatch-stale-runtime',
+      submissionId: 'submit-stale-runtime',
+      batchParent: fixture.parent,
+      responseIndex: '1',
+    });
+    assert.strictEqual(result, undefined, 'a stale page must abort batch dispatch while reloading');
+    assert.strictEqual(fixture.startCalls.length, 0, 'a stale page must not POST an image batch job');
+    assert.strictEqual(fixture.savedMessages.length, 0);
+    assert.strictEqual(submitHelpers.loadImageBatchIndex(globalThis.localStorage, fixture.session.id), null,
+      'a stale page must not create batch recovery state');
+  } finally {
+    if (previousLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousLocalStorage;
+  }
+}
+
+
 function testBatchWorkflowProvidesPersistenceFallbackToTaskPreparation() {
   const source = require('fs').readFileSync(require('path').join(__dirname, '../../client/app/image-batch-workflow.js'), 'utf8');
   assert.match(source, /persistImageAttachmentRefsDep/);
@@ -394,5 +421,6 @@ module.exports = [
   testRunImageBatchSerializesTerminalSnapshotProcessing,
   testRunImageBatchDoesNotPersistUnchangedRunningState,
   testTerminalBatchErrorWinsOverQueuedProjectionFailure,
+  testStaleRuntimeBlocksBatchBeforeRecoveryStateOrDispatch,
   testBatchWorkflowProvidesPersistenceFallbackToTaskPreparation,
 ];

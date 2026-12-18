@@ -30,7 +30,7 @@ function readTrace(file) {
   return fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
 }
 
-async function testRequestTracePersistsCorrelatedRouteEvidenceWithoutCredentialsOrBinary() {
+async function testRequestTracePersistsCorrelatedChatEvidenceWithoutCredentialsOrBinary() {
   await withTempTrace(async root => {
     const file = path.join(root, 'request-trace.ndjson');
     const apiKey = 'sk-live-secret-value-123456789';
@@ -40,11 +40,11 @@ async function testRequestTracePersistsCorrelatedRouteEvidenceWithoutCredentials
       target: `https://user:password@example.com/v1/responses?api_key=${apiKey}`,
       targetPath: '/responses',
       payload: {
-        model: 'route-model',
-        text: { format: { type: 'json_schema', name: 'chatui_route_intent_v2', strict: true, schema: { type: 'object' } } },
+        model: 'chat-model',
+        text: { format: { type: 'json_schema', name: 'chatui_agent_response_v1', strict: true, schema: { type: 'object' } } },
         input: [
-          { role: 'system', content: 'private route intent system prompt' },
-          { role: 'user', content: `{"current_input":"有几个颜色","credential":"${apiKey}","image":"data:image/png;base64,${'A'.repeat(5000)}"}` },
+          { role: 'system', content: 'private chat system prompt' },
+          { role: 'user', content: `{"message":"有几个颜色","credential":"${apiKey}","image":"data:image/png;base64,${'A'.repeat(5000)}"}` },
         ],
       },
       headerNames: ['X-Trace-Id'],
@@ -53,7 +53,7 @@ async function testRequestTracePersistsCorrelatedRouteEvidenceWithoutCredentials
     logger.complete(span, {
       status: 200,
       response: {
-        output_text: '{"operation":"plain_chat","relation":"followup","goal":"统计颜色数量","task_shape":"single","resource_refs":[]}',
+        output_text: '{"answer":"统计颜色数量"}',
         usage: { input_tokens: 12, output_tokens: 8 },
       },
     });
@@ -64,17 +64,15 @@ async function testRequestTracePersistsCorrelatedRouteEvidenceWithoutCredentials
     assert.strictEqual(events[0].event, 'request.started');
     assert.strictEqual(events[1].event, 'request.completed');
     assert.strictEqual(events[0].trace_id, events[1].trace_id);
-    assert.strictEqual(events[0].kind, 'route_intent');
+    assert.strictEqual(events[0].kind, 'chat');
     assert.strictEqual(events[0].target, 'https://example.com/v1/responses');
     assert.deepStrictEqual(events[0].header_names, ['X-Trace-Id']);
     assert.strictEqual(events[0].request.transport, 'responses');
     assert.deepStrictEqual(events[0].request.text_format, {
-      type: 'json_schema', name: 'chatui_route_intent_v2', strict: true,
+      type: 'json_schema', name: 'chatui_agent_response_v1', strict: true,
     });
     assert.match(events[0].request.messages.items[1].content.text, /有几个颜色/);
-    assert.deepStrictEqual(JSON.parse(events[1].response.output_text.text), {
-      operation: 'plain_chat', relation: 'followup', goal: '统计颜色数量', task_shape: 'single', resource_refs: [],
-    });
+    assert.deepStrictEqual(JSON.parse(events[1].response.output_text.text), { answer: '统计颜色数量' });
     assert.deepStrictEqual(events[1].response.usage, {
       prompt_tokens: 12, completion_tokens: 8, total_tokens: 0,
     });
@@ -82,27 +80,26 @@ async function testRequestTracePersistsCorrelatedRouteEvidenceWithoutCredentials
     const raw = fs.readFileSync(file, 'utf8');
     assert.ok(!raw.includes(apiKey));
     assert.ok(!raw.includes('password@example.com'));
-    assert.ok(!raw.includes('private route intent system prompt'));
-    assert.ok(!raw.includes('never persist private reasoning'));
+    assert.ok(!raw.includes('private chat system prompt'));
     assert.ok(!raw.includes('data:image/png;base64'));
     assert.ok(!raw.includes('A'.repeat(1000)));
   });
 }
 
-async function testFullRequestTraceIncludesCompleteSystemAndStructuredOutputWithoutCredentials() {
+async function testFullRequestTraceIncludesCompleteSystemAndOutputWithoutCredentials() {
   await withTempTrace(async root => {
     const file = path.join(root, 'full.ndjson');
     const apiKey = 'sk-full-trace-secret-123456';
     const system = `full system ${'x'.repeat(2200)}`;
-    const output = JSON.stringify({ route: `full output ${'y'.repeat(2200)}` });
+    const output = JSON.stringify({ answer: `full output ${'y'.repeat(2200)}` });
     const logger = createRequestTraceLogger({ enabled: true, fullText: true, root, filePath: file });
     const span = logger.begin({
       target: 'https://example.com/v1/responses',
       targetPath: '/responses',
-      kind: 'route_intent',
+      kind: 'chat',
       secrets: [apiKey],
       payload: {
-        model: 'route-model',
+        model: 'chat-model',
         input: [
           { role: 'system', content: `${system} ${apiKey}` },
           { role: 'user', content: '画一个中国美女 一个俄罗斯美女 给我两个图' },
@@ -123,13 +120,7 @@ async function testFullRequestTraceIncludesCompleteSystemAndStructuredOutputWith
 }
 
 function testRequestTraceSummarizesResponsesOutputContentWithoutReasoning() {
-  const intent = JSON.stringify({
-    operation: 'plain_chat',
-    relation: 'new',
-    goal: '联苯苄唑溶液能上飞机么',
-    resource_refs: [],
-    task_shape: 'single',
-  });
+  const answer = JSON.stringify({ answer: '联苯苄唑溶液可以携带，请遵循安检规定。' });
   const summary = summarizeResponsePayload({
     id: 'resp-output-content',
     model: 'gpt-5.6-terra',
@@ -141,13 +132,13 @@ function testRequestTraceSummarizesResponsesOutputContentWithoutReasoning() {
       {
         type: 'message',
         role: 'assistant',
-        content: [{ type: 'output_text', text: intent }],
+        content: [{ type: 'output_text', text: answer }],
       },
     ],
-  }, { kind: 'route_intent', includeText: true });
+  }, { kind: 'chat', includeText: true });
 
-  assert.strictEqual(summary.output_text.text, intent,
-    'a standard Responses output envelope must retain the final route JSON in the trace');
+  assert.strictEqual(summary.output_text.text, answer,
+    'a standard Responses output envelope must retain the final answer in the trace');
   assert.ok(!summary.output_text.text.includes('private chain of thought'));
 }
 
@@ -158,8 +149,8 @@ async function testRequestTraceDerivesElapsedDurationWhenNoExplicitDurationIsPro
     const span = logger.begin({
       target: 'https://example.com/v1/responses',
       targetPath: '/responses',
-      payload: { model: 'route-model', input: [] },
-      kind: 'route_intent',
+      payload: { model: 'chat-model', input: [] },
+      kind: 'chat',
     });
     span.startedAt = Date.now() - 25;
     logger.complete(span, { status: 200, response: {} });
@@ -196,21 +187,21 @@ function testImageResponsesAreSummarizedWithoutPersistingBase64OrSignedQueries()
   assert.ok(!JSON.stringify(summary).includes('signature=private'));
 }
 
-function testRequestKindRecognizesStructuredRouteIntentFallbacks() {
+function testRequestKindNeverReintroducesLegacyRouteIntentClassification() {
+  const legacySchema = { text: { format: { type: 'json_schema', name: 'chatui_route_intent_v2' } } };
+  assert.strictEqual(requestKind('/responses', legacySchema), 'chat',
+    'legacy route-intent schema names must be traced as ordinary chat requests');
+  assert.strictEqual(requestKind('/chat/completions', {
+    response_format: { type: 'json_schema', json_schema: { name: 'chatui_route_intent_v3' } },
+  }), 'chat');
   assert.strictEqual(requestKind('/responses', {
-    text: { format: { type: 'json_schema', name: 'chatui_route_intent_v2' } },
-  }), 'route_intent');
-  assert.strictEqual(requestKind('/responses', {
-    text: { format: { type: 'json_object' } },
-    input: [{ role: 'system', content: '只返回 route_intent.v2 JSON' }],
-  }), 'route_intent');
+    input: [{ role: 'system', content: '只返回 route_intent.v3 JSON' }],
+  }), 'chat');
   assert.strictEqual(requestKind('/responses', {
     input: [{ role: 'user', content: '你好' }],
   }), 'chat');
-  assert.strictEqual(requestKind('/chat/completions', {
-    response_format: { type: 'json_schema', json_schema: { name: 'chatui_route_intent_v2' } },
-  }), 'route_intent', 'historical Chat Completions trace recognition remains supported');
   assert.strictEqual(requestKind('/images/generations', { model: 'gpt-image-2' }), 'image_generation');
+  assert.strictEqual(requestKind('/images/edits', { model: 'gpt-image-2' }), 'image_edit');
 }
 
 async function testRequestTraceRotatesBoundedLocalFiles() {
@@ -246,7 +237,7 @@ function createProxyResponse() {
   return response;
 }
 
-async function testDirectProxyWritesRequestAndResponseTrace() {
+async function testDirectProxyWritesChatRequestAndResponseTrace() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-request-trace-proxy-'));
   const originalFetch = global.fetch;
   const originalAllowPrivate = process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
@@ -260,7 +251,7 @@ async function testDirectProxyWritesRequestAndResponseTrace() {
       ok: true,
       headers: { get: name => String(name).toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null },
       text: async () => JSON.stringify({
-        output_text: '{"operation":"plain_chat","relation":"followup"}',
+        output_text: '{"answer":"ok"}',
       }),
     });
     const { proxy } = createOpenAiProxy({
@@ -273,18 +264,21 @@ async function testDirectProxyWritesRequestAndResponseTrace() {
       allowedProxyPaths: [/^\/responses$/],
       requestTrace: logger,
     });
+    const prompt = '你好，帮我看看这段内容';
     const body = JSON.stringify({
       baseUrl: 'http://127.0.0.1:18765/v1',
       apiKey,
       method: 'POST',
-      requestPurpose: 'intent_recognition',
-      submissionId: 'submit-route-trace',
+      requestPurpose: 'final_execution',
+      dispatchContract: makeDispatchContract({ prompt }),
+      bindingEvidence: [],
+      submissionId: 'submit-chat-trace',
       payload: {
-        model: 'route-model',
-        text: { format: { type: 'json_schema', name: 'chatui_route_intent_v2', strict: true, schema: { type: 'object' } } },
+        model: 'chat-model',
+        text: { format: { type: 'json_schema', name: 'chatui_agent_response_v1', strict: true, schema: { type: 'object' } } },
         input: [
-          { role: 'system', content: 'route system prompt' },
-          { role: 'user', content: '{"current_input":"有几个颜色","output_format":"json"}' },
+          { role: 'system', content: 'chat system prompt' },
+          { role: 'user', content: prompt },
         ],
       },
     });
@@ -299,12 +293,12 @@ async function testDirectProxyWritesRequestAndResponseTrace() {
     assert.strictEqual(response.status, 200);
     const events = readTrace(file);
     assert.deepStrictEqual(events.map(event => event.event), ['request.started', 'request.completed']);
-    assert.strictEqual(events[0].kind, 'route_intent');
-    assert.strictEqual(events[0].submission_id, 'submit-route-trace');
-    assert.strictEqual(events[1].submission_id, 'submit-route-trace');
+    assert.strictEqual(events[0].kind, 'chat');
+    assert.strictEqual(events[0].submission_id, 'submit-chat-trace');
+    assert.strictEqual(events[1].submission_id, 'submit-chat-trace');
     assert.strictEqual(events[0].request.transport, 'responses');
-    assert.match(events[0].request.messages.items[1].content.text, /有几个颜色/);
-    assert.match(events[1].response.output_text.text, /plain_chat/);
+    assert.match(events[0].request.messages.items[1].content.text, /帮我看看这段内容/);
+    assert.match(events[1].response.output_text.text, /"answer":"ok"/);
     assert.ok(!fs.readFileSync(file, 'utf8').includes(apiKey));
   } finally {
     global.fetch = originalFetch;
@@ -456,28 +450,28 @@ async function testManagedImageJobWritesPromptAndBinarySafeResultTrace() {
   }
 }
 
-function testSemanticControlTraceUsesTheSafeMessageSummarizer() {
+function testStructuredChatTraceUsesTheSafeMessageSummarizer() {
   const summary = summarizeRequestPayload({
-    model: 'route-model',
-    input: [{ role: 'user', content: '{"current_input":"检查请求"}' }],
-    text: { format: { name: 'chatui_intent_critic_v1' } },
-  }, { kind: 'route_critic', includeText: true });
-  assert.strictEqual(summary.text_format.name, 'chatui_intent_critic_v1');
+    model: 'chat-model',
+    input: [{ role: 'user', content: '{"message":"检查请求"}' }],
+    text: { format: { name: 'chatui_agent_response_v1' } },
+  }, { kind: 'chat', includeText: true });
+  assert.strictEqual(summary.text_format.name, 'chatui_agent_response_v1');
   assert.strictEqual(summary.messages.count, 1);
-  assert.strictEqual(summary.messages.items[0].content.text, '{"current_input":"检查请求"}');
+  assert.strictEqual(summary.messages.items[0].content.text, '{"message":"检查请求"}');
 }
 
 module.exports = [
-  testSemanticControlTraceUsesTheSafeMessageSummarizer,
-  testRequestTracePersistsCorrelatedRouteEvidenceWithoutCredentialsOrBinary,
-  testFullRequestTraceIncludesCompleteSystemAndStructuredOutputWithoutCredentials,
+  testStructuredChatTraceUsesTheSafeMessageSummarizer,
+  testRequestTracePersistsCorrelatedChatEvidenceWithoutCredentialsOrBinary,
+  testFullRequestTraceIncludesCompleteSystemAndOutputWithoutCredentials,
   testRequestTraceSummarizesResponsesOutputContentWithoutReasoning,
   testRequestTraceDerivesElapsedDurationWhenNoExplicitDurationIsProvided,
   testDisabledRequestTraceDoesNotCreateAFile,
   testImageResponsesAreSummarizedWithoutPersistingBase64OrSignedQueries,
-  testRequestKindRecognizesStructuredRouteIntentFallbacks,
+  testRequestKindNeverReintroducesLegacyRouteIntentClassification,
   testRequestTraceRotatesBoundedLocalFiles,
-  testDirectProxyWritesRequestAndResponseTrace,
+  testDirectProxyWritesChatRequestAndResponseTrace,
   testExecutionBoundaryTraceShowsPromptAndBindingAgreementWithoutSecretsOrBinary,
   testManagedImageJobWritesPromptAndBinarySafeResultTrace,
 ];

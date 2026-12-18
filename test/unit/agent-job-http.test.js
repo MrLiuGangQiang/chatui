@@ -1,0 +1,224 @@
+'use strict';
+
+const assert = require('assert');
+const http = require('http');
+const { Readable } = require('stream');
+const { createApp } = require('../../server/app');
+const { PRINCIPAL_COOKIE_NAME } = require('../../server/security/request-principal');
+
+const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const PNG_BYTES = Buffer.from(PNG_BASE64, 'base64');
+
+function listen(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve(server.address().port);
+    });
+  });
+}
+
+function close(server) {
+  return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+
+function request(port, path, { method = 'GET', headers = {}, body = '' } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function jsonRequest(port, path, value, cookie = '') {
+  const body = JSON.stringify(value);
+  return request(port, path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body),
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+    body,
+  });
+}
+
+function sseEvent(value) {
+  return `data: ${JSON.stringify(value)}\n\n`;
+}
+
+function jsonResponse(value, status = 200) {
+  const body = JSON.stringify(value);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'application/json' : null; } },
+    body: Readable.from([Buffer.from(body, 'utf8')]),
+  };
+}
+
+function sseResponse(text) {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null; } },
+    body: Readable.from([Buffer.from(text, 'utf8')]),
+  };
+}
+
+async function waitForTerminal(store, id) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const job = store.get(id);
+    if (job && (job.status === 'done' || job.status === 'error')) return job;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('agent job did not finish');
+}
+
+function parseSseSnapshots(buffer) {
+  return String(buffer || '').split(/\r?\n\r?\n/)
+    .map(block => block.split(/\r?\n/).find(line => line.startsWith('data:')))
+    .filter(Boolean)
+    .map(line => JSON.parse(line.slice(5).trim()))
+    .filter(item => item && item.id);
+}
+
+async function testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt() {
+  const originalFetch = global.fetch;
+  const originalAllowPrivate = process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
+  process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM = '1';
+  const upstreamCalls = [];
+  let responseTurn = 0;
+  global.fetch = async (url, options = {}) => {
+    const target = String(url);
+    upstreamCalls.push(target);
+    if (target.endsWith('/responses')) {
+      responseTurn += 1;
+      const payload = JSON.parse(String(options.body || '{}'));
+      if (responseTurn === 1) {
+        assert.ok(Array.isArray(payload.tools));
+        assert.ok(payload.tools.some(tool => tool.name === 'image_generate'));
+        return sseResponse([
+          sseEvent({ type: 'response.output_item.added', item: { id: 'fc_img', type: 'function_call', call_id: 'call_img_1', name: 'image_generate', arguments: '' } }),
+          sseEvent({ type: 'response.function_call_arguments.done', item_id: 'fc_img', arguments: '{"prompt":"画一只猫"}' }),
+          sseEvent({ type: 'response.completed', response: { status: 'completed', output: [{ id: 'fc_img', type: 'function_call', call_id: 'call_img_1', name: 'image_generate', arguments: '{"prompt":"画一只猫"}' }] } }),
+        ].join(''));
+      }
+      assert.ok(payload.input.some(item => item.type === 'function_call_output' && item.call_id === 'call_img_1'));
+      return sseResponse([
+        sseEvent({ type: 'response.output_text.delta', delta: '图片已经生成。' }),
+        sseEvent({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '图片已经生成。' }] }] } }),
+      ].join(''));
+    }
+    if (target.endsWith('/images/generations')) {
+      return jsonResponse({ data: [{ b64_json: PNG_BASE64 }] });
+    }
+    throw new Error(`unexpected upstream request: ${target}`);
+  };
+
+  const app = createApp();
+  const port = await listen(app.server);
+  try {
+    const version = await request(port, '/api/version');
+    const cookie = String(version.headers['set-cookie']?.[0] || '').split(';')[0];
+    assert.ok(cookie.startsWith(`${PRINCIPAL_COOKIE_NAME}=`));
+
+    const jobId = 'agentjob-http000001';
+    const created = await jsonRequest(port, '/api/agent-jobs', {
+      jobId,
+      submissionId: 'submit-http-1',
+      baseUrl: 'http://127.0.0.1:65534/v1',
+      apiKey: 'sk-http-secret-1234567890',
+      headers: { 'X-Trace-Test': '1' },
+      request: {
+        schema_version: 'agent_run.v1',
+        model: { chat: 'gpt-test', image: 'image-test' },
+        messages: [{ role: 'user', content: '画一只猫' }],
+        resources: [],
+        mode: 'auto',
+        capabilities: { webSearch: false, images: true, mcp: { enabled: false } },
+        options: { reasoningEnabled: false, imageSize: 'auto' },
+      },
+    }, cookie);
+    assert.strictEqual(created.status, 202);
+    const createdJson = JSON.parse(created.body.toString('utf8'));
+    assert.strictEqual(createdJson.id, jobId);
+    assert.strictEqual(createdJson.status, 'running');
+
+    let liveArtifact = null;
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const current = app.stores.agentJobs.get(jobId);
+      if (current?.data?.artifacts?.length) {
+        const foreignVersion = await request(port, '/api/version');
+        const foreignCookie = String(foreignVersion.headers['set-cookie']?.[0] || '').split(';')[0];
+        assert.ok(foreignCookie && foreignCookie !== cookie, 'test setup must create a distinct foreign principal');
+        const foreignArtifact = await request(port, `/api/agent-jobs/${jobId}/artifacts/${current.data.artifacts[0].id}`, {
+          headers: { Cookie: foreignCookie },
+        });
+        assert.strictEqual(foreignArtifact.status, 404, 'non-owner artifact reads must fail closed without revealing existence');
+        assert.strictEqual(current.pendingArtifacts.size, 1, 'unauthorized reads must not consume the owner one-shot image buffer');
+        liveArtifact = await request(port, `/api/agent-jobs/${jobId}/artifacts/${current.data.artifacts[0].id}`, {
+          headers: { Cookie: cookie },
+        });
+        assert.strictEqual(liveArtifact.status, 200, 'ready images must be downloadable while the job is still running');
+        assert.strictEqual(liveArtifact.headers['content-type'], 'image/png');
+        assert.deepStrictEqual(liveArtifact.body, PNG_BYTES);
+        break;
+      }
+      if (current && (current.status === 'done' || current.status === 'error')) {
+        throw new Error('job became terminal before live image delivery');
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(liveArtifact, 'generated image must be delivered through the live artifact endpoint');
+
+    const job = await waitForTerminal(app.stores.agentJobs, jobId);
+    assert.strictEqual(job.status, 'done', job.error);
+    assert.strictEqual(job.data.choices[0].message.content, '图片已经生成。');
+    assert.strictEqual(job.data.artifacts.length, 1);
+    assert.strictEqual(job.data.artifacts[0].mime, 'image/png');
+    assert.strictEqual(job.pendingArtifacts.size, 0, 'completed jobs must not retain image buffers');
+    assert.ok(job.artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')), 'completed job artifacts must be metadata only');
+    assert.strictEqual(job.request, null);
+    assert.deepStrictEqual(job.resources, []);
+    assert.ok(job.agentTrace.steps.some(step => step.label === '生成图片'));
+    assert.ok(upstreamCalls.some(url => url.endsWith('/images/generations')));
+
+    const fetched = await request(port, `/api/agent-jobs/${jobId}`, { headers: { Cookie: cookie } });
+    assert.strictEqual(fetched.status, 200);
+    const fetchedJson = JSON.parse(fetched.body.toString('utf8'));
+    assert.strictEqual(fetchedJson.status, 'done');
+    assert.ok(fetchedJson.agentTrace);
+    assert.strictEqual(fetchedJson.data.artifacts.length, 1);
+    const publicText = fetched.body.toString('utf8');
+    assert.ok(!publicText.includes('sk-http-secret'));
+    assert.ok(!publicText.includes('X-Trace-Test'));
+    assert.ok(!publicText.includes(PNG_BASE64));
+
+    const releasedArtifact = await request(port, `/api/agent-jobs/${jobId}/artifacts/${job.data.artifacts[0].id}`, { headers: { Cookie: cookie } });
+    assert.strictEqual(releasedArtifact.status, 404, 'delivered live images must be released and not cached on the server');
+
+    const events = await request(port, `/api/agent-jobs/${jobId}/events`, { headers: { Cookie: cookie } });
+    assert.strictEqual(events.status, 200);
+    assert.match(String(events.headers['content-type']), /text\/event-stream/);
+    const snapshots = parseSseSnapshots(events.body);
+    assert.ok(snapshots.length >= 1);
+    const terminal = snapshots.at(-1);
+    assert.strictEqual(terminal.status, 'done');
+    assert.ok(terminal.agentTrace);
+    assert.ok(terminal.data.artifacts.length === 1);
+  } finally {
+    await close(app.server);
+    global.fetch = originalFetch;
+    if (originalAllowPrivate === undefined) delete process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
+    else process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM = originalAllowPrivate;
+  }
+}
+
+module.exports = [testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt];

@@ -95,8 +95,13 @@
         if(!e)return;
         if(!deps.state.reasoningMode&&!s.restoreHistory&&!s.forceDisplay){forceRemoveReasoning(e); return;}
         const n=String(t||"");
-        const done=s.done===!0&&!isPendingDisplayItemNode(e);
-        if(!done&&!s.forceDisplay&&getReasoningText(e)===n&&e.querySelector(".reasoning-panel"))return;
+        const done=s.done===!0&&(!isPendingDisplayItemNode(e)||s.allowPendingDone===!0);
+        const existingPanel=e.querySelector(".reasoning-panel");
+        if(done&&existingPanel?.classList?.contains("reasoning-done")&&getReasoningText(e)===n){
+          if(typeof s.expanded==="boolean")setReasoningPanelExpanded(existingPanel,s.expanded===!0);
+          return;
+        }
+        if(!done&&!s.forceDisplay&&getReasoningText(e)===n&&existingPanel)return;
         e.querySelectorAll(".reasoning-live").forEach(live=>live.remove());
         const content=e.querySelector(".content");
         const panelHost=e.querySelector(".bubble")||content;
@@ -113,7 +118,7 @@
           e.dataset.keepReasoning="1";
         }
         if(panelHost){
-          let panel=e.querySelector(".reasoning-panel");
+          let panel=existingPanel;
           if(!panel){
             panel=deps.document.createElement("section");
             panel.className="reasoning-panel reasoning-live-panel";
@@ -141,10 +146,12 @@
           // Completed reasoning defaults closed; callers may explicitly request expansion.
           setReasoningPanelExpanded(panel,completed?s.expanded===!0:s.expanded!==!1);
         }
-        const ownsLiveOutput = e?.dataset?.streaming === "1" && (deps.state.activeOutputNode === e || s.followActive === !0);
-        if (ownsLiveOutput) {
-          (deps.commitStreamingOutput || deps.scrollToActiveOutput)(e,{force:s.followActive===!0,active:!0,margin:72,tailLock:s.tailLock===!0,sessionId:e.dataset.sessionId||deps.state.activeSessionId});
-        } else deps.scrollToActiveOutput(e,{force:s.forceScroll??!1,active:!0===s.followActive});
+        if (!s.skipScroll) {
+          const ownsLiveOutput = e?.dataset?.streaming === "1" && (deps.state.activeOutputNode === e || s.followActive === !0);
+          if (ownsLiveOutput) {
+            (deps.commitStreamingOutput || deps.scrollToActiveOutput)(e,{force:s.followActive===!0,active:!0,margin:72,tailLock:s.tailLock===!0,sessionId:e.dataset.sessionId||deps.state.activeSessionId});
+          } else deps.scrollToActiveOutput(e,{force:s.forceScroll??!1,active:!0===s.followActive});
+        }
        }
     }
 

@@ -72,7 +72,22 @@
         const staging = container.cloneNode?.(false) || container.ownerDocument?.createElement?.('div');
         const result = callback(staging || container);
         if (staging && staging !== container) {
-          container.replaceChildren(...staging.childNodes);
+          const boundary = [...(container.childNodes || [])].find(node => node?.nodeType === 1 && node.hasAttribute?.('data-markdown-stream-boundary')) || null;
+          if (boundary) {
+            [...container.childNodes].forEach(child => {
+              if (child !== boundary) child.remove?.();
+            });
+            const fragment = container.ownerDocument?.createDocumentFragment?.();
+            if (fragment) {
+              while (staging.firstChild) fragment.appendChild(staging.firstChild);
+              container.insertBefore(fragment, boundary);
+            } else {
+              while (staging.firstChild) container.insertBefore(staging.firstChild, boundary);
+            }
+            if (container.lastChild !== boundary) container.appendChild(boundary);
+          } else {
+            container.replaceChildren(...staging.childNodes);
+          }
           renderer.__chatuiMounted = true;
           // The detached staging tree has no layout metrics. Re-run the
           // renderer's tail synchronization after mounting so collapsed code

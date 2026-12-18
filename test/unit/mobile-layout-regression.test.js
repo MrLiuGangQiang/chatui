@@ -425,33 +425,6 @@ function testMobileBatchImageGridUsesResponsiveFullWidthColumns() {
   );
 }
 
-function testMobileImageClarificationUsesFullWidthAdaptiveCards() {
-  const css = read('styles/messages.css');
-  const locked = ruleBodies(css, '.clarification-presentation[data-clarification-image-choices="1"]');
-  assert.ok(
-    !locked.some(body => /width:[^;]*!important/.test(body)),
-    'desktop image-clarification width must not use !important to defeat narrow-screen sizing',
-  );
-
-  const desktopGrid = ruleBodies(css, '.markdown-body .clarification-image-list');
-  assert.ok(
-    desktopGrid.some(body => /grid-template-columns:repeat\(auto-fill,100px\)!important/.test(body)),
-    'desktop image clarification must retain compact 100px auto-filled tracks',
-  );
-
-  const mobileBlocks = mediaBlocks(css, '(max-width:640px)');
-  const presentation = mobileBlocks.flatMap(block => ruleBodies(block, '.clarification-presentation'));
-  assert.ok(
-    presentation.some(body => /width:100%/.test(body)),
-    'phone image clarification must use the available message width',
-  );
-  const imageList = mobileBlocks.flatMap(block => ruleBodies(block, '.markdown-body .clarification-image-list'));
-  assert.ok(
-    imageList.some(body => /grid-template-columns:repeat\(auto-fill,minmax\(100px,1fr\)\)!important/.test(body)),
-    'phone image clarification tracks must grow with the available width while keeping a compact minimum',
-  );
-}
-
 function testLightSkinsSetContrastingMobileSessionButtonForeground() {
   for (const skin of ['serene', 'snow']) {
     const css = read('styles/skins/' + skin + '/skin.css');
@@ -480,6 +453,5 @@ module.exports = [
   testPhoneComposerUsesSingleRowCompactControls,
   testPhoneRuntimeControlsKeepValuesVisibleWithoutLegacyIconSizing,
   testMobileBatchImageGridUsesResponsiveFullWidthColumns,
-  testMobileImageClarificationUsesFullWidthAdaptiveCards,
   testLightSkinsSetContrastingMobileSessionButtonForeground,
 ];

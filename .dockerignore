@@ -34,3 +34,5 @@ data/announcements/*
 !data/announcements/model-recommendation.json
 !data/plugins.README.md
 data/plugins.json
+data/chatui.sqlite
+data/chatui.sqlite-*

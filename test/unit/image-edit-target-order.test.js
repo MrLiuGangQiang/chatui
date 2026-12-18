@@ -1,44 +1,53 @@
-﻿'use strict';
+'use strict';
 
 const assert = require('assert');
-const routeService = require('../../client/services/route-service');
+const directImageRoute = require('../../client/core/direct-image-route');
 const imageExecution = require('../../client/core/image-execution');
 const { compileDispatchContract } = require('../../shared/dispatch-contract');
 
-function testOrderImageInputRefsKeepsUploadedOrder() {
-  // Model may emit target before reference (i.e. not upload order); the
-  // ordering helper must restore the user's uploaded order (i1 before i2).
-  const ordered = routeService.orderImageInputRefs([
-    { candidate_key: 'i2', role: 'target' },
-    { candidate_key: 'i1', role: 'reference' },
-  ]);
-  assert.deepStrictEqual(
-    ordered.map(ref => `${ref.candidate_key}:${ref.role}`),
-    ['i1:reference', 'i2:target'],
-  );
+function attachment(id, name, sourceIndex) {
+  return { id, imageId: id, attachmentId: id, name, type: 'image/png', dataUrl: 'data:image/png;base64,AAAA', sourceIndex };
 }
 
-function testOrderImageInputRefsPreservesAlreadyUploadOrderedInputs() {
-  const ordered = routeService.orderImageInputRefs([
-    { candidate_key: 'i1', role: 'style_reference' },
-    { candidate_key: 'i2', role: 'reference' },
-    { candidate_key: 'i3', role: 'target' },
-  ]);
-  assert.deepStrictEqual(
-    ordered.map(ref => `${ref.candidate_key}:${ref.role}`),
-    ['i1:style_reference', 'i2:reference', 'i3:target'],
-  );
+function binding(key, role, id) {
+  return { key, type: 'image', role, resource_id: `res:image:${id}`, source: 'current' };
 }
 
-function testOrderImageInputRefsIsStableForSameUploadIndex() {
-  const ordered = routeService.orderImageInputRefs([
-    { candidate_key: 'i1', role: 'reference', id: 'a' },
-    { candidate_key: 'i1', role: 'reference', id: 'b' },
-  ]);
-  assert.deepStrictEqual(
-    ordered.map(ref => ref.id),
-    ['a', 'b'],
-  );
+function testDirectImageRoutePreservesBindingOrderInExecutionProjection() {
+  const attachments = [attachment('image-a', 'first.png', 1), attachment('image-b', 'second.png', 2)];
+  const route = directImageRoute.compileDirectImageRoute({
+    operation: 'image_reference_gen',
+    relation: 'new',
+    prompt: 'use both references',
+    attachments,
+    bindings: [
+      binding('r1', 'reference', 'image-a'),
+      binding('r2', 'reference', 'image-b'),
+    ],
+  });
+
+  assert.strictEqual(directImageRoute.isRouteDispatchable(route), true);
+  assert.deepStrictEqual(route.executionResources.imageInputs.map(item => item.id), ['image-a', 'image-b']);
+  assert.deepStrictEqual(route.executionResources.images.map(item => item.index), [1, 2]);
+  assert.deepStrictEqual(route.dispatchContract.bindings.map(item => item.key), ['r1', 'r2']);
+}
+
+function testDirectImageRouteSeparatesTargetAndMaskFromImageInputs() {
+  const attachments = [attachment('image-target', 'target.png', 1), attachment('image-mask', 'mask.png', 2)];
+  const route = directImageRoute.compileImageEditRoute({
+    prompt: 'change the background',
+    attachments,
+    bindings: [
+      binding('r1', 'target', 'image-target'),
+      binding('r2', 'mask', 'image-mask'),
+    ],
+  });
+
+  assert.strictEqual(directImageRoute.isRouteDispatchable(route), true);
+  assert.deepStrictEqual(route.executionResources.targets.map(item => item.id), ['image-target']);
+  assert.deepStrictEqual(route.executionResources.masks.map(item => item.id), ['image-mask']);
+  assert.deepStrictEqual(route.executionResources.imageInputs.map(item => item.id), ['image-target']);
+  assert.strictEqual(route.dispatchContract.bindings.length, 2);
 }
 
 function testImageRoleGuideLabelsImagesByTheSameOrderAsSubmission() {
@@ -65,8 +74,7 @@ function testImageRoleGuideLabelsImagesByTheSameOrderAsSubmission() {
 }
 
 module.exports = [
-  testOrderImageInputRefsKeepsUploadedOrder,
-  testOrderImageInputRefsPreservesAlreadyUploadOrderedInputs,
-  testOrderImageInputRefsIsStableForSameUploadIndex,
+  testDirectImageRoutePreservesBindingOrderInExecutionProjection,
+  testDirectImageRouteSeparatesTargetAndMaskFromImageInputs,
   testImageRoleGuideLabelsImagesByTheSameOrderAsSubmission,
 ];

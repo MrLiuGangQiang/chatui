@@ -1,31 +1,31 @@
-## Summary
+## 改动说明
 
-Describe the user-visible or engineering change.
+描述面向用户或工程上的改动。
 
-## Owning area
+## 所属模块
 
-- [ ] `client/core` or `shared`
+- [ ] `client/core` 或 `shared`
 - [ ] `client/services`
 - [ ] `client/app`
-- [ ] `client/ui` or `client/features`
+- [ ] `client/ui` 或 `client/features`
 - [ ] `server`
-- [ ] Build, CI, Docker, or release
-- [ ] Documentation only
+- [ ] 构建、CI、Docker 或发布
 
-## Contract impact
+## 契约影响
 
-- [ ] Task lifecycle or durable recovery
-- [ ] Persisted session/job format
-- [ ] Public API or model routing contract
-- [ ] Root static assets or cache behavior
-- [ ] Security, credentials, or upstream access
-- [ ] No contract impact
+- [ ] 任务生命周期或持久化恢复
+- [ ] 会话/任务持久化格式
+- [ ] 公共 API 或模型路由契约
+- [ ] 根静态入口或缓存行为
+- [ ] 安全、凭据或上游访问
+- [ ] 无契约影响
 
-## Verification
+## 验证
 
-- [ ] Added or updated behavior-focused tests
-- [ ] Ran `npm run check`
-- [ ] Verified refresh/session-switch behavior when task state changed
-- [ ] Updated architecture, operations, or release documentation when needed
-- [ ] Did not add business logic to root `app.js`
-- [ ] Did not introduce a new `with (...)` dependency scope
+- [ ] 已按改动范围运行聚焦测试（小改动跑最接近的单个测试；大改动跑全部受影响的测试）
+- [ ] 功能缺陷已补充先红后绿的专属回归测试（纯文案/样式可跳过）
+- [ ] 未运行全量 `npm run check`（全量只在发布流水线运行）
+- [ ] 任务状态变化时已验证刷新或会话切换行为
+- [ ] 未创建或恢复 `docs/`（除非用户明确要求）
+- [ ] 未在根 `app.js` 添加业务逻辑
+- [ ] 未新增 `with (...)` 作用域

@@ -20,3 +20,5 @@ reports/intent-routing/
 .idea/
 .vscode/
 data/plugins.json
+data/chatui.sqlite
+data/chatui.sqlite-*

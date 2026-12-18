@@ -2,17 +2,8 @@
 
 const dispatchContractContract = require('../../shared/dispatch-contract');
 const capabilityRegistry = require('../../shared/capability-registry');
-const imageInstructionContract = require('../../shared/image-instruction');
 
 const REQUEST_PURPOSES = Object.freeze({
-  INTENT_UNDERSTANDING: 'intent_understanding',
-  INTENT_RECOGNITION: 'intent_recognition',
-  INTENT_CRITIC: 'intent_critic',
-  ROUTE_REPAIR: 'route_repair',
-  ROUTE_FALLBACK: 'route_fallback',
-  MULTI_TASK_PLANNING: 'multi_task_planning',
-  IMAGE_PLANNING: 'image_planning',
-  IMAGE_INSTRUCTION_MATERIALIZATION: 'image_instruction_materialization',
   FINAL_EXECUTION: 'final_execution',
   BACKGROUND_IMAGE_TAG: 'background_image_tag',
 });
@@ -20,15 +11,6 @@ const REQUEST_PURPOSES = Object.freeze({
 const CHAT_TARGET_PATHS = new Set(['/chat/completions', '/responses']);
 const IMAGE_GENERATION_TARGET_PATHS = new Set(['/images/generations']);
 const IMAGE_EDIT_TARGET_PATHS = new Set(['/images/edits', '/openai/image_edit']);
-const SEMANTIC_CONTROL_PURPOSES = new Set([
-  REQUEST_PURPOSES.INTENT_UNDERSTANDING,
-  REQUEST_PURPOSES.INTENT_CRITIC,
-  REQUEST_PURPOSES.ROUTE_REPAIR,
-  REQUEST_PURPOSES.ROUTE_FALLBACK,
-  REQUEST_PURPOSES.MULTI_TASK_PLANNING,
-  REQUEST_PURPOSES.IMAGE_PLANNING,
-]);
-
 const EXECUTION_TARGET_PATHS = new Set([
   ...CHAT_TARGET_PATHS,
   ...IMAGE_GENERATION_TARGET_PATHS,
@@ -91,51 +73,13 @@ function assertRequestPurpose(body = {}, expected = '') {
   if (!actual) {
     throw executionProtocolError('requestPurpose is required', 'REQUEST_PURPOSE_REQUIRED');
   }
-  if (![REQUEST_PURPOSES.INTENT_UNDERSTANDING, REQUEST_PURPOSES.INTENT_RECOGNITION, REQUEST_PURPOSES.INTENT_CRITIC, REQUEST_PURPOSES.ROUTE_REPAIR, REQUEST_PURPOSES.ROUTE_FALLBACK, REQUEST_PURPOSES.MULTI_TASK_PLANNING, REQUEST_PURPOSES.IMAGE_PLANNING, REQUEST_PURPOSES.IMAGE_INSTRUCTION_MATERIALIZATION, REQUEST_PURPOSES.FINAL_EXECUTION, REQUEST_PURPOSES.BACKGROUND_IMAGE_TAG].includes(actual)) {
+  if (![REQUEST_PURPOSES.FINAL_EXECUTION, REQUEST_PURPOSES.BACKGROUND_IMAGE_TAG].includes(actual)) {
     throw executionProtocolError('requestPurpose is invalid', 'REQUEST_PURPOSE_INVALID');
   }
   if (expected && actual !== expected) {
     throw executionProtocolError(`requestPurpose must be ${expected}`, 'REQUEST_PURPOSE_MISMATCH');
   }
   return actual;
-}
-
-function assertIntentRecognitionRequest(body = {}, { targetPath = '', method = 'POST', expectedPurpose = REQUEST_PURPOSES.INTENT_RECOGNITION } = {}) {
-  const normalizedPath = normalizedTargetPath(targetPath);
-  const requestPurpose = assertRequestPurpose(body, expectedPurpose);
-  assertNoEmbeddedExecutionProtocolFields(body.payload || {});
-  if (String(method || 'POST').toUpperCase() !== 'POST' || !CHAT_TARGET_PATHS.has(normalizedPath)) {
-    throw executionProtocolError('Intent recognition must use a chat endpoint', 'INTENT_RECOGNITION_TARGET_INVALID');
-  }
-  if (hasOuterDispatchContract(body)) {
-    throw executionProtocolError('Intent recognition must not include a dispatch contract', 'INTENT_RECOGNITION_PLAN_FORBIDDEN');
-  }
-  if (hasOuterBindingEvidence(body)) {
-    const evidence = body.bindingEvidence;
-    if (!Array.isArray(evidence) || evidence.length > 0) {
-      throw executionProtocolError('意图识别请求不得携带资源绑定证据', 'INTENT_RECOGNITION_BINDINGS_FORBIDDEN');
-    }
-  }
-  return Object.freeze({ requestPurpose, targetPath: normalizedPath });
-}
-
-function assertImageInstructionMaterializationRequest(body = {}, { targetPath = '', method = 'POST' } = {}) {
-  const normalizedPath = normalizedTargetPath(targetPath);
-  assertRequestPurpose(body, REQUEST_PURPOSES.IMAGE_INSTRUCTION_MATERIALIZATION);
-  assertNoEmbeddedExecutionProtocolFields(body.payload || {});
-  if (String(method || 'POST').toUpperCase() !== 'POST' || !CHAT_TARGET_PATHS.has(normalizedPath)) {
-    throw executionProtocolError('Image instruction materialization must use a chat endpoint', 'IMAGE_INSTRUCTION_MATERIALIZATION_TARGET_INVALID');
-  }
-  if (hasOuterDispatchContract(body)) {
-    throw executionProtocolError('Image instruction materialization must not include a dispatch contract', 'IMAGE_INSTRUCTION_MATERIALIZATION_PLAN_FORBIDDEN');
-  }
-  if (hasOuterBindingEvidence(body)) {
-    const evidence = body.bindingEvidence;
-    if (!Array.isArray(evidence) || evidence.length > 0) {
-      throw executionProtocolError('图片执行指令物化请求不得携带资源绑定证据', 'IMAGE_INSTRUCTION_MATERIALIZATION_BINDINGS_FORBIDDEN');
-    }
-  }
-  return Object.freeze({ requestPurpose: REQUEST_PURPOSES.IMAGE_INSTRUCTION_MATERIALIZATION, targetPath: normalizedPath });
 }
 
 function assertBackgroundImageTagRequest(body = {}, { targetPath = '', method = 'POST' } = {}) {
@@ -169,21 +113,6 @@ function imageModeForPath(targetPath = '', fallback = '') {
   if (IMAGE_EDIT_TARGET_PATHS.has(normalizedPath)) return 'edit_image';
   if (IMAGE_GENERATION_TARGET_PATHS.has(normalizedPath)) return 'image';
   return fallback === 'edit_image' ? 'edit_image' : fallback === 'image' ? 'image' : '';
-}
-
-function assertStandaloneImageExecutionInstruction(plan = {}) {
-  const capability = capabilityRegistry.capabilityFor(plan?.operation);
-  if (!capability || !['image_generation', 'image_edit'].includes(capability.api)) return true;
-  if (typeof imageInstructionContract.hasUnresolvedImageInstructionReference !== 'function') {
-    throw executionProtocolError('Image instruction protocol is unavailable', 'IMAGE_INSTRUCTION_PROTOCOL_UNAVAILABLE', 500);
-  }
-  if (imageInstructionContract.hasUnresolvedImageInstructionReference(plan?.arguments?.prompt)) {
-    throw executionProtocolError(
-      'Image execution prompt must be a standalone instruction and cannot contain unresolved conversation references',
-      'IMAGE_INSTRUCTION_NOT_STANDALONE',
-    );
-  }
-  return true;
 }
 
 function assertFinalExecutionRequest(body = {}, {
@@ -220,12 +149,11 @@ function assertFinalExecutionRequest(body = {}, {
   if (!dispatchContractContract.hasExactDispatchContract(candidatePlan)) {
     throw executionProtocolError('Final execution requests require a valid dispatch_contract.v1', 'DISPATCH_CONTRACT_REQUIRED');
   }
-  assertStandaloneImageExecutionInstruction(candidatePlan);
 
   // Design doc v2.7 6.7: when the final-execution request carries model-
   // emitted structured changes, verify the changes path family against the
   // planned operation before a Job is created. This is a defensive server-side
-  // check; the primary gate lives in the client route service.
+  // check; the primary gate lives in the execution dispatch contract.
   if (Array.isArray(body.changes) && body.changes.length) {
     capabilityRegistry.assertChangesFamilyCompatible(candidatePlan.operation, body.changes);
   }
@@ -293,21 +221,11 @@ function validateProxyExecutionRequest(body = {}, options = {}) {
   const targetPath = normalizedTargetPath(options.targetPath);
   const method = String(options.method || body.method || 'POST').toUpperCase();
   // Only non-execution endpoints may use the metadata shortcut. Execution
-  // paths must always enter the request-purpose validator, even for GET, so
-  // an invalid transport cannot bypass the intent/final-execution protocol.
+  // paths always require an explicit, supported request purpose.
   if (!EXECUTION_TARGET_PATHS.has(targetPath)) {
     return Object.freeze({ requestPurpose: '', targetPath, metadataRequest: true });
   }
   const purpose = assertRequestPurpose(body);
-  if (SEMANTIC_CONTROL_PURPOSES.has(purpose)) {
-    return assertIntentRecognitionRequest(body, { targetPath, method, expectedPurpose: purpose });
-  }
-  if (purpose === REQUEST_PURPOSES.INTENT_RECOGNITION) {
-    return assertIntentRecognitionRequest(body, { targetPath, method });
-  }
-  if (purpose === REQUEST_PURPOSES.IMAGE_INSTRUCTION_MATERIALIZATION) {
-    return assertImageInstructionMaterializationRequest(body, { targetPath, method });
-  }
   if (purpose === REQUEST_PURPOSES.BACKGROUND_IMAGE_TAG) {
     return assertBackgroundImageTagRequest(body, { targetPath, method });
   }
@@ -382,10 +300,7 @@ module.exports = {
   transportApiForPath,
   imageModeForPath,
   assertRequestPurpose,
-  assertIntentRecognitionRequest,
-  assertImageInstructionMaterializationRequest,
   assertBackgroundImageTagRequest,
-  assertStandaloneImageExecutionInstruction,
   assertFinalExecutionRequest,
   validateProxyExecutionRequest,
   validateManagedChatRequest,

@@ -324,7 +324,19 @@ function markImageJobFailed(job = {}, err) {
   if (job.status !== 'running') return job;
   job.status = 'error';
   job.error = formatImageJobError(err);
+  job.errorCode = String(err?.code || '');
+  job.errorStatus = Number(err?.upstreamStatus || err?.statusCode) || 0;
   return job;
+}
+
+function releaseImageJobPrivateData(job = {}) {
+  job.files = [];
+  job.masks = [];
+  job.payload = null;
+  job.apiKey = '';
+  job.extraHeaders = {};
+  job.baseUrl = '';
+  job.targetUrl = '';
 }
 
 async function runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, errorLog } = {}) {
@@ -385,6 +397,7 @@ async function runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, er
     } else {
       requestTrace?.fail?.(traceSpan, { status: upstreamStatus, error: failure || new Error(job.error) });
     }
+    releaseImageJobPrivateData(job);
     if (typeof notifyJob === 'function') notifyJob(job);
   }
   return job;

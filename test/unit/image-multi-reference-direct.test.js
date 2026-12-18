@@ -1,8 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const routeService = require('../../client/services/route-service');
-const routeIntentWorkflow = require('../../client/app/route-intent-workflow');
+const directImageRoute = require('../../client/core/direct-image-route');
 const imageWorkflow = require('../../client/app/image-workflow');
 const submitHelpers = require('../../client/app/submit-workflow.helpers');
 const imageGenerationService = require('../../client/services/image-generation-service');
@@ -29,32 +28,27 @@ function makeContextWorkflow() {
 }
 
 async function buildTwoReferenceRoute() {
-  const input = '参考这两张图，帮我生成一页PPT封面';
+  const input = '参考这两张图，帮我生成一项PPT封面';
   const attachments = [
     { id: 'att_zhsoob_1_2.png', imageId: 'att_zhsoob_1_2.png', attachmentId: 'att_zhsoob_1_2.png', name: '1.png', type: 'image/png', dataUrl: 'data:image/png;base64,AAAA', referenceId: 'imgref-1', sourceIndex: 1, routeResourceId: 'res:image:att_zhsoob_1_2.png', resource_id: 'res:image:att_zhsoob_1_2.png' },
     { id: 'att_zhsooc_2_1.png', imageId: 'att_zhsooc_2_1.png', attachmentId: 'att_zhsooc_2_1.png', name: '2.png', type: 'image/png', dataUrl: 'data:image/png;base64,BBBB', referenceId: 'imgref-2', sourceIndex: 2, routeResourceId: 'res:image:att_zhsooc_2_1.png', resource_id: 'res:image:att_zhsooc_2_1.png' },
   ];
-  const workflow = routeIntentWorkflow.createRouteIntentWorkflow({
-    state: { mode: 'chat', autoMode: true, sessions: [], messages: [] },
-    getConfig: () => ({ baseUrl: 'https://gateway.example/v1', apiKey: 'k', routeModel: 'route-model', chatModel: 'chat-model' }),
-    getSessionRouteModel: () => 'route-model',
-    getSessionChatModel: () => 'chat-model',
-    requestJson: async (_url, payload) => {
-      const formatName = payload?.text?.format?.name || '';
-      if (formatName === 'chatui_route_intent_v3') {
-        return { output_text: JSON.stringify({ operation: 'image_reference_gen', relation: 'new', goal: input, goal_mode: 'replace', task_shape: 'single', resource_refs: [{ candidate_key: 'i1', role: 'reference' }, { candidate_key: 'i2', role: 'reference' }] }) };
-      }
-      return { output_text: JSON.stringify({ schema_version: 'image_instruction.v1', status: 'ready', instruction: input, clarification: '' }) };
-    },
+  const route = directImageRoute.compileDirectImageRoute({
+    operation: 'image_reference_gen',
+    relation: 'new',
+    prompt: input,
+    attachments,
+    bindings: [
+      { key: 'r1', type: 'image', role: 'reference', resource_id: 'res:image:att_zhsoob_1_2.png', source: 'current' },
+      { key: 'r2', type: 'image', role: 'reference', resource_id: 'res:image:att_zhsooc_2_1.png', source: 'current' },
+    ],
   });
-  const route = await workflow.getEffectiveRoute(input, attachments, 'session-ref');
-  assert.ok(route, 'route must compile');
   assert.strictEqual(route.operationType, 'image_reference_gen');
-  assert.strictEqual(routeService.isRouteDispatchable(route), true);
+  assert.strictEqual(directImageRoute.isRouteDispatchable(route), true);
   return { input, attachments, route };
 }
 
-// Real end-to-end: route -> execution projection -> sendImage (real task
+// Real end-to-end: direct image contract -> execution projection -> sendImage (real task
 // preparation + real file serialization) -> real server validation. This is the
 // exact multi-reference flow gpt-image-2 must accept: two reference files with
 // binding metadata and no masks.

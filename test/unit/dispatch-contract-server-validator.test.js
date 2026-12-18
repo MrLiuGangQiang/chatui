@@ -78,14 +78,21 @@ async function testMissingPurposeAndInvalidPurposeAreRejected() {
   const plan = makeDispatchContract({ prompt: 'hello' });
   expectCode(() => validator.validateManagedChatRequest({ dispatchContract: plan, payload: chatPayload(plan) }), 'REQUEST_PURPOSE_REQUIRED');
   expectCode(() => validator.validateProxyExecutionRequest({ requestPurpose: 'guessing', payload: {} }, { targetPath: '/chat/completions', method: 'POST' }), 'REQUEST_PURPOSE_INVALID');
-  expectCode(() => validator.validateProxyExecutionRequest({ requestPurpose: 'intent_recognition', payload: {} }, { targetPath: '/chat/completions', method: 'GET' }), 'INTENT_RECOGNITION_TARGET_INVALID');
-}
-
-async function testIntentRecognitionCannotCarryFinalContract() {
-  const plan = makeDispatchContract({ prompt: 'hello' });
-  expectCode(() => validator.validateProxyExecutionRequest({ requestPurpose: 'intent_recognition', dispatchContract: plan, payload: {} }, { targetPath: '/chat/completions', method: 'POST' }), 'INTENT_RECOGNITION_PLAN_FORBIDDEN');
-  expectCode(() => validator.validateProxyExecutionRequest({ requestPurpose: 'intent_recognition', bindingEvidence: [{ key: 'r1' }], payload: {} }, { targetPath: '/responses', method: 'POST' }), 'INTENT_RECOGNITION_BINDINGS_FORBIDDEN');
-  expectCode(() => validator.validateProxyExecutionRequest({ requestPurpose: 'intent_recognition', payload: {} }, { targetPath: '/images/generations', method: 'POST' }), 'INTENT_RECOGNITION_TARGET_INVALID');
+  for (const retiredPurpose of [
+    'intent_recognition',
+    'intent_understanding',
+    'intent_critic',
+    'route_repair',
+    'route_fallback',
+    'multi_task_planning',
+    'image_planning',
+    'image_instruction_materialization',
+  ]) {
+    expectCode(() => validator.validateProxyExecutionRequest(
+      { requestPurpose: retiredPurpose, payload: {} },
+      { targetPath: '/responses', method: 'POST' },
+    ), 'REQUEST_PURPOSE_INVALID');
+  }
 }
 
 async function testFinalChatRequiresExactPromptMediaAndEvidence() {
@@ -164,21 +171,6 @@ async function testFinalImageRequiresExactArgumentsAndRoleBindings() {
   expectCode(() => validator.validateManagedImageRequest({ ...body, payload: { ...body.payload, prompt: 'tampered' } }, { files: [file] }), 'DISPATCH_CONTRACT_PAYLOAD_MISMATCH');
   expectCode(() => validator.validateManagedImageRequest({ ...body, files: [{ ...file, routeRole: 'reference' }] }, { files: [{ ...file, routeRole: 'reference' }] }), 'DISPATCH_CONTRACT_PAYLOAD_MISMATCH');
   expectCode(() => validator.validateManagedImageRequest({ ...body, mode: 'image' }, { mode: 'image', files: [] }), 'DISPATCH_CONTRACT_API_MISMATCH');
-}
-
-async function testFinalImageRejectsUnresolvedConversationReferencesBeforeProviderDispatch() {
-  const contract = imageContract({ prompt: '按照方案A重新生成' });
-  const file = { routeResourceKey: 'r1', routeRole: 'target', routeId: 'target-1', routeReferenceId: '', routeResourceId: 'res:image:target-1', routeSource: 'current' };
-  const bindingEvidence = dispatchContract.bindingEvidenceFromMedia(contract.executionResources);
-  expectCode(() => validator.validateManagedImageRequest({
-    requestPurpose: 'final_execution',
-    mode: 'edit_image',
-    dispatchContract: contract.dispatchContract,
-    bindingEvidence,
-    payload: { model: 'gpt-image-1', prompt: '按照方案A重新生成' },
-    files: [file],
-    masks: [],
-  }, { files: [file] }), 'IMAGE_INSTRUCTION_NOT_STANDALONE');
 }
 
 async function testQuotedMessageBindingAuthorizesTextToImageWithoutMediaFiles() {
@@ -271,12 +263,13 @@ async function testEmbeddedExecutionProtocolFieldsAreRejectedBeforeDispatch() {
   const plan = makeDispatchContract({ prompt: 'hello' });
   const finalBody = finalChatBody(plan);
   expectCode(() => validator.validateProxyExecutionRequest({
-    requestPurpose: 'intent_recognition',
-    payload: { model: 'route-model', dispatch_contract: { forged: true } },
+    requestPurpose: 'final_execution',
+    dispatchContract: plan,
+    payload: { model: 'chat-model', dispatch_contract: { forged: true } },
   }, { targetPath: '/chat/completions', method: 'POST' }), 'EXECUTION_PROTOCOL_FIELD_SMUGGLING');
   expectCode(() => validator.validateManagedChatRequest({
     ...finalBody,
-    payload: { ...finalBody.payload, requestPurpose: 'intent_recognition' },
+    payload: { ...finalBody.payload, requestPurpose: 'final_execution' },
   }), 'EXECUTION_PROTOCOL_FIELD_SMUGGLING');
 
   const image = makeExecutionFixture({
@@ -408,40 +401,15 @@ async function testBackgroundImageTagValidationAllowsChatOnlyAndRejectsContracts
   ), 'REQUEST_PURPOSE_INVALID');
 }
 
-function testSemanticControlPurposesShareIntentRecognitionGuardrails() {
-  for (const purpose of ['intent_critic', 'route_repair', 'route_fallback', 'multi_task_planning', 'image_planning']) {
-    assert.doesNotThrow(() => validator.validateProxyExecutionRequest(
-      { requestPurpose: purpose, payload: {} },
-      { targetPath: '/responses', method: 'POST' },
-    ), purpose + ' must be allowed on the Responses endpoint');
-  }
-  expectCode(() => validator.validateProxyExecutionRequest(
-    { requestPurpose: 'route_repair', payload: {} },
-    { targetPath: '/images/generations', method: 'POST' },
-  ), 'INTENT_RECOGNITION_TARGET_INVALID');
-  const plan = makeDispatchContract({ prompt: 'hello' });
-  expectCode(() => validator.validateProxyExecutionRequest(
-    { requestPurpose: 'multi_task_planning', dispatchContract: plan, payload: {} },
-    { targetPath: '/responses', method: 'POST' },
-  ), 'INTENT_RECOGNITION_PLAN_FORBIDDEN');
-  expectCode(() => validator.validateProxyExecutionRequest(
-    { requestPurpose: 'image_planning', bindingEvidence: [{ key: 'r1' }], payload: {} },
-    { targetPath: '/responses', method: 'POST' },
-  ), 'INTENT_RECOGNITION_BINDINGS_FORBIDDEN');
-}
-
 module.exports = [
   testMissingPurposeAndInvalidPurposeAreRejected,
-  testIntentRecognitionCannotCarryFinalContract,
   testBackgroundImageTagValidationAllowsChatOnlyAndRejectsContracts,
   testFinalChatRequiresExactPromptMediaAndEvidence,
   testWebSearchResponsesExecutionPreservesOnlyTheAuthorizedTool,
   testFinalImageRequiresExactArgumentsAndRoleBindings,
-  testFinalImageRejectsUnresolvedConversationReferencesBeforeProviderDispatch,
   testQuotedMessageBindingAuthorizesTextToImageWithoutMediaFiles,
   testJobIdBindsOneImmutableDispatchContract,
   testServerRejectsSemanticallyInvalidImageBindingCombinations,
   testEmbeddedExecutionProtocolFieldsAreRejectedBeforeDispatch,
   testProxyNeverForwardsOuterExecutionProtocolFields,
-  testSemanticControlPurposesShareIntentRecognitionGuardrails,
 ];

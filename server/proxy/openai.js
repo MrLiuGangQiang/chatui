@@ -11,23 +11,16 @@ const {
   buildImageEditMultipartBody,
 } = require('../jobs/image');
 const { createResponsesCompactStreamNormalizer } = require('./responses-stream');
-const { compactNonStreamingIntentBody } = require('./responses-output');
 const { DEFAULT_CONTEXT_WINDOW_TOKENS, applyContextBudgetToOpenAiPayload } = require('../../shared/config/context-budget');
 const executionProtocolValidator = require('../validators/dispatch-contract.validator');
 const { JOB_ID_CONFLICT_MESSAGE, assertRequestPrincipal, bindJobOwner, jobOwnedBy } = require('../security/job-ownership');
 const { JOB_RESPONSE_HEADERS } = require('../jobs/http-contract');
 const { jobCancellationSignal, jobCanRun, preserveJobCancellation } = require('../jobs/cancellation');
 
-function hasExecutionProtocolFields(body = {}) {
-  return Object.prototype.hasOwnProperty.call(body, 'requestPurpose')
-    || Object.prototype.hasOwnProperty.call(body, 'dispatchContract')
-    || Object.prototype.hasOwnProperty.call(body, 'bindingEvidence');
-}
-
 function validateExecutionProtocolOrReject(body = {}, { targetPath = '', method = 'POST' } = {}) {
-  // Every execution target must declare whether it is intent recognition or a
-  // final execution. Leaving the fields out is not a compatibility mode: it
-  // would allow an uncontracted request to reach a real provider.
+  // Every execution target must declare a supported execution purpose. Leaving
+  // the fields out is not a compatibility mode: it would allow an uncontracted
+  // request to reach a real provider.
   executionProtocolValidator.validateProxyExecutionRequest(body, { targetPath, method });
   return true;
 }
@@ -123,9 +116,7 @@ function createOpenAiProxy({ chatJobs, makeChatJob, notifyJob, updateChatJobFrom
     if (method !== 'GET' && upstreamPath === '/images/generations') {
       safeLog('[image-generation-proxy] upstream json', { model: outboundPayload.model || '', fields: Object.keys(outboundPayload) });
     }
-    // Streaming is an explicit browser-to-upstream transport contract. Intent
-    // recognition deliberately omits it so the route model always returns one
-    // bounded JSON response instead of opening an SSE connection.
+    // Streaming is an explicit browser-to-upstream transport contract.
     const wantsStream = method !== 'GET' && outboundPayload && outboundPayload.stream === true;
     const isImageEdit = method !== 'GET' && upstreamPath === '/images/edits';
     const imageEditFiles = isImageEdit ? extractImageEditFiles(body) : [];
@@ -163,17 +154,7 @@ function createOpenAiProxy({ chatJobs, makeChatJob, notifyJob, updateChatJobFrom
     traceSpan = requestTrace?.begin?.({
       ...reqTraceContext(req),
       source: 'proxy',
-      kind: body.requestPurpose === 'intent_recognition'
-        ? 'route_intent'
-        : body.requestPurpose === 'intent_understanding'
-          ? 'route_understanding'
-          : body.requestPurpose === 'intent_critic'
-            ? 'route_critic'
-            : body.requestPurpose === 'route_repair'
-              ? 'route_repair'
-              : body.requestPurpose === 'route_fallback'
-                ? 'route_fallback'
-                : ['/chat/completions', '/responses'].includes(upstreamPath) ? 'chat' : '',
+      kind: ['/chat/completions', '/responses'].includes(upstreamPath) ? 'chat' : '',
       jobId: proxyJobId,
       submissionId: String(body.submissionId || ''),
       method,
@@ -207,15 +188,6 @@ function createOpenAiProxy({ chatJobs, makeChatJob, notifyJob, updateChatJobFrom
     const contentType = upstream.headers.get('content-type') || 'application/json; charset=utf-8';
     traceContentType = contentType;
     const isEventStream = contentType.toLowerCase().includes('text/event-stream');
-
-    if (['intent_recognition', 'intent_understanding'].includes(String(body?.requestPurpose || '')) && !wantsStream && isEventStream) {
-      const responseText = await readUpstreamText(upstream, upstreamTouch);
-      const error = new Error('Intent recognition upstream returned an unexpected streaming response');
-      const traceDetails = { status: upstream.status, responseText, contentType };
-      requestTrace?.fail?.(traceSpan, { ...traceDetails, error });
-      sendError(res, 502, '意图识别上游错误地返回了流式响应；请将该接口配置为非流式 Responses。', 'INTENT_RESPONSE_STREAM_UNEXPECTED');
-      return;
-    }
 
     if (wantsStream || isEventStream) {
       const chatJob = proxyChatJob;
@@ -279,26 +251,8 @@ function createOpenAiProxy({ chatJobs, makeChatJob, notifyJob, updateChatJobFrom
     }
 
     const rawText = await readUpstreamText(upstream, upstreamTouch);
-    const isNonStreamingIntent = upstream.ok
-      && ['intent_recognition', 'intent_understanding'].includes(String(body?.requestPurpose || ''))
-      && !wantsStream;
-    const normalized = isNonStreamingIntent
-      ? compactNonStreamingIntentBody(rawText)
-      : { text: rawText, normalized: false };
-    if (isNonStreamingIntent && !normalized.normalized) {
-      const error = new Error('Intent recognition upstream response has no usable output text');
-      requestTrace?.fail?.(traceSpan, {
-        status: upstream.status,
-        contentType,
-        response: { intentOutput: 'missing' },
-        error,
-      });
-      sendError(res, 502, '意图识别上游响应缺少可用的 output_text。', 'INTENT_RESPONSE_OUTPUT_MISSING');
-      return;
-    }
-    const text = normalized.text;
-    const traceDetails = { status: upstream.status, responseText: text, contentType,
-      ...(normalized.normalized ? { responseNormalized: 'intent_output_text_only' } : {}) };
+    const text = rawText;
+    const traceDetails = { status: upstream.status, responseText: text, contentType };
     if (upstream.ok) requestTrace?.complete?.(traceSpan, traceDetails);
     else requestTrace?.fail?.(traceSpan, { ...traceDetails, error: new Error(`Upstream HTTP ${upstream.status}`) });
     send(res, upstream.status, text, {

@@ -165,7 +165,7 @@
     // decision: only an explicit user quote selects a narrow context, a new
     // evidence task drops history, and every other follow-up keeps the full
     // window. Plain chat is the conversational surface itself, so even a
-    // router-labeled new text turn keeps the bounded session window; one
+    // new text turn keeps the bounded session window; one
     // misread relation must not wipe the user's conversation.
     if (sources.has('quoted')) history = 'bound_only';
     else if (relation !== 'new' || stringValue(operation) === 'plain_chat') history = 'conversation';
@@ -228,9 +228,8 @@
       error.code = 'DISPATCH_CONTRACT_OPERATION_UNSUPPORTED';
       throw error;
     }
-    // A dispatch plan can carry a richer routing envelope while preserving a
-    // canonical provider prompt. Parameter authority remains separate so model
-    // summaries and envelopes cannot reinterpret explicit user controls.
+    // The dispatch plan preserves a canonical provider prompt while explicit
+    // user controls remain the sole authority for provider parameters.
     const argumentResult = capabilityRegistry.resolveExecutionArguments?.({
       operation: normalizedOperation,
       input: parameterInput,
@@ -239,7 +238,7 @@
       overrides,
     });
     if (!argumentResult?.arguments) {
-      const error = new TypeError(capabilityRegistry.clarificationQuestion?.(argumentResult) || 'Execution arguments are ambiguous or invalid');
+      const error = new TypeError(capabilityRegistry.executionArgumentError?.(argumentResult) || 'Execution arguments are ambiguous or invalid');
       error.code = argumentResult?.conflicts?.length ? 'EXECUTION_ARGUMENT_AMBIGUOUS' : 'EXECUTION_ARGUMENT_INVALID';
       error.argumentResult = argumentResult;
       throw error;

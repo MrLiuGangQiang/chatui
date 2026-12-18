@@ -11,13 +11,12 @@
 
   const modelService = browser.ChatUIModelService || root.ChatUIModelService || {};
   const jobService = browser.ChatUIJobService || root.ChatUIJobService || {};
+  const agentService = root?.[Symbol.for('chatui.module-registry.v1')]?.get?.('agentService') || {};
   const chatService = browser.ChatUIChatService || root.ChatUIChatService || {};
-  const routeService = browser.ChatUIRouteService || root.ChatUIRouteService || {};
   const promptComposerService = browser.ChatUIPromptComposerService || root.ChatUIPromptComposerService || {};
   const imageGenerationService = browser.ChatUIImageGenerationService || root.ChatUIImageGenerationService || {};
   const imageService = browser.ChatUIImageService || root.ChatUIImageService || {};
   const runtimeService = browser.ChatUIRuntimeService || root.ChatUIRuntimeService || {};
-  const clarificationService = browser.ChatUIClarificationService || root.ChatUIClarificationService || {};
 
   function fetchImpl() { return global.fetch.bind(global); }
   function parseResponseJson(response) {
@@ -61,6 +60,16 @@
     disposeImageBatchJob: options => jobService.disposeImageBatchJob(withHttpDeps(options)),
   });
 
+  const agent = Object.freeze({
+    makeClientAgentJobId: agentService.makeClientAgentJobId,
+    startAgentJob: options => agentService.startAgentJob(withHttpDeps(options)),
+    getAgentJob: options => agentService.getAgentJob(withHttpDeps(options)),
+    abortAgentJob: options => agentService.abortAgentJob(withHttpDeps(options)),
+    disposeAgentJob: options => agentService.disposeAgentJob(withHttpDeps(options)),
+    getAgentArtifact: options => agentService.getAgentArtifact(withHttpDeps(options)),
+    blobToDataUrl: (blob, mime) => agentService.blobToDataUrl(blob, mime),
+  });
+
   const chat = Object.freeze({
     extractChatJobText: data => chatService.extractChatJobText(data),
     buildUserContentWithAttachments: (prompt, attachments) => chatService.buildUserContentWithAttachments(prompt, attachments),
@@ -70,15 +79,6 @@
     requestJson: options => chatService.requestJson({ toProxyUrl, parseResponseJson, normalizeError, fetchImpl: options?.fetchImpl || fetchImpl(), ...options }),
     reportExecutionRejection: options => chatService.reportExecutionRejection({ fetchImpl: options?.fetchImpl || fetchImpl(), ...options }),
     parseSseLine: line => chatService.parseSseLine(line, reasoning.extractStreamDelta || (() => ({}))),
-  });
-
-  const route = Object.freeze({
-    ROUTE_SYSTEM_PROMPT: routeService.ROUTE_SYSTEM_PROMPT,
-    buildRoutePayload: options => routeService.buildRoutePayload(options),
-    extractRouteText: response => routeService.extractRouteText(response),
-    inspectModelRouteResult: (text, options) => routeService.inspectModelRouteResult(text, options),
-    cleanQuotedContent: text => routeService.cleanQuotedContent(text),
-    buildQuotedRouteContent: options => routeService.buildQuotedRouteContent(options),
   });
 
   const promptComposer = Object.freeze({
@@ -101,7 +101,7 @@
     requestAppVersion: options => runtimeService.requestAppVersion(withHttpDeps(options)),
   });
 
-  const api = Object.freeze({ models, jobs, chat, route, promptComposer, images, runtime, clarification: clarificationService });
+  const api = Object.freeze({ models, jobs, agent, chat, promptComposer, images, runtime });
   if (typeof window !== 'undefined') {
     window.ChatUIServicesComposition = api;
     window.ChatUIServicesFallback = api;

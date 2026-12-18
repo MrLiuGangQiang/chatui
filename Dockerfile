@@ -36,14 +36,14 @@ COPY server.js index.html app.js styles.css favicon.svg ./
 COPY config ./config
 COPY styles ./styles
 # The no-build runtime copies the manifest-driven client (including the
-# chat-job aggregate/transport modules) and shared intent contracts directly;
+# chat-job aggregate/transport modules and Agent contracts) directly;
 # static.js composes their current bundle at request time.
 COPY client ./client
 COPY server ./server
 COPY shared ./shared
 COPY vendor ./vendor
-COPY docs/releases ./docs/releases
 COPY data ./data
+RUN mkdir -p /app/data && chown -R node:node /app/data
 
 USER node
 EXPOSE 8765

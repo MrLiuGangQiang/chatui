@@ -15,21 +15,27 @@
     || (typeof require === 'function' ? require('../core/job-event-aggregate') : {});
   const jobEventStreams = new WeakMap();
 
+  function jobKeyFor(kind, deps = {}) {
+    if (kind === 'image') return deps.sessionImageJobKey;
+    if (kind === 'agent') return deps.sessionAgentJobKey;
+    return deps.sessionChatJobKey;
+  }
+
   function saveJob(sessionId, job, deps = {}, kind = 'chat') {
     if (deps.isSessionDisposed?.(sessionId)) return null;
-    const keyFn = kind === 'image' ? deps.sessionImageJobKey : deps.sessionChatJobKey;
+    const keyFn = jobKeyFor(kind, deps);
     if (!keyFn) throw new Error('session job key helper is required');
     return deps.safeSetJobStorage(keyFn(sessionId), job);
   }
 
   function loadJob(sessionId, deps = {}, kind = 'chat') {
-    const keyFn = kind === 'image' ? deps.sessionImageJobKey : deps.sessionChatJobKey;
+    const keyFn = jobKeyFor(kind, deps);
     if (!keyFn) throw new Error('session job key helper is required');
     return readJsonStorage(keyFn(sessionId), deps.storage || root.localStorage);
   }
 
   function clearJob(sessionId, deps = {}, kind = 'chat') {
-    const keyFn = kind === 'image' ? deps.sessionImageJobKey : deps.sessionChatJobKey;
+    const keyFn = jobKeyFor(kind, deps);
     if (!keyFn) throw new Error('session job key helper is required');
     return (deps.storage || root.localStorage).removeItem(keyFn(sessionId));
   }
@@ -138,16 +144,28 @@
     }
   }
 
-  function findPendingSubmitHandoffJob(pendingSubmit, { chatJob = null, imageJob = null } = {}) {
+  function isRecoverableAgentJobSnapshot(job, expected = {}) {
+    if (!job || typeof job !== 'object' || job.kind !== 'agent' || !/^agentjob-/.test(String(job.id || ''))) return false;
+    if (expected.id && String(job.id || '') !== String(expected.id)) return false;
+    if (expected.submissionId && String(job.submissionId || '') !== String(expected.submissionId)) return false;
+    return true;
+  }
+
+  function findPendingSubmitHandoffJob(pendingSubmit, { chatJob = null, imageJob = null, agentJob = null } = {}) {
     const pending = normalizePendingSubmit(pendingSubmit);
     if (!pending || pending.stage !== 'handoff' || !pending.jobId) return null;
     const candidates = pending.jobKind === 'image'
       ? [['image', imageJob]]
       : pending.jobKind === 'chat'
         ? [['chat', chatJob]]
-        : [['chat', chatJob], ['image', imageJob]];
+        : pending.jobKind === 'agent'
+          ? [['agent', agentJob]]
+          : [['agent', agentJob], ['chat', chatJob], ['image', imageJob]];
     for (const [kind, job] of candidates) {
-      if (isRecoverableJobSnapshot(job, { id: pending.jobId, submissionId: pending.submissionId })) return { kind, job };
+      const recoverable = kind === 'agent'
+        ? isRecoverableAgentJobSnapshot(job, { id: pending.jobId, submissionId: pending.submissionId })
+        : isRecoverableJobSnapshot(job, { id: pending.jobId, submissionId: pending.submissionId });
+      if (recoverable) return { kind, job };
     }
     return null;
   }
@@ -162,6 +180,7 @@
     const item = [...(session?.display || [])].reverse().find(item => (
       item?.pending === '1' &&
       item.jobId &&
+      !/^agentjob-/.test(String(item.jobId || '')) &&
       !deps.isImagePendingDisplayItem(item) &&
       !hasCompletedAssistantForResponse(session, item.responseIndex)
     ));
@@ -218,6 +237,45 @@
     };
   }
 
+  function loadDisplayAgentJob(sessionId, deps = {}) {
+    const session = (deps.sessions || []).find(item => item.id === sessionId);
+    const item = [...(session?.display || [])].reverse().find(candidate => (
+      candidate?.pending === '1'
+      && /^agentjob-/.test(String(candidate?.jobId || ''))
+    ));
+    if (!item?.jobId) return null;
+    return {
+      id: String(item.jobId),
+      kind: 'agent',
+      prompt: '',
+      startedAt: Number(item.updatedAt) || Date.now(),
+      displayItemId: item.id || '',
+      responseIndex: item.responseIndex !== '' && item.responseIndex !== undefined ? item.responseIndex : null,
+      submissionId: String(item.submissionId || ''),
+    };
+  }
+
+  function agentJobMatchesDisplay(stored, display) {
+    if (!stored?.id || !display?.id) return false;
+    return stored.id === display.id
+      || !!(stored.displayItemId && display.displayItemId && String(stored.displayItemId) === String(display.displayItemId))
+      || sameResponseIndex(stored.responseIndex, display.responseIndex);
+  }
+
+  function loadLatestAgentJob(sessionId, deps = {}) {
+    const stored = loadJob(sessionId, deps, 'agent');
+    const display = loadDisplayAgentJob(sessionId, deps);
+    if (!stored?.id) return display;
+    if (!display?.id) return stored;
+    if (!agentJobMatchesDisplay(stored, display)) return stored;
+    return {
+      ...stored,
+      displayItemId: display.displayItemId || stored.displayItemId || '',
+      responseIndex: display.responseIndex ?? stored.responseIndex,
+      ...(!stored.submissionId && display.submissionId ? { submissionId: display.submissionId } : {}),
+    };
+  }
+
   function makeTerminalJobError(message = 'Managed job failed') {
     const error = new Error(message || 'Managed job failed');
     error.name = 'JobTerminalError';
@@ -270,7 +328,10 @@
     let softTimeoutTimer = null;
     const signal = options.signal;
     const pollJob = options.pollJob;
-    const isPageUnloading = options.isPageUnloading || (() => false);
+    const pageUnloadingOption = options.isPageUnloading || options.pageUnloading;
+    const isPageUnloading = typeof pageUnloadingOption === 'function'
+      ? pageUnloadingOption
+      : () => !!pageUnloadingOption;
     const setTimeoutRef = options.setTimeout || root.setTimeout || setTimeout;
     const clearTimeoutRef = options.clearTimeout || root.clearTimeout || clearTimeout;
     const pollTarget = options.pageEventTarget || root;
@@ -407,7 +468,7 @@
     });
   }
 
-  const api = Object.freeze({ PENDING_SUBMIT_VERSION, readJsonStorage, saveJob, loadJob, clearJob, loadDisplayChatJob, loadLatestChatJob, hasRecoverablePendingChatJob, pendingSubmitKey, makeSubmissionId, pendingSubmitDisplayId, normalizePendingSubmit, pendingSubmitHasRecoverableInput, findPendingSubmissionMessage, isPendingSubmissionCommitted, loadPendingSubmit, savePendingSubmit, mergePendingSubmit, clearPendingSubmit, isRecoverableJobSnapshot, findPendingSubmitHandoffJob, shouldPreservePendingSubmitOnError, makeTerminalJobError, waitJobEvent });
+  const api = Object.freeze({ PENDING_SUBMIT_VERSION, readJsonStorage, saveJob, loadJob, clearJob, loadDisplayChatJob, loadLatestChatJob, loadDisplayAgentJob, loadLatestAgentJob, hasRecoverablePendingChatJob, pendingSubmitKey, makeSubmissionId, pendingSubmitDisplayId, normalizePendingSubmit, pendingSubmitHasRecoverableInput, findPendingSubmissionMessage, isPendingSubmissionCommitted, loadPendingSubmit, savePendingSubmit, mergePendingSubmit, clearPendingSubmit, isRecoverableJobSnapshot, isRecoverableAgentJobSnapshot, findPendingSubmitHandoffJob, shouldPreservePendingSubmitOnError, makeTerminalJobError, waitJobEvent });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.ChatUIAppJobWorkflow = api;
   if (root?.window) root.window.ChatUIAppJobWorkflow = api;

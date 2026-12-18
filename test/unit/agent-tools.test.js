@@ -1,0 +1,810 @@
+'use strict';
+
+const assert = require('assert');
+const contract = require('../../shared/agent-contract');
+const { createMcpToolAdapter, namespacedToolName, SELECT_SERVER_TOOL, mcpFailureFrom } = require('../../server/services/agent/tools/mcp.tool');
+const {
+  validateImageRunArgs,
+  imageMimeForFormat,
+  createImageToolAdapter,
+} = require('../../server/services/agent/tools/image.tool');
+
+const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const PNG_DATA_URL = `data:image/png;base64,${PNG_BASE64}`;
+
+function makeRequest(overrides = {}) {
+  return contract.assertAgentRunRequest({
+    schema_version: 'agent_run.v1',
+    model: { chat: 'gpt-test', image: 'image-test' },
+    messages: [{ role: 'user', content: '测试' }],
+    resources: [],
+    mode: 'auto',
+    capabilities: { webSearch: true, images: true, mcp: { enabled: false } },
+    options: { reasoningEnabled: false },
+    ...overrides,
+  });
+}
+
+function plugin(id, overrides = {}) {
+  return {
+    id,
+    type: 'mcp',
+    label: overrides.label || id,
+    connectionId: `mcp-${id}`,
+    enabled: true,
+    availability: overrides.availability || 'ready',
+    auth: overrides.auth || { type: 'server', token: 'server-token' },
+    toolsDefaultEnabled: overrides.toolsDefaultEnabled !== false,
+    businessDescriptionText: overrides.businessDescriptionText || '',
+    tools: overrides.tools || [],
+  };
+}
+
+function tool(name, overrides = {}) {
+  return {
+    name,
+    title: overrides.title || name,
+    description: overrides.description || `${name} tool`,
+    descriptionText: overrides.descriptionText || '',
+    risk: overrides.risk || 'read',
+    inputSchema: overrides.inputSchema || { type: 'object', properties: {}, additionalProperties: false },
+    ...(overrides.repeatPolicy ? { repeatPolicy: overrides.repeatPolicy } : {}),
+  };
+}
+
+function makePluginService(plugins, { callResults = {} } = {}) {
+  const calls = [];
+  const byId = new Map(plugins.map(item => [item.id, item]));
+  return {
+    calls,
+    resolveSelectedTools(toolIds = []) {
+      const selected = [];
+      for (const raw of Array.isArray(toolIds) ? toolIds : []) {
+        const separator = String(raw).lastIndexOf(':');
+        if (separator <= 0) continue;
+        const pluginId = String(raw).slice(0, separator);
+        const toolName = String(raw).slice(separator + 1);
+        const foundPlugin = byId.get(pluginId);
+        const foundTool = foundPlugin?.tools?.find(item => item.name === toolName);
+        if (foundPlugin && foundTool) selected.push({ plugin: foundPlugin, tool: foundTool, toolId: `${pluginId}:${toolName}` });
+      }
+      return selected;
+    },
+    async ensureTools() { return plugins; },
+    routingMetadata() {
+      return plugins.map(item => ({
+        id: item.id,
+        label: item.label,
+        connectionId: item.connectionId,
+        connectionLabel: item.label,
+        businessDescriptionText: item.businessDescriptionText,
+      }));
+    },
+    async callTool(toolId, args, context) {
+      calls.push({ toolId, args, context });
+      const result = callResults[toolId] || { content: 'ok' };
+      if (typeof result === 'function') return result({ toolId, args, context });
+      return result;
+    },
+  };
+}
+
+async function expectReject(promise, predicate, message) {
+  let error = null;
+  try { await promise; } catch (caught) { error = caught; }
+  assert.ok(error, message || 'expected rejection');
+  if (predicate) assert.ok(predicate(error), `${message || 'rejection'}: got ${error.code || error.name || error.message}`);
+  return error;
+}
+
+function makeTools(prefix, count) {
+  return Array.from({ length: count }, (_, index) => tool(`${prefix}_${String(index + 1).padStart(3, '0')}`));
+}
+
+function makeLargeMultiServerFixture() {
+  const orderTools = makeTools('order', 70);
+  const crmTools = makeTools('customer', 60);
+  const orders = plugin('orders', {
+    label: 'AuthineX',
+    businessDescriptionText: '订单与工单',
+    tools: orderTools,
+  });
+  const crm = plugin('crm', {
+    label: 'CRM',
+    businessDescriptionText: '客户资料',
+    tools: crmTools,
+  });
+  const service = makePluginService([orders, crm]);
+  const request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: [
+          ...orderTools.map(item => 'orders:' + item.name),
+          ...crmTools.map(item => 'crm:' + item.name),
+        ],
+        clientTokens: {},
+      },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  return { orders, crm, orderTools, crmTools, service, request, adapter };
+}
+
+async function testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata() {
+  const orders = plugin('orders', {
+    label: 'AuthineX 工单',
+    businessDescriptionText: '查询工单、客户与售后状态，用于售后问题定位。' + '甲'.repeat(500),
+    tools: [tool('query', { title: '查询工单' }), tool('close', { title: '关闭工单', risk: 'write' })],
+  });
+  const service = makePluginService([orders]);
+  const request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['orders:query'], clientTokens: {} } } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.strictEqual(descriptors.length, 1);
+  assert.strictEqual(descriptors[0].name, 'mcp__orders__query');
+  assert.strictEqual(descriptors[0].title, '查询工单');
+  assert.strictEqual(descriptors[0].serverName, 'AuthineX 工单');
+  assert.strictEqual(descriptors[0].toolName, 'query');
+  assert.ok(descriptors[0].description.includes('业务说明：查询工单、客户与售后状态，用于售后问题定位。'));
+  assert.ok(descriptors[0].description.includes('甲'.repeat(300)),
+    'single-server tools must carry a useful portion of the business description');
+  assert.ok(!descriptors[0].description.includes('甲'.repeat(360)),
+    'single-server business context must stay within 360 characters');
+  assert.strictEqual(descriptors[0].description.includes('业务范围'), false,
+    'Agent tool context must not revive the retired businessScope concept');
+  assert.ok(!descriptors.some(item => item.name === SELECT_SERVER_TOOL));
+  const result = await adapter.execute({ name: 'mcp__orders__query', args: { id: '42' } });
+  assert.strictEqual(result.display.capability, 'mcp');
+  assert.strictEqual(result.display.label, '查询工单');
+  assert.strictEqual(result.display.serverName, 'AuthineX 工单');
+  assert.strictEqual(result.display.toolName, 'query');
+  assert.strictEqual(service.calls.length, 1);
+  assert.strictEqual(service.calls[0].toolId, 'orders:query');
+}
+
+async function testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhenOverBudget() {
+  const orders = plugin('orders', {
+    label: 'AuthineX',
+    businessDescriptionText: '订单与工单',
+    tools: [tool('query', { title: '查询工单' })],
+  });
+  const crm = plugin('crm', {
+    label: 'CRM',
+    businessDescriptionText: '客户资料',
+    tools: [tool('lookup', { title: '查询客户' })],
+  });
+  const service = makePluginService([orders, crm]);
+  const request = makeRequest({
+    capabilities: { mcp: { enabled: true, allowedToolIds: ['orders:query', 'crm:lookup'], clientTokens: {} } },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.deepStrictEqual(
+    descriptors.map(item => item.name),
+    ['mcp__orders__query', 'mcp__crm__lookup'],
+    'a small MCP directory within the 512 KiB / 128-tool budget must be exposed directly without a selector round',
+  );
+  assert.ok(!descriptors.some(item => item.name === SELECT_SERVER_TOOL));
+  const ordersDescriptor = descriptors.find(item => item.name === 'mcp__orders__query');
+  assert.strictEqual(ordersDescriptor.serverName, 'AuthineX');
+  assert.strictEqual(ordersDescriptor.toolName, 'query');
+  const ordersResult = await adapter.execute({ name: 'mcp__orders__query', args: { id: '1' } });
+  assert.strictEqual(ordersResult.display.serverName, 'AuthineX');
+  assert.strictEqual(ordersResult.display.toolName, 'query');
+  await adapter.execute({ name: 'mcp__crm__lookup', args: { id: '2' } });
+  assert.strictEqual(service.calls.at(-1).toolId, 'crm:lookup');
+
+  const { adapter: largeAdapter } = makeLargeMultiServerFixture();
+  const selectorOnly = await largeAdapter.listTools();
+  assert.deepStrictEqual(selectorOnly.map(item => item.name), [SELECT_SERVER_TOOL]);
+  assert.ok(selectorOnly[0].description.includes('AuthineX'));
+  assert.ok(selectorOnly[0].description.includes('业务说明：订单与工单'));
+  assert.ok(selectorOnly[0].description.includes('CRM'));
+  assert.ok(selectorOnly[0].description.includes('业务说明：客户资料'));
+  assert.strictEqual(selectorOnly[0].description.includes('业务范围'), false);
+
+  await largeAdapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'orders' } });
+  const selected = await largeAdapter.listTools();
+  assert.ok(selected.some(item => item.name === SELECT_SERVER_TOOL));
+  assert.ok(selected.some(item => item.name === 'mcp__orders__order_001'));
+  assert.ok(!selected.some(item => item.name === 'mcp__crm__customer_001'), 'tools from unselected MCPs must stay hidden');
+  const toolResult = await largeAdapter.execute({ name: 'mcp__orders__order_001', args: { id: '1' } });
+  assert.strictEqual(toolResult.display.serverName, 'AuthineX');
+  await expectReject(
+    largeAdapter.execute({ name: 'mcp__crm__customer_001', args: { id: '2' } }),
+    error => error.code === 'PLUGIN_SERVER_SELECTION_INVALID' && error.fatal === true,
+    'an unselected MCP tool must not run before the server is selected',
+  );
+}
+
+async function testMcpSelectedServerToolsKeepGuidanceFirstAndMarkPollingTools() {
+  const guidance = '只查 Java 后端；已有类名或方法名时优先精确检索，不要反复更换近义词。';
+  const orders = plugin('orders', {
+    label: 'AuthineX',
+    businessDescriptionText: '源码检索与版本分析。' + '乙'.repeat(500),
+    tools: [
+      tool('search_java', { title: '检索 Java 源码', description: guidance }),
+      tool('task_status', {
+        title: '查询任务状态',
+        description: '查询后台任务状态，可传 waitSeconds 长轮询等待终态。',
+        repeatPolicy: 'polling',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            taskId: { type: 'string' },
+            waitSeconds: { type: 'integer' },
+          },
+          required: ['taskId'],
+          additionalProperties: false,
+        },
+      }),
+    ],
+  });
+  const crm = plugin('crm', {
+    label: 'CRM',
+    businessDescriptionText: '客户资料',
+    tools: [tool('lookup', { title: '查询客户' })],
+  });
+  const service = makePluginService([orders, crm]);
+  const request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: ['orders:search_java', 'orders:task_status', 'crm:lookup'],
+        clientTokens: {},
+      },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.ok(!descriptors.some(item => item.name === SELECT_SERVER_TOOL), 'small multi-server catalogs must not force a selection round');
+  const search = descriptors.find(item => item.name === 'mcp__orders__search_java');
+  const status = descriptors.find(item => item.name === 'mcp__orders__task_status');
+  assert.ok(search && status);
+  assert.ok(search.description.startsWith(guidance), 'tool-specific guidance must appear before repeated server context');
+  assert.ok(search.description.includes('所属 MCP：AuthineX'));
+  assert.ok(search.description.includes('业务说明：源码检索与版本分析。' + '乙'.repeat(150)));
+  assert.strictEqual(search.description.includes('乙'.repeat(220)), false,
+    'multi-server tool context must stay within the compact 200-character business description limit');
+  assert.strictEqual(search.description.includes('业务范围'), false);
+  assert.ok(search.description.length < 1000, 'tool descriptions must stay compact');
+  assert.strictEqual(search.repeatPolicy, undefined);
+  assert.strictEqual(status.repeatPolicy, 'polling', 'only an explicit repeatPolicy may mark a tool as polling; waitSeconds alone must not guess');
+}
+
+async function testMcpMultipleServersReplaceActiveBatchWhenSwitching() {
+  const { adapter } = makeLargeMultiServerFixture();
+  let descriptors = await adapter.listTools();
+  assert.deepStrictEqual(descriptors.map(item => item.name), [SELECT_SERVER_TOOL]);
+  assert.ok(descriptors[0].description.includes('AuthineX'));
+  assert.ok(descriptors[0].description.includes('订单与工单'));
+  assert.ok(descriptors[0].description.includes('CRM'));
+  await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'orders' } });
+  descriptors = await adapter.listTools();
+  assert.strictEqual(descriptors.length, 71);
+  assert.ok(descriptors.some(item => item.name === 'mcp__orders__order_001'));
+  assert.ok(!descriptors.some(item => item.name === 'mcp__crm__customer_001'));
+  await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'crm' } });
+  descriptors = await adapter.listTools();
+  assert.strictEqual(descriptors.length, 61);
+  assert.ok(descriptors.some(item => item.name === 'mcp__crm__customer_001'));
+  assert.ok(!descriptors.some(item => item.name === 'mcp__orders__order_001'));
+  await expectReject(
+    adapter.execute({ name: 'mcp__orders__order_001', args: {} }),
+    error => error.code === 'PLUGIN_SERVER_SELECTION_INVALID' && error.fatal === true,
+    'the previously active server batch must be replaced when switching services',
+  );
+  await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'orders' } });
+  descriptors = await adapter.listTools();
+  assert.strictEqual(descriptors.length, 71);
+  assert.ok(descriptors.some(item => item.name === 'mcp__orders__order_001'));
+}
+
+async function testMcpRepeatSelectionOfActiveBatchReturnsGuidanceWithoutReset() {
+  const { adapter } = makeLargeMultiServerFixture();
+  const first = JSON.parse((await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'orders' } })).content);
+  assert.strictEqual(first.selected_server_id, 'orders');
+  assert.strictEqual(first.already_active, undefined);
+  const repeated = JSON.parse((await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'orders' } })).content);
+  assert.strictEqual(repeated.already_active, true);
+  assert.ok(repeated.guidance.includes('不要重复调用 mcp_select_server'));
+  assert.strictEqual(repeated.batch.offset, 0);
+  let descriptors = await adapter.listTools();
+  assert.strictEqual(descriptors.length, 71);
+  assert.ok(descriptors.some(item => item.name === 'mcp__orders__order_001'));
+  assert.ok(!descriptors.some(item => item.name === 'mcp__crm__customer_001'));
+  await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'crm' } });
+  descriptors = await adapter.listTools();
+  assert.strictEqual(descriptors.length, 61);
+  assert.ok(descriptors.some(item => item.name === 'mcp__crm__customer_001'));
+}
+
+async function testMcpFailsClosedWhenSelectedToolsCannotAllLoad() {
+  const orders = plugin('orders', {
+    tools: [tool('query'), tool('close', { title: '关闭工单', risk: 'destructive' })],
+  });
+  const service = makePluginService([orders]);
+  const resolveCached = service.resolveSelectedTools.bind(service);
+  service.resolveSelectedTools = toolIds => resolveCached(toolIds.filter(toolId => toolId !== 'orders:close'));
+  service.ensureTools = async () => { throw new Error('remote tools/list failed'); };
+  const request = makeRequest({
+    capabilities: { mcp: { enabled: true, allowedToolIds: ['orders:query', 'orders:close'], clientTokens: {} } },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const error = await expectReject(
+    adapter.listTools(),
+    caught => caught?.code === 'PLUGINS_UNAVAILABLE' && caught?.fatal === true,
+    'partial MCP tool loading must fail closed',
+  );
+  assert.strictEqual(error.userMessage, '已选择的 MCP 工具当前无法全部加载，请检查插件配置和账号 Token 后重试。');
+  assert.ok(!error.userMessage.includes('模型'));
+  assert.ok(error.cause instanceof Error, 'refresh failure must be preserved as internal cause');
+}
+
+async function testMcpRejectsUnselectedUnauthorizedAndInvalidSelection() {
+  const { adapter } = makeLargeMultiServerFixture();
+  await adapter.listTools();
+  await expectReject(adapter.execute({ name: 'mcp__orders__order_001', args: {} }), error => error.code === 'PLUGIN_SERVER_SELECTION_INVALID' && error.fatal === true);
+  await expectReject(adapter.execute({ name: 'mcp__missing__query', args: {} }), error => error.code === 'PLUGIN_TOOL_NOT_AUTHORIZED' && error.fatal === true);
+  const invalidSelection = await expectReject(adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'missing' } }), error => error.code === 'PLUGIN_SERVER_SELECTION_INVALID');
+  assert.strictEqual(invalidSelection.userMessage, 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。');
+  await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'orders' } });
+  await expectReject(adapter.execute({ name: 'mcp__orders__order_001', args: {}, signal: { aborted: true } }), error => error.name === 'AbortError' && error.code === 'AGENT_CANCELLED');
+}
+
+async function testMcpClientAuthUsesPerRequestUserTokenAndNeverServerToken() {
+  const clientServer = plugin('auth', {
+    label: '用户服务',
+    auth: { type: 'client', testToken: 'test-token' },
+    tools: [tool('me')],
+  });
+  const service = makePluginService([clientServer]);
+  let request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['auth:me'], clientTokens: {} } } });
+  let adapter = createMcpToolAdapter({ pluginService: service, request });
+  await adapter.listTools();
+  await expectReject(adapter.execute({ name: 'mcp__auth__me', args: {} }), error => error.code === 'PLUGIN_CLIENT_TOKEN_REQUIRED' && error.fatal === true);
+  request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['auth:me'], clientTokens: { 'mcp-auth': 'Bearer user-token-1' } } } });
+  adapter = createMcpToolAdapter({ pluginService: service, request });
+  await adapter.listTools();
+  await adapter.execute({ name: 'mcp__auth__me', args: {} });
+  assert.strictEqual(service.calls.at(-1).context.clientToken, 'user-token-1', 'a pasted Bearer prefix must be removed before MCP calls');
+  assert.notStrictEqual(service.calls.at(-1).context.clientToken, 'test-token');
+}
+
+async function testMcpClientFirstAuthAllowsServerFallbackAndPrefersUserToken() {
+  const clientFirstServer = plugin('auth', {
+    label: '优先用户服务',
+    auth: { type: 'client-first', token: 'server-fallback-token' },
+    tools: [tool('me')],
+  });
+  const service = makePluginService([clientFirstServer]);
+  let request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['auth:me'], clientTokens: {} } } });
+  let adapter = createMcpToolAdapter({ pluginService: service, request });
+  await adapter.listTools();
+  await adapter.execute({ name: 'mcp__auth__me', args: {} });
+  assert.strictEqual(service.calls.at(-1).context.clientToken, '',
+    'missing user token must be forwarded as empty so plugin.service can fall back to the server token');
+
+  request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: ['auth:me'],
+        clientTokens: { 'mcp-auth': 'Bearer user-token-1' },
+      },
+    },
+  });
+  adapter = createMcpToolAdapter({ pluginService: service, request });
+  await adapter.listTools();
+  await adapter.execute({ name: 'mcp__auth__me', args: {} });
+  assert.strictEqual(service.calls.at(-1).context.clientToken, 'user-token-1',
+    'a provided user token must be normalized and forwarded for client-first auth');
+}
+
+function testMcpFailureMappingDistinguishesUnauthorizedAndForbidden() {
+  const unauthorized = mcpFailureFrom({ code: 'MCP_AUTH_FAILED', statusCode: 401, message: 'raw upstream error' }, '奥哲PMO系统');
+  assert.strictEqual(unauthorized.code, 'PLUGIN_AUTH_FAILED');
+  assert.strictEqual(unauthorized.statusCode, 401);
+  assert.strictEqual(unauthorized.fatal, true);
+  assert.match(unauthorized.userMessage, /确认.*Token/);
+  assert.ok(!unauthorized.userMessage.includes('raw upstream'));
+
+  const forbidden = mcpFailureFrom({ code: 'MCP_AUTH_FAILED', statusCode: 403, message: 'raw upstream error' }, '奥哲PMO系统');
+  assert.strictEqual(forbidden.code, 'PLUGIN_AUTH_FAILED');
+  assert.strictEqual(forbidden.statusCode, 403);
+  assert.strictEqual(forbidden.fatal, true);
+  assert.match(forbidden.userMessage, /权限/);
+  assert.ok(!forbidden.userMessage.includes('raw upstream'));
+}
+
+async function testMcpToolsDefaultEnabledDoesNotRestrictExplicitSelection() {
+  const orders = plugin('orders', {
+    tools: [tool('query')],
+    toolsDefaultEnabled: false,
+  });
+  const service = makePluginService([orders]);
+  const request = makeRequest({
+    capabilities: { mcp: { enabled: true, allowedToolIds: ['orders:query'], clientTokens: {} } },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.deepStrictEqual(descriptors.map(item => item.name), ['mcp__orders__query'],
+    'admin toolsDefaultEnabled=false must not hide an explicitly selected tool');
+  await adapter.execute({ name: 'mcp__orders__query', args: {} });
+  assert.strictEqual(service.calls.at(-1).toolId, 'orders:query');
+}
+
+async function testMcpRejectsNonMcpSelectionAndKeepsNamesSafeAndStable() {
+  const httpPlugin = {
+    id: 'legacy',
+    type: 'http',
+    label: 'Legacy',
+    connectionId: 'legacy',
+    availability: 'ready',
+    auth: { type: 'none' },
+    tools: [tool('ping')],
+  };
+  const service = makePluginService([httpPlugin]);
+  const request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['legacy:ping'] } } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  await expectReject(
+    adapter.listTools(),
+    error => error.code === 'PLUGINS_UNAVAILABLE' && error.fatal === true,
+    'a selected MCP tool id that resolves to a non-MCP plugin must fail closed',
+  );
+  const longName = namespacedToolName('server-with-a-long-name', 'tool-with-a-very-long-name-that-would-exceed-the-limit');
+  assert.ok(longName.length <= 64);
+  assert.strictEqual(longName, namespacedToolName('server-with-a-long-name', 'tool-with-a-very-long-name-that-would-exceed-the-limit'));
+  assert.notStrictEqual(longName, namespacedToolName('server-with-a-long-name', 'tool-with-another-very-long-name-that-would-exceed'));
+}
+
+function imageResource(id, overrides = {}) {
+  return {
+    id,
+    type: 'image',
+    name: overrides.name || `${id}.png`,
+    mime: 'image/png',
+    source: overrides.source || 'current',
+    data: PNG_DATA_URL,
+  };
+}
+
+function makeImageJobRunner(captured) {
+  return async (job, options) => {
+    captured.push({
+      job,
+      options,
+    });
+    job.status = 'done';
+    job.data = { data: [{ b64_json: PNG_BASE64 }] };
+    return job;
+  };
+}
+
+async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls() {
+  const captured = [];
+  const resources = [];
+  const artifacts = [];
+  const delivered = [];
+  let changed = 0;
+  const request = makeRequest({
+    model: { chat: 'gpt-test', image: 'image-model' },
+    options: { reasoningEnabled: false, imageSize: '1024x1024', imageStylePrompt: '水彩风格' },
+  });
+  const adapter = createImageToolAdapter({
+    request,
+    resources,
+    artifacts,
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: staged => { changed += 1; delivered.push(...staged); },
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  const descriptors = adapter.listTools();
+  assert.ok(descriptors.some(item => item.name === 'image_generate'));
+  assert.ok(descriptors.some(item => item.name === 'image_edit'));
+  const generateDescriptor = descriptors.find(item => item.name === 'image_generate');
+  const editDescriptor = descriptors.find(item => item.name === 'image_edit');
+  assert.ok(generateDescriptor.description.includes('仅当最后一条用户消息明确要求生成图片时调用'));
+  assert.ok(generateDescriptor.description.includes('不得因历史消息或历史图片而调用'));
+  assert.ok(editDescriptor.description.includes('仅当最后一条用户消息明确要求编辑图片时调用'));
+  assert.ok(editDescriptor.description.includes('不得因历史消息或历史图片而调用'));
+  const result = await adapter.execute({ name: 'image_generate', args: { prompt: '画一只猫', count: 2 } });
+  assert.strictEqual(captured.length, 2);
+  assert.ok(captured[0].job.payload.prompt.includes('画一只猫'));
+  assert.ok(captured[0].job.payload.prompt.includes('水彩风格'));
+  assert.strictEqual(captured[0].job.payload.size, '1024x1024');
+  assert.strictEqual(artifacts.length, 2);
+  assert.strictEqual(resources.length, 0, 'generated results must not become server-retained resources for same-run editing');
+  assert.ok(artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')), 'job artifact metadata must not retain image buffers');
+  assert.strictEqual(delivered.length, 2);
+  assert.ok(delivered.every(item => Buffer.isBuffer(item.buffer) && item.buffer.length > 0));
+  assert.strictEqual(changed, 1);
+  assert.strictEqual(result.artifacts.length, 2);
+  assert.ok(!result.content.includes(PNG_BASE64));
+  assert.ok(!result.content.includes('http'));
+  assert.ok(!JSON.stringify(result.display).includes(PNG_BASE64));
+}
+
+async function testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem() {
+  const resources = [];
+  const artifacts = [];
+  const delivered = [];
+  const request = makeRequest({
+    model: { chat: 'gpt-test', image: 'image-model' },
+    options: { reasoningEnabled: false, imageSize: '1024x1024' },
+  });
+  const adapter = createImageToolAdapter({
+    request,
+    resources,
+    artifacts,
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: staged => delivered.push(...staged),
+    runImageJobImpl: makeImageJobRunner([]),
+  });
+  const generated = await adapter.execute({ name: 'image_generate', args: { prompt: '画一只猫' } });
+  assert.strictEqual(delivered.length, 1);
+  await expectReject(
+    adapter.execute({
+      name: 'image_edit',
+      args: { prompt: '把背景改成蓝色', target_image_id: generated.artifacts[0].id },
+    }),
+    error => error.code === 'AGENT_RESOURCE_INVALID' && error.fatal === true,
+  );
+  assert.strictEqual(resources.length, 0, 'same-run generated images must not be retained in server memory for editing');
+}
+
+async function testImageToolEditMapsTargetReferenceStyleAndMaskRoles() {
+  const captured = [];
+  const resources = [
+    imageResource('target_1'),
+    imageResource('ref_1'),
+    imageResource('style_1'),
+    imageResource('mask_1'),
+  ];
+  const request = makeRequest({ resources: resources.map(item => ({ ...item })) });
+  const adapter = createImageToolAdapter({
+    request,
+    resources,
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  const result = await adapter.execute({
+    name: 'image_edit',
+    args: {
+      prompt: '把背景换成海边',
+      target_image_id: 'target_1',
+      reference_image_ids: ['ref_1'],
+      style_reference_image_ids: ['style_1'],
+      mask_image_id: 'mask_1',
+    },
+  });
+  assert.strictEqual(captured.length, 1);
+  const job = captured[0].job;
+  assert.strictEqual(job.mode, 'edit_image');
+  assert.deepStrictEqual(job.files.map(file => file.routeRole), ['target', 'reference', 'style_reference']);
+  assert.deepStrictEqual(job.masks.map(file => file.routeRole), ['mask']);
+  const roleMap = JSON.parse(job.payload.image_role_map);
+  assert.deepStrictEqual(roleMap.map(item => item.role), ['target', 'reference', 'style_reference']);
+  assert.strictEqual(result.artifacts.length, 1);
+  assert.strictEqual(result.artifacts[0].kind, 'edit_image');
+}
+
+async function testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities() {
+  assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'target_1', mask_image_id: 'bad id!' }, 'edit_image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
+  assert.throws(() => validateImageRunArgs({ prompt: 123 }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
+  assert.throws(() => validateImageRunArgs({ prompt: 'x', count: '2' }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
+  assert.throws(() => validateImageRunArgs({ prompt: 'x', quality: 'ultra' }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
+  assert.throws(() => validateImageRunArgs({ prompt: 'x', unknown: true }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
+  assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'a', reference_image_ids: ['a'] }, 'edit_image'), error => error.code === 'AGENT_RESOURCE_INVALID');
+  const captured = [];
+  const resources = [imageResource('target_1')];
+  const request = makeRequest({ resources: resources.map(item => ({ ...item })) });
+  const adapter = createImageToolAdapter({
+    request,
+    resources,
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1' },
+    onArtifactsReady: () => {},
+    providerCapabilities: { operations: { edit_image: { supported: false } } },
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  await expectReject(
+    adapter.execute({ name: 'image_edit', args: { prompt: 'x', target_image_id: 'missing' } }),
+    error => error.code === 'AGENT_RESOURCE_INVALID' && error.fatal === true,
+  );
+  await expectReject(
+    adapter.execute({ name: 'image_edit', args: { prompt: 'x', target_image_id: 'target_1' } }),
+    error => error.code === 'AGENT_IMAGE_CAPABILITY_UNSUPPORTED' && error.fatal === true,
+  );
+  const chatRequest = makeRequest({ mode: 'chat' });
+  const chatAdapter = createImageToolAdapter({ request: chatRequest, resources: [], artifacts: [], upstream: {} });
+  assert.deepStrictEqual(chatAdapter.listTools(), []);
+  await expectReject(chatAdapter.execute({ name: 'image_generate', args: { prompt: 'x' } }), error => error.code === 'AGENT_MODE_FORBIDDEN');
+}
+
+function testImageMimeDetectionUsesMagicBytesAndRejectsInvalidOrGuessedInput() {
+  assert.strictEqual(imageMimeForFormat('', Buffer.from(PNG_BASE64, 'base64')), 'image/png');
+  assert.strictEqual(imageMimeForFormat('', Buffer.from([1, 2, 3]), 'image/jpeg'), '', 'unknown bytes must never fall back to a hint');
+  assert.strictEqual(imageMimeForFormat('webp', Buffer.alloc(0)), '', 'format names must never guess a MIME for empty bytes');
+  assert.strictEqual(imageMimeForFormat('', Buffer.from([1, 2, 3]), 'text/html'), '', 'non-image hints must never fall back to image/png');
+  const brokenPng = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(brokenPng);
+  assert.strictEqual(imageMimeForFormat('', brokenPng, 'image/png'), '', 'a PNG signature without valid IHDR/dimensions must fail');
+  const gif = Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1');
+  assert.strictEqual(imageMimeForFormat('', gif), 'image/gif');
+}
+
+
+async function testMcpLargeSingleServerLoadsBatchesAcrossRounds() {
+  const tools = Array.from({ length: 300 }, (_, index) => tool('tool_' + String(index + 1).padStart(3, '0')));
+  const bulk = plugin('bulk', { label: '大服务', businessDescriptionText: '大批量工具', tools });
+  const service = makePluginService([bulk]);
+  const allowedToolIds = tools.map(item => 'bulk:' + item.name);
+  const request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds, clientTokens: {} } } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const mcpNames = descriptors => descriptors
+    .filter(item => item.name !== SELECT_SERVER_TOOL)
+    .map(item => item.name);
+
+  let descriptors = await adapter.listTools();
+  let names = mcpNames(descriptors);
+  assert.strictEqual(names.length, 128, 'first batch must contain at most 128 MCP tools');
+  assert.strictEqual(names[0], 'mcp__bulk__tool_001');
+  assert.strictEqual(names[127], 'mcp__bulk__tool_128');
+  const firstSelector = descriptors.find(item => item.name === SELECT_SERVER_TOOL);
+  assert.ok(firstSelector, 'a large single MCP must expose the selector for paging');
+  assert.ok(firstSelector.inputSchema.properties.cursor, 'selector schema must accept an optional cursor');
+  assert.deepStrictEqual(firstSelector.inputSchema.required, ['server_id']);
+  const cursorMatch = firstSelector.description.match(/next_cursor=([A-Za-z0-9_.-]+)/);
+  assert.ok(cursorMatch, 'the first batch must expose its opaque next cursor for multi-round paging');
+  const firstCursor = cursorMatch[1];
+  assert.notStrictEqual(firstCursor, '128', 'batch cursors must be signed opaque tokens, not raw offsets');
+
+  const first = await adapter.execute({ name: 'mcp__bulk__tool_001', args: {} });
+  assert.strictEqual(first.display.capability, 'mcp');
+  assert.strictEqual(service.calls.at(-1).toolId, 'bulk:tool_001');
+
+  const secondSelection = await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'bulk', cursor: firstCursor } });
+  const second = JSON.parse(secondSelection.content);
+  assert.strictEqual(second.ok, true);
+  assert.strictEqual(second.selected_server_id, 'bulk');
+  assert.strictEqual(second.selected_server_label, '大服务');
+  assert.strictEqual(second.total_tools, 300);
+  assert.deepStrictEqual(second.batch, { offset: 128, start: 129, end: 256, count: 128, has_more: true });
+  assert.ok(typeof second.next_cursor === 'string' && second.next_cursor.length > 0);
+  assert.notStrictEqual(second.next_cursor, '256');
+  const secondCursor = second.next_cursor;
+  descriptors = await adapter.listTools();
+  names = mcpNames(descriptors);
+  assert.strictEqual(names.length, 128);
+  assert.strictEqual(names[0], 'mcp__bulk__tool_129');
+  assert.strictEqual(names[127], 'mcp__bulk__tool_256');
+  await adapter.execute({ name: 'mcp__bulk__tool_129', args: {} });
+  assert.strictEqual(service.calls.at(-1).toolId, 'bulk:tool_129');
+
+  const thirdSelection = await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'bulk', cursor: secondCursor } });
+  const third = JSON.parse(thirdSelection.content);
+  assert.strictEqual(third.total_tools, 300);
+  assert.deepStrictEqual(third.batch, { offset: 256, start: 257, end: 300, count: 44, has_more: false });
+  assert.strictEqual(third.next_cursor, '');
+  descriptors = await adapter.listTools();
+  names = mcpNames(descriptors);
+  assert.strictEqual(names.length, 44);
+  assert.strictEqual(names[0], 'mcp__bulk__tool_257');
+  assert.strictEqual(names.at(-1), 'mcp__bulk__tool_300');
+  await adapter.execute({ name: 'mcp__bulk__tool_300', args: {} });
+  assert.strictEqual(service.calls.at(-1).toolId, 'bulk:tool_300');
+}
+
+async function testMcpBatchRejectsInvalidCursorAndStaleTools() {
+  const tools = Array.from({ length: 300 }, (_, index) => tool('tool_' + String(index + 1).padStart(3, '0')));
+  const bulk = plugin('bulk', { label: '大服务', tools });
+  const service = makePluginService([bulk]);
+  const request = makeRequest({
+    capabilities: { mcp: { enabled: true, allowedToolIds: tools.map(item => 'bulk:' + item.name), clientTokens: {} } },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  await adapter.listTools();
+  const firstBatch = JSON.parse((await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'bulk' } })).content);
+  const firstCursor = firstBatch.next_cursor;
+  assert.ok(typeof firstCursor === 'string' && firstCursor.length > 0);
+  const secondBatch = JSON.parse((await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'bulk', cursor: firstCursor } })).content);
+  assert.strictEqual(secondBatch.batch.offset, 128);
+  const tamperedCursor = firstCursor.slice(0, -1) + (firstCursor.endsWith('A') ? 'B' : 'A');
+
+  await expectReject(
+    adapter.execute({ name: 'mcp__bulk__tool_001', args: {} }),
+    error => error.code === 'PLUGIN_TOOL_NOT_AUTHORIZED' && error.fatal === true,
+    'tools from a previous batch must fail closed',
+  );
+  for (const cursor of ['abc', '1', '129', '384', 128, tamperedCursor]) {
+    const error = await expectReject(
+      adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'bulk', cursor } }),
+      caught => caught.code === 'PLUGIN_MCP_CURSOR_INVALID' && caught.fatal === false,
+      'invalid cursor ' + String(cursor) + ' must be returned as a non-fatal tool error',
+    );
+    assert.ok(error.toolMessage.includes('next_cursor'));
+  }
+  assert.strictEqual(service.calls.length, 0, 'rejected batch calls must not reach the MCP service');
+  let descriptors = await adapter.listTools();
+  let names = descriptors.filter(item => item.name !== SELECT_SERVER_TOOL).map(item => item.name);
+  assert.strictEqual(names[0], 'mcp__bulk__tool_129', 'invalid cursor must not change the active batch');
+
+  await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'bulk' } });
+  descriptors = await adapter.listTools();
+  names = descriptors.filter(item => item.name !== SELECT_SERVER_TOOL).map(item => item.name);
+  assert.strictEqual(names[0], 'mcp__bulk__tool_001');
+  await adapter.execute({ name: 'mcp__bulk__tool_001', args: {} });
+  assert.strictEqual(service.calls.at(-1).toolId, 'bulk:tool_001');
+}
+
+async function testMcpSelectorDescriptionCoversFiftyServersWithinBudget() {
+  const plugins = Array.from({ length: 50 }, (_, index) => {
+    const suffix = String(index + 1).padStart(2, '0');
+    const serverTools = Array.from({ length: 3 }, (_, toolIndex) => tool(`query_${suffix}_${toolIndex + 1}`));
+    return plugin('svc_' + suffix, {
+      label: '业务服务 ' + suffix,
+      businessDescriptionText: '说明' + suffix + '：' + '为客户提供完整查询流程'.repeat(50),
+      tools: serverTools,
+    });
+  });
+  const service = makePluginService(plugins);
+  const request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: plugins.flatMap(item => item.tools.map(serverTool => item.id + ':' + serverTool.name)),
+        clientTokens: {},
+      },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.deepStrictEqual(descriptors.map(item => item.name), [SELECT_SERVER_TOOL]);
+  const selector = descriptors[0];
+  assert.ok(selector.description.length <= 16000, 'selector description must stay within its budget');
+  assert.ok(selector.description.length > 2000, '50-service selector must survive the old 2000-character driver cap');
+  assert.ok(selector.description.includes('可选服务（50 个）'));
+  assert.ok(selector.description.includes('当前 MCP 目录超过单轮工具预算'));
+  assert.ok(selector.description.includes('按用户问题、各服务的业务说明和代表工具选择最合适的服务'));
+  assert.ok(selector.description.includes('选定服务后再调用该服务提供的工具'));
+  assert.ok(selector.description.includes('用户明确点名系统时'), 'selector must direct the model to the named system');
+  assert.ok(selector.description.includes('每轮最多提供 128 个 MCP 工具'));
+  assert.ok(selector.description.includes('不要重复调用本工具'), 'selector must stop repeat selection once tools are loaded');
+  assert.ok(selector.description.includes('仅在切换服务或按 next_cursor 翻页时再次调用'));
+  assert.strictEqual(selector.inputSchema.properties.server_id.enum.length, 50);
+  assert.strictEqual(selector.description.includes('业务范围'), false, 'selector must not revive the retired businessScope concept');
+  for (const server of plugins) {
+    const suffix = server.id.slice(-2);
+    assert.ok(selector.description.includes(server.id), 'selector must include every server id');
+    assert.ok(selector.description.includes(server.label), 'selector must include every server label');
+    assert.ok(selector.description.includes('可选工具 3 个'), 'selector must include every tool count');
+    assert.ok(selector.description.includes('业务说明：说明' + suffix), 'selector must keep a business-description summary for every server');
+  }
+}
+
+module.exports = [
+  testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata,
+  testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhenOverBudget,
+  testMcpSelectedServerToolsKeepGuidanceFirstAndMarkPollingTools,
+  testMcpMultipleServersReplaceActiveBatchWhenSwitching,
+  testMcpRepeatSelectionOfActiveBatchReturnsGuidanceWithoutReset,
+  testMcpLargeSingleServerLoadsBatchesAcrossRounds,
+  testMcpBatchRejectsInvalidCursorAndStaleTools,
+  testMcpSelectorDescriptionCoversFiftyServersWithinBudget,
+  testMcpRejectsUnselectedUnauthorizedAndInvalidSelection,
+  testMcpClientAuthUsesPerRequestUserTokenAndNeverServerToken,
+  testMcpClientFirstAuthAllowsServerFallbackAndPrefersUserToken,
+  testMcpFailureMappingDistinguishesUnauthorizedAndForbidden,
+  testMcpToolsDefaultEnabledDoesNotRestrictExplicitSelection,
+  testMcpRejectsNonMcpSelectionAndKeepsNamesSafeAndStable,
+  testMcpFailsClosedWhenSelectedToolsCannotAllLoad,
+  testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls,
+  testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem,
+  testImageToolEditMapsTargetReferenceStyleAndMaskRoles,
+  testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities,
+  testImageMimeDetectionUsesMagicBytesAndRejectsInvalidOrGuessedInput,
+];

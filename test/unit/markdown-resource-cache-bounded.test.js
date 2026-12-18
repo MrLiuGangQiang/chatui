@@ -46,4 +46,44 @@ async function testMarkdownResourceCacheBoundsEntriesAndRevokesEvictedBlobs() {
   }
 }
 
-module.exports = [testMarkdownResourceCacheBoundsEntriesAndRevokesEvictedBlobs];
+async function testMarkdownRelativeResourcesUseDocumentBaseAfterFreshnessReload() {
+  const restoreLocation = replaceGlobal('location', {
+    href: 'http://localhost/__chatui/sha256%3Acurrent-build',
+    origin: 'http://localhost',
+  });
+  const restoreDocument = replaceGlobal('document', { baseURI: 'http://localhost/' });
+  const previousCreateObjectUrl = globalThis.URL?.createObjectURL;
+  const previousRevokeObjectUrl = globalThis.URL?.revokeObjectURL;
+  const fetched = [];
+  if (globalThis.URL) {
+    globalThis.URL.createObjectURL = () => 'blob:test-document-base';
+    globalThis.URL.revokeObjectURL = () => {};
+  }
+  const restoreFetch = replaceGlobal('fetch', async url => {
+    fetched.push(String(url));
+    return { ok: true, blob: async () => ({}) };
+  });
+  try {
+    streaming.clearMarkdownResourceCache();
+    await streaming.fetchCachedResourceUrl('./assets/example.png');
+    assert.deepStrictEqual(
+      fetched,
+      ['http://localhost/assets/example.png'],
+      'relative markdown resources must resolve against document.baseURI, not the /__chatui entry pathname',
+    );
+  } finally {
+    streaming.clearMarkdownResourceCache();
+    restoreFetch();
+    restoreDocument();
+    if (globalThis.URL) {
+      globalThis.URL.createObjectURL = previousCreateObjectUrl;
+      globalThis.URL.revokeObjectURL = previousRevokeObjectUrl;
+    }
+    restoreLocation();
+  }
+}
+
+module.exports = [
+  testMarkdownResourceCacheBoundsEntriesAndRevokesEvictedBlobs,
+  testMarkdownRelativeResourcesUseDocumentBaseAfterFreshnessReload,
+];

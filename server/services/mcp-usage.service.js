@@ -209,14 +209,12 @@ function createMcpUsageService({
       case 'usage_submit_feedback': {
         enforceRateLimit(checkRateLimit, 'feedback', context);
         const model = resolveFeedbackModel(args.chat_model, context, readPublicConfig, env);
-        const routeModel = String(args.route_model || model || '').trim();
         let result;
         try {
           result = await feedbackService.submitFeedback({
             content: feedbackContent(args),
             apiKey: context.apiKey,
             model,
-            routeModel,
             username: context.username,
             usageStats,
             feedbackReviewer,

@@ -5,9 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const chatService = require('../../client/services/chat-service');
-const routeService = require('../../client/services/route-service');
 const feedbackReview = require('../../server/services/feedback-review.service');
-const evaluationCli = require('../../scripts/evaluate-intent-routing');
 const imageEditPayload = require('../../server/services/image-edit-payload.service');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -33,48 +31,33 @@ function sourceFiles(rootRelative) {
 }
 
 function testRuntimeTextPayloadBuildersUseResponsesContract() {
-  const routePayload = routeService.buildRoutePayload({
-    model: 'route-model', input: '总结一下', attachments: [], context: {},
-  });
-  const imagePlanPayload = routeService.buildImagePlanPayload({
-    model: 'route-model', input: '画一只猫和一只狗', goal: '分别画猫和狗', attachments: [], context: {},
-  });
   const finalChatPayload = chatService.buildResponsesPayload('chat-model', [
     { role: 'system', content: 'Answer concisely.' },
     { role: 'user', content: 'Hello.' },
   ], {
     stream: false,
-    responseFormat: routeService.ROUTE_INTENT_RESPONSE_FORMAT,
+    reasoningEnabled: true,
+    reasoningEffort: 'high',
+    webSearch: true,
+    toolChoice: 'auto',
   });
   const feedbackPayload = feedbackReview.createFeedbackReviewPayload({ model: 'review-model', content: '问题、复现和期望均已描述。' });
 
   for (const [label, payload] of [
-    ['route intent', routePayload],
-    ['image plan', imagePlanPayload],
     ['final chat', finalChatPayload],
     ['feedback review', feedbackPayload],
   ]) {
     assert.ok(Array.isArray(payload.input), `${label} must use Responses input`);
     assert.strictEqual(Object.hasOwn(payload, 'messages'), false, `${label} must not emit Chat Completions messages`);
   }
-  assert.ok(routePayload.text?.format?.schema, 'route intent must retain strict Responses structured output');
-  assert.ok(imagePlanPayload.text?.format?.schema, 'image planning must retain strict Responses structured output');
-  assert.strictEqual(routePayload.stream, false, 'route intent must explicitly disable streaming');
-  assert.strictEqual(imagePlanPayload.stream, false, 'image planning must explicitly disable streaming');
-  assert.strictEqual(finalChatPayload.stream, false, 'all explicit non-streaming Responses calls must serialize stream=false');
-  assert.deepStrictEqual(finalChatPayload.text.format, {
-    type: 'json_schema',
-    name: routeService.ROUTE_INTENT_RESPONSE_FORMAT.json_schema.name,
-    strict: true,
-    schema: chatService.strictStructuredOutputProviderSchema(
-      routeService.ROUTE_INTENT_RESPONSE_FORMAT.json_schema.schema,
-    ),
-  });
+  assert.strictEqual(finalChatPayload.stream, false, 'explicit non-streaming Responses calls must serialize stream=false');
+  assert.deepStrictEqual(finalChatPayload.reasoning, { effort: 'high', summary: 'auto' });
+  assert.deepStrictEqual(finalChatPayload.tools, [{ type: 'web_search' }]);
+  assert.strictEqual(finalChatPayload.tool_choice, 'auto');
   assert.ok(feedbackPayload.text?.format?.schema, 'feedback review must use Responses text.format');
-  assert.strictEqual(evaluationCli.endpointFor('https://gateway.example/v1'), 'https://gateway.example/v1/responses');
 }
 
-function testActiveTextCallsitesKeepResponsesPrimaryWithoutRouteTransportFallback() {
+function testActiveTextCallsitesKeepResponsesPrimaryWithoutIntentRouteFallback() {
   const expectedLegacyChatCompletionFiles = [
     'server/jobs/chat.js',
     'server/logging/request-trace.js',
@@ -90,32 +73,24 @@ function testActiveTextCallsitesKeepResponsesPrimaryWithoutRouteTransportFallbac
   ].filter(relativePath => source(relativePath).includes('/chat/completions'))
     .sort();
   assert.deepStrictEqual(actualLegacyChatCompletionFiles, expectedLegacyChatCompletionFiles,
-    'only existing proxy/job compatibility boundaries may retain /chat/completions; route control flow must stay Responses-only');
+    'only existing proxy/job compatibility boundaries may retain /chat/completions; active execution must stay Responses-only');
 
   const chatWorkflow = source('client/app/chat-workflow.js');
-  const routeWorkflow = source('client/app/route-intent-workflow.js');
   const captionWorkflow = source('client/app/image-caption-workflow.js');
   const feedbackService = source('server/services/feedback-review.service.js');
-  const evaluator = source('scripts/evaluate-intent-routing.js');
 
-  assert.match(chatWorkflow, /chatApi\s*=\s*["']responses["']/,
+  assert.ok(chatWorkflow.includes('chatApi="responses"'),
     'ordinary final chats must persist and stream with the Responses transport');
-  assert.match(chatWorkflow, /buildResponsesRequestPayload\(/,
+  assert.ok(chatWorkflow.includes('buildResponsesRequestPayload('),
     'ordinary final chats must use the shared Responses payload builder');
-  assert.match(routeWorkflow, /\$\{baseUrl\}\/responses/,
-    'route intent recognition and multi-image planning must call Responses first');
-  assert.doesNotMatch(routeWorkflow, /isNonStreamingResponsesEmptyStreamChunks/,
-    'route control flow must not retain a transport-specific fallback classifier');
-  assert.doesNotMatch(routeWorkflow, /chatCompletionsPayloadFromResponsesPayload/,
-    'route control flow must not translate a Responses payload into Chat Completions');
-  assert.doesNotMatch(routeWorkflow, /\$\{baseUrl\}\/chat\/completions/,
-    'route intent, instruction materialization, and image planning must never call Chat Completions');
   assert.match(captionWorkflow, /\$\{baseUrl\}\/responses/,
     'background image tags must call Responses');
   assert.match(feedbackService, /\/responses/,
     'feedback review must call Responses');
-  assert.match(evaluator, /\$\{normalized\}\/responses/,
-    'the route evaluator must exercise the production Responses path');
+  assert.strictEqual(fs.existsSync(path.join(ROOT, 'client/app/route-intent-workflow.js')), false,
+    'retired intent routing must not remain as a hidden transport call site');
+  assert.strictEqual(fs.existsSync(path.join(ROOT, 'scripts/evaluate-intent-routing.js')), false,
+    'retired intent routing evaluator must not remain');
 }
 
 function testImagesRemainOnImagesApi() {
@@ -125,6 +100,6 @@ function testImagesRemainOnImagesApi() {
 
 module.exports = [
   testRuntimeTextPayloadBuildersUseResponsesContract,
-  testActiveTextCallsitesKeepResponsesPrimaryWithoutRouteTransportFallback,
+  testActiveTextCallsitesKeepResponsesPrimaryWithoutIntentRouteFallback,
   testImagesRemainOnImagesApi,
 ];

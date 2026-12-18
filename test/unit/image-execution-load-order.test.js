@@ -98,27 +98,29 @@ async function testImageWorkflowUsesCanonicalDispatchContract() {
   );
 }
 
-function testImageDispatchCallersForwardOnlyCanonicalDispatchContract() {
+function testImageDispatchCallersUseOnlyCanonicalDispatchContracts() {
   const submitSource = fs.readFileSync(path.join(ROOT, 'client/app/submit-workflow.js'), 'utf8');
   const regenerateSource = fs.readFileSync(path.join(ROOT, 'client/app/regenerate-workflow.js'), 'utf8');
+  const imageEditorSource = fs.readFileSync(path.join(ROOT, 'client/app/image-editor-workflow.js'), 'utf8');
   const imageWorkflowSource = fs.readFileSync(path.join(ROOT, 'client/app/image-workflow.js'), 'utf8');
 
-  assert.ok(
-    submitSource.includes('executionMedia,dispatchContract:routeInfo.dispatchContract,clarificationReplay'),
-    'ordinary image submit must forward the canonical execution plan without UI-only execution-preview fields',
-  );
-  assert.ok(
-    regenerateSource.includes('executionMedia,dispatchContract:routeInfo.dispatchContract,routePrompt'),
-    'explicit image regeneration must forward its canonical execution plan',
-  );
-  assert.ok(
-    regenerateSource.includes('submitWorkflow.onSubmit({preventDefault(){}},{promptOverride:s})'),
-    'routed regeneration must delegate its canonical execution plan through the unified submit pipeline',
-  );
-  assert.ok(
-    !regenerateSource.includes('dispatchContract:p.dispatchContract'),
-    'regenerate must not forward a second execution plan outside submit',
-  );
+  assert.ok(submitSource.includes('deps.agentWorkflow.runAgent({'),
+    'ordinary submission must remain Agent-only');
+  assert.ok(!submitSource.includes('sendImage(') && !submitSource.includes('sendImageBatch('),
+    'ordinary submission must not dispatch legacy image routes');
+
+  assert.ok(regenerateSource.includes('directImageRoute.createExplicitTextToImageRoute'),
+    'forced image generation must compile a deterministic direct image contract');
+  assert.ok(regenerateSource.includes('dispatchContract:forcedImageRoute.dispatchContract'),
+    'forced image generation must forward its canonical execution plan');
+  assert.ok(regenerateSource.includes('projectRouteExecutionMedia(forcedImageRoute'),
+    'forced image generation must project media from its canonical execution resources');
+
+  assert.ok(imageEditorSource.includes('directImageRoute.compileImageEditRoute'),
+    'the explicit image editor must compile a deterministic edit_image contract');
+  assert.ok(imageEditorSource.includes('dispatchContract: route.dispatchContract'),
+    'the explicit image editor must forward its canonical execution plan');
+
   assert.ok(
     imageWorkflowSource.includes('executionBindingEvidence = dispatchContract.bindingEvidenceFromMedia(t.executionMedia || {})'),
     'image dispatch must derive binding evidence from the canonical execution projection',
@@ -134,5 +136,5 @@ module.exports = [
   testDispatchContractValidatorIsResolvedWhenRegisteredAfterImageExecutionLoads,
   testImageExecutionFailsClosedBeforePlanValidatorAvailability,
   testImageWorkflowUsesCanonicalDispatchContract,
-  testImageDispatchCallersForwardOnlyCanonicalDispatchContract,
+  testImageDispatchCallersUseOnlyCanonicalDispatchContracts,
 ];

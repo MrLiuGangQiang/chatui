@@ -4,7 +4,7 @@ const assert = require('assert');
 
 const imageGenerationService = require('../../client/services/image-generation-service');
 const imageWorkflow = require('../../client/app/image-workflow');
-const routeService = require('../../client/services/route-service');
+const directImageRoute = require('../../client/core/direct-image-route');
 
 async function testRejectedImageDispatchClearsDurableJobAndPendingProjection() {
   const session = {
@@ -32,7 +32,7 @@ async function testRejectedImageDispatchClearsDurableJobAndPendingProjection() {
     rawText: '正在生成图片',
   };
   session.display.push(liveItem);
-  const route = routeService.createExplicitTextToImageRoute('draw a rejected image');
+  const route = directImageRoute.createExplicitTextToImageRoute('draw a rejected image');
   const updates = [];
   let clearedJobs = 0;
   const noop = () => {};
@@ -124,6 +124,40 @@ async function testRejectedImageDispatchClearsDurableJobAndPendingProjection() {
   assert.strictEqual(updates.at(-1)?.pending, false);
 }
 
+
+async function testStaleRuntimeBlocksDirectImageDispatchBeforePreparingTask() {
+  const session = { id: 'session-stale-direct-image', messages: [], display: [] };
+  const state = {
+    activeSessionId: session.id,
+    sessions: [session],
+    messages: session.messages,
+    followingImageJobs: new Set(),
+    lastGeneratedImage: null,
+  };
+  let runtimeChecks = 0;
+  let dispatchCalls = 0;
+  const workflow = imageWorkflow.createImageWorkflow({
+    state,
+    ensureRuntimeCurrent: async () => {
+      runtimeChecks += 1;
+      return false;
+    },
+    getConfig: () => ({ baseUrl: 'https://api.example.test/v1', imageModel: 'image-model', imageSize: 'auto' }),
+    startImageGenerationJob: async () => {
+      dispatchCalls += 1;
+      return { id: 'imgjob-stale-direct-image' };
+    },
+  });
+
+  const result = await workflow.sendImage('draw a stale image', { sessionId: session.id });
+  assert.strictEqual(result, undefined, 'a stale page must abort direct image dispatch while reloading');
+  assert.strictEqual(runtimeChecks, 1);
+  assert.strictEqual(dispatchCalls, 0, 'a stale page must not POST a direct image job');
+  assert.strictEqual(session.display.length, 0, 'a stale page must not prepare a loading display item');
+  assert.strictEqual(session.messages.length, 0);
+}
+
 module.exports = [
   testRejectedImageDispatchClearsDurableJobAndPendingProjection,
+  testStaleRuntimeBlocksDirectImageDispatchBeforePreparingTask,
 ];

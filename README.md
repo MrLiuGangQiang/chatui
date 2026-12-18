@@ -38,38 +38,32 @@ ChatUI 是一个轻量、可直接部署的 OpenAI 兼容 Web 工具。它以单
 ### 聊天与模型调用
 
 - OpenAI Chat Completions 兼容接口。
-- 支持流式输出和普通非流式兜底。
+- 支持流式输出；上游返回非流式响应时保持完整文本输出，不强制转换。
 - 支持聊天任务后台 Job 化，刷新后可恢复未完成输出。
 - 支持停止当前输出。
 - 支持重新生成助手回复。
 - 支持编辑用户消息后重发，并替换对应回复。
-- 支持会话级聊天模型覆盖：单个会话可选择不同聊天模型，也可跟随全局模型。
+- 支持显式会话级 Agent 模型覆盖：有效 Agent 模型按“会话显式覆盖 > 全局 Agent 默认值 > 全局聊天模型”解析；不会被未明确指认为 Agent 选择的聊天字段悄悄覆盖。
 - 支持全局 System Prompt。
 - 支持会话级 System Prompt 覆盖。
 - 支持回复完成提示音。
 - 支持模型返回 `output_text`、标准 `choices[].message.content`、SSE delta 等多种兼容格式。
-- 支持通过 Responses API 内置 `web_search` 工具联网搜索，并在回答末尾汇总去重后的来源链接。
+- 支持在设置中显式启用后，通过 Responses API 内置 `web_search` 工具联网搜索，并在回答末尾汇总去重后的来源链接；默认关闭。
 
-### 自动路由
+### Agent 智能编排与内置工具
 
-- 自动判断当前输入应走：
-  - `chat`：普通聊天。
-  - `web_search`：需要联网查询实时或最新信息。
-  - `image`：文本生成图片。
-  - `edit_image`：编辑一个明确目标图，可同时使用内容参考图、风格参考图和 mask。
-- 可配置独立路由模型；未配置时使用聊天模型。实时模型只输出最小、非执行性的六字段 `route_intent.v3`：`operation`、`relation`、`goal`、`goal_mode`、`resource_refs`、`task_shape`。`relation` 按本轮主要言语行为描述与前序执行的关系：询问、评价、纠正既有结果或改变后续结果共用要求属于 `followup`，沿用共同要求追加执行或结果属于 `continuation`；`goal_mode=replace|amend` 只描述图片文字任务是完整替换还是增量修订，`resource_refs` 只描述本轮实际绑定的图片、文件和消息。三者相互独立，执行请求中的资源使用/排除约束不会反推 `relation`，因此“继续讨论但完整重做且不使用旧图”可以稳定表示为 `followup + replace + []`。`goal` 只消解指代并保留用户已经提出的约束，不得增加未要求的主体、场景、风格、构图或颜色。
-- 意图/图片提示词集中在 `route-prompts.js`，其中理解节点与路由节点使用各自独立的系统提示词（`intent_understanding.v1` / `route_intent.v3`），旧单次巨无霸提示词不再发送；理解证据存在时路由节点使用精简版提示词（≤2500 字符，`dependency` 仅作 relation 候选并按关系规则复核）；简单路径使用独立精简版提示词；仅理解失败或动作为空时回退完整版单跑；主模型与 fallback 模型共用同一确定性校验与定向修复；强事实归一化在 `route-semantic-normalizer.js`；历史图片检索在 `route-memory-retrieval.js`；canonical 候选目录在 `route-candidates.js`；binding role、clarification slot 和 canonical resource 投影在 `route-resource-binding.js`；`route-service.js` 继续负责编排、上下文、模型解析和执行合同编译。 路由提示词把对话理解放在规则之前，按从近到远建立优先级：当前输入与附件 > 引用（显式锚定，执行只带引用上下文）> 最近话题（`text` 时无图片词汇的模糊指代跟随最近文字话题，不因历史图片候选判成图片任务）> 上一轮执行 > 更早历史（仅明确指代可用）；`quoted` 与当前附件在意图层区分，组合请求在 goal 保留全部动作。
-- 图片文字任务以严格的 `task_continuity.v1` 持久化：`replace` 建立新的完整基础任务，`amend` 必须基于有效前序状态按顺序追加修订，后者优先；是否使用旧图只由 `resource_refs` 决定。批量结果使用 `image_task_lineage.v1` 为每个子任务分别保存 `reference_id`、图片 ID 和任务状态，不把异构批次的最后一个子任务伪装成整个批次的前序任务。显式损坏的任务状态会失败关闭，不会回退到旧文本猜测。
-- `task_shape=multi` 表示需要多个独立执行。 非图片/跨 operation 的多个任务会通过 `multi_task_plan.v1` 拆成独立任务并澄清，用户一次只选择一个执行。所有图片类 `multi` 路由只生成二级 `image_plan.v1` 规划 envelope，父路由没有 `dispatch_contract` 或执行授权；只有规划后的每个子路由可获得独立执行合同。非图片或跨 API 的 `multi` 只标记需要拆分并阻止发送。旧五字段 v2 与四字段 v1 只允许通过显式历史数据适配器迁移，实时解析器不会静默补默认值。图片、文件和历史消息统一使用 `iN`、`fN`、`mN` 候选键；模型不能填写版本字段、API、最终参数、上下文策略、幂等键或规范资源 ID，应用仅校验协议与资源并生成不可变的 `dispatch_contract.v1`，它仍是唯一执行授权。
-- 路由只读取文字上下文、附件元数据和图片引用元数据，不把图片二进制、base64 或附件正文发给路由模型。
-- 路由会携带当前消息之前、在受控路由窗口内能够容纳的文字历史，并排除正在发送的当前消息。`client/core/image-route-context.js` 的 `route_context_policy.v1` 是唯一裁剪策略：按完整旧轮次淘汰普通历史，不生成合成摘要，不截断当前输入或显式引用内容；受保护内容本身超过模型窗口时会在 provider 请求前返回明确错误。
-- 历史图片先在本地完整 memory cards 中按结构化位置和语义检索：支持“第八次生成”“倒数第二次生成”“历史第 N 张”“很早之前”等定位；只把有界候选发布为 `iN`，目录被截断时通过 `resource_catalog.v1` 说明总量、发布量和检索策略。
-- 意图识别使用单一绝对 60 秒预算，primary、fallback、图片规划、兼容请求和响应校验共享该预算；`route_model_attempt_ledger.v1` 在每次真实 HTTP 请求前计数，澄清续轮继承同一任务账本，最多允许 6 次 provider attempt。点击停止会立即以取消语义结束，不会被误报成超时，也不会在停止后写入澄清或重复完成事件。
-- 路由结果分为 `ready`、`business_clarification`、`configuration_error`、`transient_error`、`invalid_model_output` 和 `cancelled`；只有业务澄清可以创建 pending，配置、网络、限流、超时、无效协议和请求次数超限都显示为失败，不伪装成“请补充信息”。401/403/429 及其他 4xx 不会通过切换第二模型放大请求，只有明确的网络/5xx/可重试故障才允许模型 fallback。
-- 图片参数分析保留原始 prompt，仅在本地 analysis view 中处理全半角、常见中英文否定和重叠候选；否定后无法唯一确定合法值时会要求澄清，不会强行使用 `auto`，也不会重新提供已明确排除的选项。
-- 最终上下文按确定性策略执行：用户显式引用消息时只发送引用上下文；明确独立的新任务不发送历史；其他情况默认发送窗口内完整会话历史。路由模型选出的消息只用于资源绑定与校验，不再缩小最终聊天历史；纯文本、文件/图片问答的最终提示词保持用户原始输入。最终上下文超限时优先丢弃最早消息，不自动插入替代摘要；当前消息和精确引用消息无法容纳时会停止发送并提示缩短内容。
-- 非图片附件上传时直接走聊天，通过 Responses API 的 Base64 原生文件输入发送，不进入图片路由。
-- 多图场景支持图片组、图片序号、图片 ID 和最近图片引用元数据；目标图与内容/风格参考图使用稳定角色绑定，不依赖候选顺序猜测。澄清回复会重新进入同一语义路由，不使用独立的续问分类器或本地关键词拼接。图片候选以整卡作为选择控件，预览使用独立按钮且不会改变答案；桌面与窄屏保持紧凑候选卡，手机（640px 及以下）按 100px 最小列宽自适应铺满可用消息宽度且不横向溢出。
+- 普通消息统一进入服务端轻量 Agent 内核（`/api/agent-jobs`），由模型在有限轮次内直接回答或调用可用工具，不再先运行独立意图分类、澄清或图片计划模型。43 号修订的严格终态、512 KiB 预算、预算驱动目录、`availability` 门禁、条件预取与显式联网搜索已落地；当前状态以代码与测试为准。
+- 文本输出模式忠实上游：上游 SSE 时，非 `commentary` 文本增量收到即实时显示（包括工具轮次）；上游返回非流式 JSON 时完整一次显示，不强制拆分、不补发或 reset。初始等待面板和等待轨迹只在首条有效输出前显示，首条思考、正文或实时图片到达后立即隐藏且不在正文上方复活；若模型先输出 interim 文本（如“我先查询一下”）再调用工具，工具执行期间在正文之后显示独立 `.agent-live-trace` / `.agent-tool-progress` 轨迹，新正文/思考增量到达或终态后隐藏，后续新工具步骤可再次显示；MCP 客户端兼容 JSON 与 Streamable HTTP SSE 响应，原始工具结果只回传模型。
+- 工具按需分层暴露：
+  - **MCP**：允许工具在每轮 128 个 MCP 工具、含选择器与内置工具总定义 512 KiB 预算内直接暴露；多服务超预算时首轮仅内置工具 + 选择器，单服务超预算时首批 + 选择器并按业务说明、工具数和有限代表工具名翻页；`availability:"unavailable"` 服务显示不可用且工具不可选、不进入默认集合；`destructive` 工具默认不勾选、显式勾选后可调用；支持服务端 Token、客户端用户 Token 与管理员显式配置的“客户端鉴权优先”（有用户 Token 时优先，未设置时才回退服务端 Token，界面明示来源）；严格客户端模式的测试 Token 只用于工具发现。
+  - **内置图片工具**：`image_generate`、`image_edit`，目标/参考/蒙版资源必须来自当前 Run 的受控资源清单。
+  - **联网搜索**：默认关闭；在设置中显式开启 `webSearchEnabled` 后，Agent 才可调用 Responses 原生 `web_search`，回答末尾汇总去重后的来源链接。
+  - **附件理解**：图片/文件作为 Responses 输入证据进入上下文，不伪装成独立工具。
+- 输入区提供图标式 MCP 配置入口 `#mcpConfigBtn`（不设全局总开关，右上角数字角标显示已启用 MCP 服务数量，全部停用后隐藏）；点击打开“MCP 与插件”弹窗，在其中逐个启用/停用 MCP、勾选工具或设置客户端用户 Token。无偏好时默认不选中 `destructive` 工具，用户显式勾选后仍可调用；全部 MCP 停用或显式清空工具后跳过预取等待，普通消息仍由 Agent 处理，只是不向模型暴露 MCP 工具；只有当前消息可能携带 MCP 工具时才等待预取，预取失败或默认候选范围有不可用服务时显示可重试错误并允许重试或清空/停用后继续；若勾选工具不可解析/鉴权失败则任务明确失败，不静默降级。旧 `chatui.plugins.use-mcp.v1` 被忽略。
+- 初始等待面板与输出后的工具执行轨迹复用同一紧凑时间线样式，实时显示当前状态（准备上下文、理解需求、选择 MCP 服务、调用 MCP 工具、联网搜索、生成/编辑图片、整理回答及终态）：页头为思考图标、状态标题和步骤数；每条步骤左侧是连接线与圆形状态节点，右侧单行依次显示状态胶囊、分隔线、加粗标题和右对齐说明。MCP 说明形如 `MCP · AuthineX平台 · 工具：search_code`（服务名与工具标题重复时省略服务名），联网搜索/图片显示类型与工具名，纯阶段步骤只显示标题；标题与说明均单行省略并保留 `title` 完整提示。当前行只使用中性浅色底，不使用绿色背景；桌面行高 36px、窄屏 38px，420px 及以下隐藏状态胶囊与分隔线；超过 5 行在面板内滚动并自动保持当前步骤可见；首条非空思考、正文或实时图片到达后初始等待面板立即从 `.content` 隐藏且不在正文上方复活；输出已开始但工具仍在运行时，独立工具轨迹挂载在 `.content` 之后，不替换正文或图片，新正文/思考增量到达或终态后隐藏；不展示模型隐藏思维链、工具原始参数/结果、URL 或凭据。
+- 显式图片编辑器按钮与消息上的“强制生图/重新生成图片”保持确定性直发：`client/core/direct-image-route.js` 直接编译 `dispatch_contract.v1` 后进入 `/api/image-jobs`，不经过 Agent 模型；资源绑定只按规范 ID/别名精确匹配，找不到就失败，不猜附件或合成资源。
+- 图片文字任务继续使用 `task_continuity.v1` 保存 `replace`/`amend` 状态；批量结果使用 `image_task_lineage.v1` 保持独立子任务 lineage。模型需要补充信息时直接输出普通文本问题，下一轮用户回复开始新的 Agent Run，不保存旧 `pendingClarification` 状态。
+- 上下文按确定性策略裁剪：用户显式引用消息时保留引用上下文；Agent/Kernel 只读取窗口内安全投影后的会话历史与资源目录；超限时优先丢弃最早普通消息，不自动插入替代摘要，当前消息和精确引用无法容纳时停止发送并提示缩短内容。
 
 ### 图片能力
 
@@ -81,7 +75,7 @@ ChatUI 是一个轻量、可直接部署的 OpenAI 兼容 Web 工具。它以单
 - 支持选择历史生成图引用，内部使用 `imgref_` / `img_` 标识。
 - 支持图片预览。
 - 支持单图下载和全部图片下载。
-- 支持图片缩略图稳定尺寸，避免加载过程中布局跳动。
+- 支持图片缩略图稳定尺寸，避免加载过程中布局跳动；生成图多图结果统一 120px 高度、宽度按原始比例自适应并自动换行。
 - 支持图片本地 IndexedDB 持久化，刷新后恢复历史图片。
 - 支持上游返回图片 URL、`b64_json`、`image_base64`。
 - 支持无法直连的上游图片通过 `/api/image` 同源代理下载。
@@ -175,7 +169,6 @@ data/announcements/model-recommendation.json
 
 ```json
 {
-  "route_model": "gpt-6-astra",
   "chat_model": "gpt-6-astra",
   "image_model": "gpt-image-2",
   "note": "处理文档、联网搜索请使用 GPT 系列。"
@@ -205,7 +198,7 @@ data/announcements/model-recommendation.json
 - 收起态会话栏：保留展开、新会话、会话入口、模型配置入口。
 - 移动端会话入口：小屏幕下通过浮动按钮打开会话抽屉。
 - 消息区：展示用户消息、助手消息、错误消息、图片结果、附件预览。
-- 输入区：附件按钮、会话提示词按钮、会话生图样式按钮、会话模型按钮、思考开关、发送/停止按钮。
+- 输入区：附件按钮、会话提示词按钮、会话生图样式按钮、MCP 配置入口（打开“MCP 与插件”弹窗，不设全局开关，右上角角标显示已启用 MCP 服务数量）、会话模型按钮、思考开关、发送/停止按钮。
 - 手机端布局：顶栏为会话按钮、皮肤切换和快捷操作预留 58px 安全区；840px 及以下皮肤切换器位于左上角会话按钮旁，350px 及以下在线人数仅保留状态点与数字；420px 及以下输入区保持单行，380px/340px 逐档压缩且无横向溢出。
 - 配置弹窗：Endpoint、API Key、模型加载、模型选择、图片尺寸、全局提示词、全局生图样式提示词。
 
@@ -233,7 +226,7 @@ data/announcements/model-recommendation.json
 
 - 会话 System Prompt：可单独设置当前会话提示词。
 - 会话生图样式提示词：可单独设置当前会话图片风格要求。
-- 会话聊天模型：可让当前会话使用独立聊天模型，或跟随全局聊天模型。
+- 会话级 Agent 模型：可显式覆盖当前会话的 Agent 模型；未选择时跟随全局 Agent 模型，再回退全局聊天模型。
 - 会话级设置保存在本地，仅影响当前浏览器当前会话。
 
 ---
@@ -384,17 +377,14 @@ docker run -d \
 
 打开页面后点击“模型配置”。
 
-### DeepSeek 意图识别兼容
-
-当意图模型使用 `deepseek-*` 时，ChatUI 会在路由请求层优先使用 `json_object`，并把 `route_intent.v3` 的 JSON Schema 约束附加到提示中；收到结果后仍由本地严格校验和编译，不改变普通模型的结构化输出路径。若使用 DeepSeek 之外的模型，仍按原有 `json_schema` 优先、失败后兼容降级策略执行。
 ### 基础配置
 
 | 配置项 | 说明 |
 | --- | --- |
 | Endpoint Base URL | OpenAI 兼容接口地址；默认 `https://ingress.lfans.cn/v1`，也可改成自己的服务，例如 `https://api.openai.com/v1` |
 | API Key | 接口密钥，保存在浏览器本地 |
-| 聊天模型 | 用于聊天、路由判断和文本回复 |
-| 路由模型 | 用于判断聊天/生图/修图；为空时使用聊天模型 |
+| 聊天模型 | 全局默认聊天模型；未单独配置 Agent 模型时作为 Agent 模型回退 |
+| Agent 模型 | 可选；作为全局默认 Agent 模型，用户在该会话显式选择会话 Agent 模型时可按会话覆盖；留空且无会话覆盖时跟随全局聊天模型 |
 | 生图模型 | 用于图片生成或图片编辑 |
 | 图片尺寸 | 生图尺寸，默认 `auto` |
 | System Prompt | 全局聊天系统提示词 |
@@ -499,7 +489,7 @@ GET /models
 
 ### 请求链路
 
-聊天、意图识别、图片任务规划、原生文件、多模态问答、后台文本标签、反馈审核、reasoning 和联网搜索等运行时文本模型请求优先调用 `POST /responses`。意图识别和图片任务规划始终先使用一次性非流式 JSON 请求，并显式发送 `stream: false`；代理绝不会将其升级或重试为 SSE。仅当上游 `/responses` 对这类请求精确返回 HTTP 500 且错误信息包含 `empty stream chunks` 时，客户端才会把同一请求转换为 `POST /chat/completions` 再试一次，仍强制 `stream: false`，绝不切换到 SSE；其他错误维持原有失败和模型 fallback 语义。图片生成与编辑仍调用 Images API；代理继续保留 `/chat/completions`，用于已持久化的历史 Chat Job 恢复、兼容调用及这一个受限的路由网关兼容回退。`web_search` 仍只有在不可变执行计划明确授权时才会附加内置工具。
+聊天、Agent 工具循环、原生文件、多模态问答、后台图片标签、反馈审核、reasoning 和联网搜索等运行时文本模型请求优先调用 `POST /responses`。Agent 内核由服务端 Responses 流式驱动执行工具调用、原生 `web_search` 与最终回答；非流式后台任务显式发送 `stream: false`，代理不会将其升级为 SSE。图片生成与编辑仍调用 Images API；代理继续保留 `/chat/completions`，用于已持久化的历史 Chat Job 恢复和兼容调用。用户关闭思考时，请求会显式发送禁用思考参数，避免供应商回退到默认思考。`web_search` 只有在用户设置 `webSearchEnabled:true` 且 Agent 允许工具集合包含它，或显式执行合同授权时才会附加。
 
 前端会通过本地代理发送，避免浏览器跨域和直连鉴权问题。
 
@@ -507,18 +497,18 @@ GET /models
 
 - 默认使用流式输出。
 - 支持标准 SSE `data: ...`。
-- 支持 `[DONE]` 结束标记。
+- 支持标准 SSE `[DONE]` 传输结束标记（Agent 成功仍以明确 `response.completed` 终态和有效输出为准，二者不能互相替代）。
 - Supports parsing OpenAI reasoning deltas (`reasoning_content`, `reasoning`) and Responses API reasoning summary events.
-- 如果流式失败，会尝试普通非流式请求兜底。
+- Agent 运行中流式失败、EOF 或协议残缺不会改成另一条聊天路线；只有普通代理在尚未输出内容且上游明确声明不支持流式时，才可做一次兼容性非流式重试，且仍必须取得完整终态。
 - Reasoning requests are never silently downgraded: the selected effort is sent unchanged and upstream errors are returned as-is.
 
 ### 联网搜索
 
-- 用户明确要求“联网搜索 / 上网查询 / web search”时会直接生成 `web_search` 路由；其他最新、实时类问题可由路由模型判定为 `web_search`。
-- 最终请求强制使用 Responses API，并且只允许发送 `tools: [{ "type": "web_search" }]`；普通聊天不能注入该工具。
-- ChatUI 复用当前 Endpoint、API Key 和聊天模型，不需要保存独立的第三方搜索服务密钥；这不代表上游模型调用免费，是否支持及如何计费由当前服务商决定。
+- 联网搜索默认关闭。用户在设置中显式开启 `webSearchEnabled` 后，Agent 才把 Responses 原生 `web_search` 放入允许工具目录，并由模型根据当前请求决定是否搜索；未开启或字段缺失时不注入该工具，不再经过独立路由模型。
+- Agent 与联网搜索请求使用 Responses API；只有用户显式开启联网搜索且 Agent 允许工具集合包含 `web_search` 时才发送 `tools: [{ "type": "web_search" }]`，普通聊天请求不能注入该工具。
+- ChatUI 复用当前 Endpoint、API Key 和 Agent 模型（未单独配置时回退聊天模型），不需要保存独立的第三方搜索服务密钥；这不代表上游模型调用免费，是否支持及如何计费由当前服务商决定。
 - 回答完成后会从 Responses URL citation / sources 中提取并去重链接，追加为“来源”列表。
-- 当前 Endpoint 或模型不支持内置工具时，会显示明确的兼容性错误，不会静默退化为普通聊天。
+- 当前 Endpoint 或模型明确拒绝 `web_search` 时，Agent 以平实错误失败并提示在设置中关闭联网搜索或切换支持联网搜索的模型；不自动移除工具重试，不把无联网回答伪装成已搜索。
 
 ### 重新生成与编辑重发
 
@@ -609,7 +599,7 @@ Thinking mode is limited to OpenAI GPT-5 models. When enabled, requests only use
 - 图片结果可包含多张图。
 - 最近生成图会保存为图片组。
 - 多图默认按整组参与后续编辑。
-- 用户明确“第一张/第二张/左边/右边/全部”时，路由阶段会尝试识别选择范围。
+- 用户明确“第一张/第二张/左边/右边/全部”时，由 Agent 基于会话上下文和当前资源清单决定操作范围；显式图片编辑器只按确定的资源 ID/别名绑定，不按自然语言猜选择范围。
 - 图片引用使用：
   - `imgref_...`：图片组引用。
   - `img_...`：单图引用。
@@ -688,8 +678,8 @@ Base64 编码会使 HTTP JSON 请求体增大约三分之一；使用中转站�
 
 ### 附件上下文规则
 
-- 路由模型只看附件元数据，不读取附件正文。
-- 聊天模型通过 Responses API 的 `input_file.file_data` 读取原始文档。
+- Agent 不再运行独立的附件意图分类模型；附件以规范资源清单与受控证据进入当前 Agent Run，工具调用只能引用清单中的资源 ID。
+- 文本/PDF/Office 文档通过 Responses API 的 `input_file.file_data` 读取；图片通过 `input_image` 证据进入模型。
 - 图片编辑接口只接收图片附件。
 - Base64 只在发送和未完成任务恢复时生成；聊天历史保留 IndexedDB Blob 引用，不持久化完整 Data URL。
 - native 文档不会同时以内联文本重复发送。
@@ -761,15 +751,14 @@ $$
 ````md
 ```mermaid
 flowchart TD
-  A[输入] --> B[模型生成 route_intent.v3]
-  B --> C[本地校验六项语义与资源]
-  C --> D{图片类 multi?}
-  D -- 否 --> E[编译唯一 dispatch_contract.v1]
-  D -- 是 --> F[image_plan.v1 拆分独立子任务]
-  F --> G[逐子任务编译执行合同]
-  E --> H[聊天 / 生图 / 修图]
-  G --> I[批量执行]
-  C --> J[需要补充信息或失败关闭]
+  A[用户输入与附件] --> B[Agent Job]
+  B --> C{需要调用工具?}
+  C -- 否 --> D[流式最终回答]
+  C -- 是 --> E[按业务说明选择 MCP 或内置工具]
+  E --> F[服务端校验并执行工具]
+  F --> G[工具结果回填模型]
+  G --> C
+  C -- 超出预算或失败 --> H[平实错误并失败关闭]
 ```
 ````
 
@@ -927,7 +916,7 @@ ChatUI 在 `/api/mcp` 提供无状态 Streamable HTTP MCP JSON-RPC 2.0 服务，
 | `/api/usage/department/rankings` | POST | 查询部门排行，body 包含访问字段与 `range` |
 | `/api/usage/department/users` | POST | 查询部门人员统计，body 另含 `department_id` |
 | `/api/usage/department/export` | POST | 导出部门统计标准 `.xlsx` |
-| `/api/usage/feedback` | POST | 审核并提交问题反馈，body 包含 `api_key`、`model`、可选 `route_model` 与 `content`；内容必须包含问题描述、复现描述和期望结果 |
+| `/api/usage/feedback` | POST | 审核并提交问题反馈，body 包含 `api_key`、`model` 与 `content`；内容必须包含问题描述、复现描述和期望结果 |
 | `/api/mcp` | POST | 无状态入站 MCP JSON-RPC 2.0 端点；Bearer 或 `X-API-Key` 使用用户 API Key，提供完整统计、部门导出和问题反馈工具 |
 
 使用统计范围统一支持 `today`、`yesterday`、`week`、`last_week`、`month`、`last_month`、`total`。统计与反馈入口会先通过当前 API Key 和聊天模型向上游执行访问校验；问题反馈还会由该聊天模型审核内容完整性（内容可以简短，只要问题描述、复现描述和期望结果三项都存在，且不是空泛、占位、广告或胡言乱语即可），只有审核通过才会发送；浏览器部门接口仍需要部门密码，MCP 部门工具不要求密码。
@@ -938,7 +927,12 @@ ChatUI 在 `/api/mcp` 提供无状态 Streamable HTTP MCP JSON-RPC 2.0 服务，
 
 | API | 方法 | 说明 |
 | --- | --- | --- |
-| `/api/chat-jobs` | POST | 创建聊天 Job |
+| `/api/agent-jobs` | POST | 创建 Agent Job（普通消息唯一执行入口） |
+| `/api/agent-jobs/:id` | GET | 查询 Agent Job |
+| `/api/agent-jobs/:id/events` | GET | 订阅 Agent Job SSE |
+| `/api/agent-jobs/:id/abort` | POST | 中止 Agent Job |
+| `/api/agent-jobs/:id/artifacts/:artifactId` | GET | 按 owner 权限读取 Agent 图片工件 |
+| `/api/chat-jobs` | POST | 创建兼容/历史聊天 Job |
 | `/api/chat-jobs/:id` | GET | 查询聊天 Job |
 | `/api/chat-jobs/:id/events` | GET | 订阅聊天 Job SSE |
 | `/api/chat-jobs/:id/abort` | POST | 中止聊天 Job |
@@ -947,7 +941,7 @@ ChatUI 在 `/api/mcp` 提供无状态 Streamable HTTP MCP JSON-RPC 2.0 服务，
 | `/api/image-jobs/:id/events` | GET | 订阅图片 Job SSE |
 | `/api/image-jobs/:id/abort` | POST | 中止图片 Job |
 
-服务端会为首次请求签发 HMAC 校验的匿名浏览器 principal Cookie，并把 Chat/Image Job 所有权绑定到该 principal 与部署级 tenant。查询、SSE、中止、删除、同 Job ID 复用以及流式代理接管都会重新校验所有权；未授权访问与不存在保持相同的公开结果，owner、tenant 和 Cookie 值不会进入 Job 快照、日志或 trace。内置前端是同源请求，会自动携带 Cookie；独立 API 客户端必须保存创建响应中的 `Set-Cookie` 并在后续 Job 请求中回传。
+服务端会为首次请求签发 HMAC 校验的匿名浏览器 principal Cookie，并把 Agent/Chat/Image Job 所有权绑定到该 principal 与部署级 tenant。查询、SSE、中止、删除、同 Job ID 复用以及流式代理接管都会重新校验所有权；未授权访问与不存在保持相同的公开结果，owner、tenant 和 Cookie 值不会进入 Job 快照、日志或 trace。内置前端是同源请求，会自动携带 Cookie；独立 API 客户端必须保存创建响应中的 `Set-Cookie` 并在后续 Job 请求中回传。
 
 该 principal 提供浏览器配置文件级的匿名任务隔离，不等同于企业账号登录。需要真实用户/组织身份、单点登录或同一进程内多租户时，应在受信任认证边界接入可验证的 JWT/OIDC principal；不得用客户端自报的 session ID、随机 Header、Job ID 或 CORS 代替授权。
 
@@ -1025,6 +1019,7 @@ GET, POST
 | `CHATUI_CONTEXT_SUMMARIZE_OMITTED` | `0` | 设为 `1` 时，超出上下文预算的最早历史会折叠成有界的 `[自动上下文摘要]` 系统提示（而不是直接丢弃），仅影响发给模型的 payload，不修改本地会话记录 |
 | `CHATUI_ALLOW_PRIVATE_UPSTREAM` | 未设置 | 默认禁止代理访问私有/内网地址；仅在明确需要访问受信任内网模型网关时设为 `1`，兼容别名为 `ALLOW_PRIVATE_UPSTREAM` |
 | `CHATUI_PLUGINS_FILE` | `data/plugins.json` | HTTP/MCP 插件配置文件；该文件是部署数据，不提交、不打进镜像。生产可用只读挂载或 secret 路径覆盖 |
+| `CHATUI_AUTH_DB_FILE` | `data/chatui.sqlite` | 管理后台账户与会话的 SQLite 文件；该文件是部署数据，不提交、不打进镜像；删除后可重新引导首个管理员 |
 | `CHATUI_PLUGIN_TIMEOUT_MS` | `30000` | 单次 HTTP/MCP 插件工具调用超时，允许 1–120 秒 |
 | `CHATUI_PRINCIPAL_SECRET` | 每个服务进程随机生成 | 匿名 principal Cookie 的 HMAC 密钥；显式配置时至少 32 bytes。不要提交、记录或暴露该值。当前 JobStore 为进程内存，单实例无需持久化；多实例只有在共享同一密钥并配合粘性会话/一致 Job 存储时才有意义。 |
 | `CHATUI_TENANT_ID` | `default` | 部署级 tenant 边界，会参与 Cookie 签名和 Job owner 派生；不是客户端可声明的用户/租户字段。不同安全域应使用不同值。 |
@@ -1048,7 +1043,8 @@ GET, POST
 | `PG_POOL_MAX` / `POSTGRES_POOL_MAX` | `10` | PostgreSQL 连接池最大连接数 |
 | `PG_IDLE_TIMEOUT_MS` / `POSTGRES_IDLE_TIMEOUT_MS` | `30000` | PostgreSQL 连接池空闲连接回收时间 |
 | `PG_CONNECTION_TIMEOUT_MS` / `POSTGRES_CONNECTION_TIMEOUT_MS` | `5000` | PostgreSQL 建连超时时间 |
-| `PGSSL` / `POSTGRES_SSL` | 未设置 | PostgreSQL SSL 开关；可设为 `true` / `require` / `false` |`n| `REDIS_URL` | 未设置 | Redis 连接串，用于多实例共享在线人数统计；例如 `redis://:password@host:6379/0`。未设置时使用单实例内存 presence。 |
+| `PGSSL` / `POSTGRES_SSL` | 未设置 | PostgreSQL SSL 开关；可设为 `true` / `require` / `false` |
+| `REDIS_URL` | 未设置 | Redis 连接串；配置后用于多实例在线人数、管理后台会话查询缓存与 MCP 工具发现缓存（当前部署使用 db 3），不可用时回退到内存/SQLite/实时发现；例如 `redis://:password@host:6379/0` |
 | `USAGE_RANKING_LIMIT` | `10` | 使用排行榜每个范围返回数量，非法值回退到 10，最大 100 |
 | `USAGE_STATS_RANKING_LIMIT` | 未设置 | 排行榜数量兼容别名 |
 | `USAGE_ACCESS_CACHE_TTL_MS` / `USAGE_ACCESS_CACHE_MAX_ENTRIES` | `300000` / `512` | 统计/反馈 API Key+模型访问校验的 TTL 与 LRU 上限；只缓存脱敏结果，不保存原始 Key。 |
@@ -1150,41 +1146,33 @@ CHATUI_ALLOW_PRIVATE_UPSTREAM=1 node server.js
 
 ## 开发与验证
 
-### 全量测试
+### 聚焦测试
+
+按改动范围运行最接近的测试，不跑全量：
 
 ```bash
-npm test
-```
-
-等价于：
-
-```bash
-node test/run-tests.js
-```
-
-提交前完整检查：
-
-```bash
-npm run check
+npm test -- <路径或片段>
 git diff --check
 ```
+
+全量 `npm test` 和 `npm run check` 只在发布流水线中每个候选运行一次。
 
 当前测试覆盖：
 
 - `server.js`、`app.js`、前端模块、服务端测试文件语法检查。
 - 前端 core：消息、模型、附件、图片引用、路由上下文、reasoning、storage。
-- 前端 services：模型、Job、聊天、路由、生图、图片解析。
+- 前端 services：模型、Job、Agent、聊天、生图、图片解析。
 - 前端 UI：文件动作、实时渲染、滚动、消息渲染、消息操作、图片操作。
 - 前端 app：状态、run、会话、持久化、display item、runtime、image store。
-- API、Job 生命周期、原生附件输入、路由与 HTTP 服务冒烟。
+- API、Job 生命周期、原生附件输入、Agent 工具循环、MCP 与 HTTP 服务冒烟。
 
-当前测试以 Node/JSDOM 和 HTTP smoke 为主；真实浏览器 E2E 作为后续增强项。
+当前自动化测试以 Node/JSDOM 和 HTTP smoke 为主。
 
 ### 常用单项检查
 
 ```bash
+npm run check:project
 npm run check:syntax
-node test/run-tests.js
 node test/run-tests.js unit/server-hardening.test.js
 node test/run-tests.js smoke/server-smoke.test.js
 node test/run-tests.js --list
@@ -1221,7 +1209,7 @@ curl -I http://127.0.0.1:8765/vendor/mermaid.min.js
 
 ## 发布与镜像仓库
 
-项目在 pull request 和 `main` 推送时运行日常 CI，包括 Node.js 20.19、Node.js 22 的 `npm run check`，以及 `Exact Docker runtime` 容器验证。推送 `vMAJOR.MINOR.PATCH` 格式的正式 Release Git tag 会触发独立的 `linux/amd64` 发布流程：先在阿里云 ACR 构建、验证和提升镜像，再创建 GitHub Release，最后自动同步同一已验证 digest 到 Docker Hub。
+项目在 pull request 和 `main` 推送时运行日常 CI，包括 Node.js 20.19、Node.js 22 的静态检查（项目、架构、语法），以及 `Exact Docker runtime` 容器验证。推送 `vMAJOR.MINOR.PATCH` 格式的正式 Release Git tag 会触发独立的 `linux/amd64` 发布流程：发布流水线先对当前候选运行一次 `npm run check`，失败立即终止；通过后在阿里云 ACR 构建、验证和提升镜像，再创建 GitHub Release，最后自动同步同一已验证 digest 到 Docker Hub。
 
 ### 固定镜像地址
 
@@ -1234,13 +1222,13 @@ Docker Hub: liugangqiang/chatui
 
 ### Release 流程
 
-1. 从当前 `origin/main` 准备一个干净候选，运行 `npm run release:prepare`（默认自动递增；经确认的主版本升级可运行 `npm run release:prepare -- 2.0.0`）。该命令按 `a.b.c` 规则更新根目录 `version.json`（默认从 `c=99` 的下一版进位到 `b+1.0`），同步 `package.json`、`package-lock.json` 镜像字段并创建同版本 `docs/releases/vMAJOR.MINOR.PATCH.md`。
-2. 运行 `npm run check`；本机有 Docker 时再运行 `npm run preview:release`。
-3. 将候选提交推送到 `main`，等待 Node 检查和 `Exact Docker runtime` 全部通过。
-4. 在该已验证提交上创建并推送 annotated `vMAJOR.MINOR.PATCH` tag。
-5. workflow 构建带提交 SHA 和 runtime source fingerprint 的 ACR 候选镜像，以 digest 启动验证，再把同一 digest 提升为版本、`v` 前缀和 `latest` 标签；验证与提升之间不得重建。
+1. 从当前 `origin/main` 准备一个干净候选，运行 `npm run release:prepare`（默认自动递增；经确认的主版本升级可运行 `npm run release:prepare -- 2.0.0`）。该命令按 `a.b.c` 规则更新根目录 `version.json`（默认从 `c=99` 的下一版进位到 `b+1.0`），同步 `package.json`、`package-lock.json` 镜像字段。
+2. 本地只运行受影响的聚焦测试；本机有 Docker 时运行 `npm run preview:release` 验证候选镜像，不重复运行全量测试。
+3. 将候选提交推送到 `main`，等待日常 CI（静态检查和 `Exact Docker runtime`）全部通过。
+4. 在该已验证提交上创建并推送 annotated `vMAJOR.MINOR.PATCH` tag，触发发布流水线；其 `validate` 阶段对该候选只运行一次 `npm run check`，任何失败立即终止发版。
+5. 发布 workflow 构建带提交 SHA 和 runtime source fingerprint 的 ACR 候选镜像，以 digest 启动验证，再把同一 digest 提升为版本、`v` 前缀和 `latest` 标签；验证与提升之间不得重建。
 6. 确认 ACR 和 Docker Hub 标签均解析到已验证 digest，容器 `/api/version` 的版本、Git SHA、source fingerprint 一致。
-7. 从该版本 Release Notes 创建或确认非 draft GitHub Release；只有镜像 workflow、两个仓库的标签验证与 GitHub Release 都成功后才算发布完成。
+7. 发布 workflow 使用 GitHub 自动生成说明创建或更新非草稿 GitHub Release；只有镜像 workflow、两个仓库的标签验证与 GitHub Release 都成功后才算发布完成。
 
 ### 镜像标签规则
 
@@ -1264,18 +1252,18 @@ data/announcements/announcement.md
 
 修改文件内容会生成新的内容指纹并重新触发未读。其他 Markdown 文件名不会被识别。
 
-### Release Notes 规范
+### GitHub Release 说明
 
-正式 Release Notes 必须使用正确版本标题并包含实质性的用户说明；可按新增、修改、修复、删除等实际内容分类，不要求制造空章节。Release Notes 不能只复制 commit message。
+正式发版由发布工作流使用 GitHub 自动生成说明创建或更新非草稿 GitHub Release；不得重新创建 `docs/releases/` 或要求本地发布说明文件。
 
 ### 发布前检查
 
 ```bash
-npm run check
+npm test -- <受影响的测试路径或片段>
 git diff --check
 ```
 
-本机可用 Docker 时还应运行 `npm run preview:release`；否则必须等待推送提交的 `Exact Docker runtime` 成功后才能打 tag。
+本地禁止运行全量 `npm run check`。本机可用 Docker 时运行 `npm run preview:release` 验证候选镜像；全量门禁由发布流水线对每个候选执行一次，失败即终止发版。
 
 如果涉及 Docker 镜像内容，确认 Dockerfile 包含必要目录：
 
@@ -1386,9 +1374,11 @@ ChatUI 会显示“任务不存在或服务已重启”等错误，并清理过�
 
 ## HTTP / MCP 插件
 
-ChatUI 支持服务端受控的 HTTP 接口插件和远程 MCP 插件，默认关闭。配置示例见 `data/plugins.README.md`；真实配置放在 `data/plugins.json`（已忽略，不进入 Docker 镜像），Bearer 凭据只从环境变量读取。输入区“插件”按钮可查看并勾选允许自动调用的只读工具；需逐次确认的写操作会显示为禁用，不能被模型自动调用。
+ChatUI 支持服务端受控的远程 MCP 插件（标准 `mcpServers` 配置）。配置示例见 `data/plugins.README.md`；真实配置放在 `data/plugins.json`（已忽略，不进入 Docker 镜像），管理员可在独立页面 `/admin` 新增、编辑、测试配置（鉴权方式支持服务端鉴权、客户端鉴权、客户端鉴权优先和无鉴权），并在 MCP 服务列表通过彼此独立的“是否启用”和“默认开启”开关分别控制服务硬启停与工具默认选择：“是否启用”关闭（`enabled:false`）后普通用户不可见、不可选也不可调用；“默认开启”控制该服务非破坏性工具对无显式选择偏好用户是否默认勾选；`destructive` 工具始终默认不勾选、可显式勾选；服务列表只保留一列“业务说明”展示供 Agent 选择服务的业务说明。居中的详情模态弹窗采用浅色高对比多列瀑布流完整展示工具说明，新增/编辑页采用最大宽度 1760px 的宽松自适应卡片：返回按钮位于紧凑页头右侧，宽屏标题与副标题同行、窄屏在返回按钮左侧纵向排列，顶部统一工具条放置启用开关、唯一“工具详情”入口与“取消 / 保存”，主体保留“基本信息 / 连接与鉴权 / 业务说明”三个分组，宽屏下连接字段同排，“业务说明”分组只显示一个整合“可选”标记、说明与计数的标题，其下富文本编辑器占满整行，利用横向空间缩短页面且不留下大块左右空白；业务说明随页面完整展开且不设内部滚动，保留全部必备字段、必填/可选标记、与 label 同行的简短说明和充足间距，并在保存时保留已有额外请求头。后台操作反馈采用不占文档流的右下角固定浮层提示，支持手动关闭。每个 MCP 可在后台填写 `businessDescription`（业务说明，富文本 HTML，纯文本 ≤2000 字符，兼容旧多行纯文本），保存和粘贴时均按白名单清洗，供 Agent 在超预算选择器和 MCP 工具上下文中理解服务边界；旧 `businessScope` 仅作为读取、导入和旧 PUT 请求的兼容别名，按旧字段在前、规范字段在后的顺序合并去重后迁移，不再写入配置文件或管理后台响应。普通 `/api/plugins` 公共视图与插件面板不返回、不展示业务说明，进程内 L1 Agent 业务说明元数据保留 `businessDescription` 与纯文本投影 `businessDescriptionText`，不写入 Redis，也不包含地址或凭据。编辑已有服务时已保存的 Token 不回显，只有输入新 Token 后才启用显示/隐藏切换。聊天页输入区左侧会生图样式按钮之后的 `#mcpConfigBtn` 右上角以数字角标显示已启用 MCP 服务数量（全部停用时隐藏），点击打开“MCP 与插件”弹窗，弹窗采用白色圆角无边框连接卡片布局：弹窗、页头与底栏统一白色表面，连接卡片、操作按钮和工具行以浅色分层、轻阴影与留白区分；页头显示 MCP 图标、标题、副标题与右上角图标关闭按钮，列表以“已配置的连接”为分区，每张卡片展示首字母图标、名称及名称旁的鉴权方式徽标与简短说明（服务端鉴权“无需设置，可直接使用”、客户端鉴权“必须设置用户鉴权”、客户端鉴权优先“建议设置，以获取个人级体验”、无需鉴权“无需设置，可直接使用”）、MCP/HTTP 徽标、工具总数与当前已选数（`已选 X 个`）、用户 Token 状态、带图标的“展示工具”/“设置 Token”按钮和独立启用开关；底部显示扳手图标、“已选工具：N 个”草稿摘要与“取消 / 保存”，移动端自动切换为单列卡片与自适应按钮。工具视图采用后台同款多列瀑布流卡片（清晰描边与选中态、等宽工具名、风险标签与完整说明），支持按名称或说明搜索，全选/清空作用于当前可见结果；不再保留重复的“返回列表”，右上角关闭在工具视图返回连接列表、在连接列表退出弹窗，工具视图不内联设置 Token；工具视图的“保存”保存后返回连接列表且弹窗保持打开，“取消”恢复进入工具页前的该连接选择后返回连接列表且弹窗保持打开；Token 由连接卡片打开应用内弹窗设置（显示/隐藏、行内校验、取消/Esc/遮罩不保存、留空清除），不再调用浏览器原生 prompt。输入区左侧会话生图样式按钮之后提供无文字 MCP 配置入口 `#mcpConfigBtn`，点击打开弹窗，不设置 `aria-pressed` 或全局开关。模型配置支持独立的 Agent 模型：它作为全局默认 Agent 模型；现有输入区模型控件是用户显式选择的会话级 Agent 覆盖，因此有效模型为“会话显式覆盖 > 全局 Agent 模型 > 全局聊天模型”，未被用户理解为 Agent 选择的隐式聊天字段不得覆盖 Agent。模型不支持工具调用或显式开启的联网搜索时明确提示切换支持能力的模型或在设置中关闭联网搜索，不回退旧路由。
 
-已选择工具时，聊天会使用支持 function calling 的 Chat Completions 兼容模型执行“模型工具调用 → 服务端插件请求 → 工具结果回传 → 最终回答”的循环。未选择工具时仍使用原有 Responses 流式链路。远程 MCP 插件通过 Streamable HTTP JSON-RPC 连接，且只暴露配置中显式列出的工具。
+前台默认启用全部已配置 MCP；无显式选择偏好时，仅默认选中 `availability === "ready"`、未被管理员默认关闭（`defaultEnabled !== false`）且非破坏性的发现工具。风险标签用于界面提示和安全默认，不构成授权；`destructive` 工具默认不勾选，用户显式勾选后可进入 Agent 允许集合。Agent 把这些有效选择作为 `capabilities.mcp.allowedToolIds`；用户手动勾选默认关闭/破坏性工具后显式偏好会保留，不被管理员默认值覆盖。用户可在配置弹窗逐个启用或停用 MCP；全部停用或显式清空时，普通消息仍创建 Agent Job 但不暴露 MCP；若携带的已选工具无法解析或鉴权失败，Job 失败关闭而不静默删成空工具。旧的 `chatui.plugins.use-mcp.v1` 全局偏好不再读取或迁移，残留值不会禁用 MCP。只有当前消息可能携带 MCP 工具时才等待预取；预取失败或默认候选范围存在 `unavailable` 服务时显示可重试错误并允许重试或显式清空/停用后继续，显式清空/全部停用跳过等待。
+
+使用插件工具时，Agent 内核在有限轮次内通过 Responses function tools 执行“模型工具调用 → 服务端 MCP 请求 → 工具结果回传 → 最终回答”的循环。允许工具在每轮 128 个 MCP 工具、含选择器与内置工具总定义 512 KiB 预算内时直接暴露（包括多个 MCP，不额外增加选服轮次）；多服务超预算时首轮仅内置工具 + `mcp_select_server`，单服务超预算时首批 + 选择器，按业务说明、工具数和有限代表工具名选择并通过 `next_cursor` 翻页。完全相同调用、连续相同/空结果会按缓存/无进展规则止损并进入一次无工具最终整理，不按参数名猜轮询。支持服务端 Token、`authMode:"client"` 的客户端用户 Token（测试 Token 只用于发现），以及管理员显式配置的 `authMode:"client-first"`（有用户 Token 优先，缺失时才回退服务端 Token，界面明示来源）。每个模型轮次必须有明确完成终态和有效文本/工具调用；EOF、空输出、空工具返回、未知/无名调用和超预算都失败关闭。联网搜索默认关闭，只有设置显式开启 `webSearchEnabled` 后才注入 `web_search`；被网关明确拒绝时失败关闭，不自动删工具重试。`/api/chat-jobs` 的非流式 `pluginToolIds` 工具循环仅保留历史恢复和兼容调用。
 
 
 ---
@@ -1419,11 +1409,8 @@ ChatUI 支持服务端受控的 HTTP 接口插件和远程 MCP 插件，默认�
 
 ---
 
-## Engineering documentation
+## 项目链接
 
-- [Architecture and module boundaries](docs/architecture.md)
-- [Development, checks, and release workflow](docs/development.md)
-- [Manual acceptance suite](docs/manual-acceptance-test.md)
-- [Contribution guide](CONTRIBUTING.md)
+- [贡献指南](CONTRIBUTING.md)
 
 公告图片可放在 `data/announcements/images/`，正文使用 `/announcements/images/<文件名>` 引用；Docker 需要只读挂载整个公告目录。

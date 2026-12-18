@@ -31,7 +31,29 @@ function createJobRouteHandler({ basePath, store, sendJson, sendMethodNotAllowed
   };
 }
 
-function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, abortJob, disposeJob, publicJob, subscribeJob, startImageJob, getImageJob, startChatJob, getChatJob, imageBatchJobs, startImageBatchJob, getImageBatchJob, publicImageBatchJob, subscribeImageBatchJob, abortImageBatchJob, disposeImageBatchJob }) {
+function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob, getArtifact }) {
+  const genericRoute = createJobRouteHandler({
+    basePath: '/api/agent-jobs',
+    store,
+    sendJson,
+    sendMethodNotAllowed,
+    abortJob,
+    disposeJob,
+    publicJob,
+    subscribeJob,
+    startJob,
+    getJob,
+  });
+  return function routeAgentJob(req, res) {
+    const segments = String(req.pathname || req.url || '').split('?')[0].split('/').filter(Boolean);
+    if (req.method === 'GET' && segments.length === 5 && segments[0] === 'api' && segments[1] === 'agent-jobs' && segments[3] === 'artifacts') {
+      return getArtifact(req, res);
+    }
+    return genericRoute(req, res);
+  };
+}
+
+function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, agentJobs, abortJob, disposeJob, publicJob, subscribeJob, startImageJob, getImageJob, startChatJob, getChatJob, startAgentJob, getAgentJob, getAgentArtifact, imageBatchJobs, startImageBatchJob, getImageBatchJob, publicImageBatchJob, subscribeImageBatchJob, abortImageBatchJob, disposeImageBatchJob }) {
   const routeChatJobs = createJobRouteHandler({
     basePath: '/api/chat-jobs',
     store: chatJobs,
@@ -58,6 +80,19 @@ function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, 
     getJob: getImageJob,
   });
 
+  const routeAgentJobs = agentJobs ? createAgentJobRouteHandler({
+    sendJson,
+    sendMethodNotAllowed,
+    store: agentJobs,
+    abortJob,
+    disposeJob,
+    publicJob,
+    subscribeJob,
+    startJob: startAgentJob,
+    getJob: getAgentJob,
+    getArtifact: getAgentArtifact,
+  }) : null;
+
   const routeImageBatches = createJobRouteHandler({
     basePath: '/api/image-batches',
     store: imageBatchJobs,
@@ -71,7 +106,7 @@ function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, 
     getJob: getImageBatchJob,
   });
 
-  return { routeChatJobs, routeImageJobs, routeImageBatches };
+  return { routeChatJobs, routeImageJobs, routeImageBatches, routeAgentJobs };
 }
 
-module.exports = { createJobRoutes, createJobRouteHandler };
+module.exports = { createJobRoutes, createJobRouteHandler, createAgentJobRouteHandler };

@@ -139,7 +139,7 @@ async function getChatJob({ jobId, fetchImpl = fetch, signal, parseResponseJson,
 
 async function abortManagedJob({ kind = 'chat', jobId, fetchImpl = fetch } = {}) {
   if (!jobId) return null;
-  const collection = kind === 'image_batch' ? 'image-batches' : kind === 'image' ? 'image-jobs' : 'chat-jobs';
+  const collection = kind === 'image_batch' ? 'image-batches' : kind === 'image' ? 'image-jobs' : kind === 'agent' ? 'agent-jobs' : 'chat-jobs';
   const response = await fetchImpl(`/api/${collection}/${encodeURIComponent(jobId)}/abort`, {
     method: 'POST',
     keepalive: true,
@@ -158,8 +158,8 @@ async function abortManagedJob({ kind = 'chat', jobId, fetchImpl = fetch } = {})
 
 async function disposeManagedJob({ kind = 'chat', jobId, fetchImpl = fetch } = {}) {
   if (!jobId) return null;
-  const collection = kind === 'image_batch' ? 'image-batches' : kind === 'image' ? 'image-jobs' : 'chat-jobs';
-  return fetchImpl(`/api/${collection}/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+  const collection = kind === 'image_batch' ? 'image-batches' : kind === 'image' ? 'image-jobs' : kind === 'agent' ? 'agent-jobs' : 'chat-jobs';
+  return fetchImpl(`/api/${collection}/${encodeURIComponent(jobId)}`, { method: 'DELETE', keepalive: true });
 }
 
 function makeTerminalJobError(message = 'Managed job failed') {
@@ -357,7 +357,7 @@ async function abortImageBatchJob({ batchId, fetchImpl = fetch }) {
 
 async function disposeImageBatchJob({ batchId, fetchImpl = fetch }) {
   if (!batchId) return null;
-  return fetchImpl(`/api/image-batches/${encodeURIComponent(batchId)}`, { method: 'DELETE' });
+  return fetchImpl(`/api/image-batches/${encodeURIComponent(batchId)}`, { method: 'DELETE', keepalive: true });
 }
 
 const api = Object.freeze({

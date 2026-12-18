@@ -166,6 +166,15 @@ function revisionFromMetadata(meta) {
   return String(meta?.etag || '').replace(/^W?"|"$/g, '');
 }
 
+function ensureRootDocumentBase(html) {
+  const source = String(html || '');
+  if (/<base\b/i.test(source)) return source;
+  const baseTag = '<base href="/">';
+  return /<head\b[^>]*>/i.test(source)
+    ? source.replace(/<head\b[^>]*>/i, match => `${match}\n  ${baseTag}`)
+    : `${baseTag}\n${source}`;
+}
+
 // Rendered index pages are cached by (index content hash, css revision, js
 // revision). Previously every index request re-read index.html and re-statted
 // every manifest asset twice (once per bundle kind) to rebuild identical
@@ -194,9 +203,13 @@ function renderIndexPage(context) {
   const cached = renderedIndexCache.get(cacheKey);
   if (cached) return cached;
   const source = String(observed.content || '');
-  let body = source
+  let body = ensureRootDocumentBase(source
     .replace(/(\.\/assets\/chatui\.bundle\.css)(?:\?[^"']*)?/g, `$1?v=${revisions.css}`)
-    .replace(/(\.\/assets\/chatui\.bundle\.js)(?:\?[^"']*)?/g, `$1?v=${revisions.js}`);
+    .replace(/(\.\/assets\/chatui\.bundle\.js)(?:\?[^"']*)?/g, `$1?v=${revisions.js}`));
+  // Build-addressed entry paths such as /__chatui/<sourceRevision> are only
+  // navigation URLs. Pin the document base to "/" before any relative asset so
+  // CSS, scripts, favicon, vendor chunks and media never resolve under
+  // /__chatui/... after a freshness reload.
   // The page itself is the only piece that can tell an already-cached old
   // bundle which server build it belongs to. The browser runtime compares this
   // marker with /api/version before restoring sessions or resuming jobs.
@@ -229,6 +242,28 @@ function serveIndex(req, res, context) {
   return send(res, 200, rendered.body, headers);
 }
 
+function serveAdminPage(req, res, { root } = {}) {
+  const filePath = path.join(root, 'client', 'admin.html');
+  let stat;
+  let data;
+  try {
+    stat = fs.statSync(filePath);
+    if (!stat.isFile()) return send(res, 404, 'Not Found');
+    data = fs.readFileSync(filePath);
+  } catch {
+    return send(res, 404, 'Not Found');
+  }
+  const headers = {
+    'Content-Type': MIME['.html'],
+    'Cache-Control': NO_STORE,
+    'Surrogate-Control': 'no-store',
+    ETag: staticEtag(filePath, stat),
+  };
+  if (isFresh(req, headers.ETag)) return send(res, 304, '', headers);
+  if (req.method === 'HEAD') return send(res, 200, '', headers);
+  return send(res, 200, data, headers);
+}
+
 function requestedBundleRevision(url) {
   try {
     return String(new URL(url, 'http://chatui.local').searchParams.get('v') || '').trim();
@@ -238,9 +273,9 @@ function requestedBundleRevision(url) {
 }
 
 function serveBundle(req, res, context, kind) {
-  // New intent trace/critic modules are ordinary manifest entries. Keep the
-  // bundle and its fingerprint authoritative so browser cache behavior remains
-  // identical for every application module.
+  // Application modules are ordinary manifest entries. Keep the bundle and its
+  // fingerprint authoritative so browser cache behavior remains identical for
+  // every module.
   const mime = contentTypeForBundle(kind);
   let bundle;
   try {
@@ -288,11 +323,15 @@ function serveStatic(req, res, { root, rootWithSep, buildIdentity = null, announ
   if (bundleKind) return serveBundle(req, res, { root, rootWithSep }, bundleKind);
   // A unique, build-addressed entry URL bypasses stale intermediary cache
   // keys. It is intentionally routed to the same canonical index renderer;
-  // only the browser navigation URL changes, never static file resolution.
+  // only the browser navigation URL changes, never static file resolution:
+  // the rendered entry pins <base href="/"> so relative assets stay root-based.
   if (/^\/__chatui\/[a-z0-9:%_-]{8,160}\/?$/i.test(url.pathname)) {
     return serveIndex(req, res, { root, rootWithSep, buildIdentity });
   }
   if (url.pathname === '/' || url.pathname === '/index.html') return serveIndex(req, res, { root, rootWithSep, buildIdentity });
+  if (url.pathname === '/admin' || url.pathname === '/admin/' || url.pathname === '/admin.html') {
+    return serveAdminPage(req, res, { root });
+  }
   const announcementFile = announcementImagePath(url.pathname, announcementsDir);
   if (announcementFile) return serveFile(req, res, announcementFile, url);
   if (!isPublicStaticPath(url.pathname)) return send(res, 404, 'Not Found');
@@ -332,4 +371,4 @@ function serveStatic(req, res, { root, rootWithSep, buildIdentity = null, announ
   });
 }
 
-module.exports = { MIME, SHORT_CACHE, NO_CACHE, NO_STORE, cacheControlFor, safeJoin, isPublicStaticPath, pickCompressedStaticFile, rewriteBundleUrls, serveIndex, serveStatic };
+module.exports = { MIME, SHORT_CACHE, NO_CACHE, NO_STORE, cacheControlFor, safeJoin, isPublicStaticPath, pickCompressedStaticFile, rewriteBundleUrls, serveIndex, serveAdminPage, serveStatic };

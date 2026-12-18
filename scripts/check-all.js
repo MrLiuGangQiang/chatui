@@ -36,7 +36,7 @@ function runNode(args, label) {
 
 function main() {
   const project = checkProject();
-  console.log(`Project checks passed for v${project.version} (${project.staticFiles} static files, ${project.runtimeFiles} runtime files, ${project.documentationFiles} documentation files).`);
+  console.log(`Project checks passed for v${project.version} (${project.staticFiles} static files, ${project.runtimeFiles} runtime files).`);
   const architecture = checkArchitecture();
   console.log(`Architecture checks passed: app.js ${architecture.appJsBytes}/${architecture.appJsMaxBytes} bytes, ${architecture.withScopes} legacy with-scopes, ${architecture.globalNamespaceExports} browser global exports.`);
   const syntax = checkSyntax();

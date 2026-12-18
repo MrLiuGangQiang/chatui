@@ -91,8 +91,10 @@
       runCleanup('pending submission', () => stop.clearPendingSubmit?.(sessionId));
       const chatJob = readStopJob('chat job', () => stop.loadChatJob?.(sessionId));
       const imageJob = readStopJob('image job', () => stop.loadImageJob?.(sessionId));
+      const agentJob = readStopJob('agent job', () => stop.loadAgentJob?.(sessionId));
       let chatJobId = addStopJob(run, 'chat', chatJob);
       let imageJobId = addStopJob(run, 'image', imageJob);
+      let agentJobId = addStopJob(run, 'agent', agentJob);
       runCleanup('stopping projection', () => stop.markStopping?.(sessionId));
       if (!hasCanonicalTask) runCleanup('legacy busy state', () => deps.setSessionBusy?.(sessionId, false));
 
@@ -100,8 +102,18 @@
         const [kind, ...parts] = String(value).split(':');
         return { kind, jobId: parts.join(':') };
       });
-      const aborts = abortTargets.map(({ kind, jobId }) => Promise.resolve()
-        .then(() => stop.abortManagedJob?.(kind, jobId)));
+      const aborts = typeof stop.abortManagedJob === 'function'
+        ? abortTargets.map(target => Promise.resolve()
+            .then(() => stop.abortManagedJob(target.kind, target.jobId))
+            .then(result => {
+              if (typeof stop.disposeManagedJob === 'function') {
+                runCleanup('dispose stopped job', () => {
+                  Promise.resolve(stop.disposeManagedJob(target.kind, target.jobId)).catch(() => {});
+                });
+              }
+              return result;
+            }))
+        : [];
       let abortSettled = false;
       const abortWaitMs = Math.max(0, Number(deps.stopAbortWaitMs ?? 1200) || 0);
       if (aborts.length) {
@@ -127,6 +139,7 @@
             const target = abortTargets[index];
             if (target.kind === 'chat') chatJobId = '';
             if (target.kind === 'image') imageJobId = '';
+            if (target.kind === 'agent') agentJobId = '';
             try { stop.onAbortFailed?.(target, result.reason); } catch {}
           });
         }
@@ -134,6 +147,7 @@
 
       runCleanup('chat job', () => chatJobId && stop.clearChatJob?.(sessionId, chatJobId));
       runCleanup('image job', () => imageJobId && stop.clearImageJob?.(sessionId, imageJobId));
+      runCleanup('agent job', () => agentJobId && stop.clearAgentJob?.(sessionId, agentJobId));
       const stoppedTask = hasCanonicalTask
         ? dispatchTaskEvent(sessionId, { type: stoppedEvent, ...identity })
         : null;
@@ -160,7 +174,7 @@
     }
 
     function resumeKeysForSession(sessionId) {
-      return [`submit:${sessionId}`, `chat:${sessionId}`, `image:${sessionId}`];
+      return [`submit:${sessionId}`, `chat:${sessionId}`, `image:${sessionId}`, `agent:${sessionId}`];
     }
 
     function hasActiveTaskOwner(sessionId) {
@@ -273,6 +287,7 @@
       if (resumeKey) runCleanup('resume marker', () => state.resumingJobs?.delete?.(resumeKey));
       if (jobId && followingKind === 'chat') runCleanup('chat follower', () => state.followingChatJobs?.delete?.(jobId));
       if (jobId && followingKind === 'image') runCleanup('image follower', () => state.followingImageJobs?.delete?.(jobId));
+      if (jobId && followingKind === 'agent') runCleanup('agent follower', () => state.followingAgentJobs?.delete?.(jobId));
       if (run) {
         runCleanup('active run', () => {
           if (typeof deps.clearActiveRun === 'function') deps.clearActiveRun(sessionId, run);

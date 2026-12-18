@@ -90,12 +90,10 @@ function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usa
     try {
       const access = await validateUsageAccess(body, res);
       if (!access) return;
-      const routeModel = String(body?.route_model || body?.routeModel || '').trim();
       const result = await feedbackService.submitFeedback({
         content: body.content,
         apiKey: access.apiKey,
         model: access.model,
-        routeModel,
         usageStats,
         feedbackReviewer,
         feedbackSender,

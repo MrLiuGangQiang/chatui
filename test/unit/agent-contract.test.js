@@ -1,0 +1,210 @@
+'use strict';
+
+const assert = require('assert');
+const contract = require('../../shared/agent-contract');
+
+function baseRequest(overrides = {}) {
+  return {
+    schema_version: 'agent_run.v1',
+    model: { chat: 'test-chat', image: 'test-image' },
+    messages: [{ role: 'user', content: '你好' }],
+    resources: [],
+    mode: 'auto',
+    capabilities: { webSearch: false, images: true, mcp: { enabled: false } },
+    options: { reasoningEnabled: false },
+    ...overrides,
+  };
+}
+
+function validDescriptor(overrides = {}) {
+  return {
+    name: 'mcp__orders__query',
+    title: '查询订单',
+    description: '按订单号查询状态',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    source: 'mcp',
+    capability: 'mcp',
+    stage: 'execute_capability',
+    risk: 'read',
+    effect: 'none',
+    cachePolicy: 'reuse',
+    toolName: 'query',
+    timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
+    outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
+    ...overrides,
+  };
+}
+
+function testAgentContractRequiresExplicitModeResourcesAndReasoning() {
+  const normalized = contract.normalizeAgentRunRequest(baseRequest());
+  assert.ok(normalized);
+  assert.strictEqual(normalized.mode, 'auto');
+  assert.strictEqual(normalized.capabilities.webSearch, false, 'webSearch must default to off');
+  assert.strictEqual(normalized.options.reasoningEnabled, false);
+  assert.strictEqual(normalized.options.reasoningEffort, 'none');
+
+  for (const invalid of [
+    { mode: undefined },
+    { mode: '' },
+    { resources: undefined },
+    { messages: [] },
+    { capabilities: undefined },
+    { options: { reasoningEnabled: true } },
+    { options: { reasoningEnabled: true, reasoningEffort: 'auto' } },
+    { options: { reasoningEnabled: false, reasoningEffort: 'high' } },
+    { options: { reasoningEnabled: true, reasoning: 'high' } },
+  ]) {
+    assert.strictEqual(
+      contract.normalizeAgentRunRequest(baseRequest(invalid)),
+      null,
+      'strict request contract must reject ' + JSON.stringify(invalid),
+    );
+  }
+
+  const aliasOnly = contract.normalizeAgentRunRequest(baseRequest({ options: { reasoning: 'high' } }));
+  assert.ok(aliasOnly);
+  assert.strictEqual(aliasOnly.options.reasoningEnabled, false, 'legacy reasoning aliases must not enable thinking');
+  const enabled = contract.normalizeAgentRunRequest(baseRequest({
+    options: { reasoningEnabled: true, reasoningEffort: 'high' },
+  }));
+  assert.strictEqual(enabled.options.reasoningEffort, 'high');
+}
+
+function testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp() {
+  const badMessages = [
+    [{ role: 'user', content: [{ type: 'unknown_part' }] }],
+    [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA', detail: 'ultra' } }] }],
+    [{ role: 'user', content: [{ type: 'input_file', file_data: 'data:text/plain;base64,AA' }] }],
+    [{ role: 'user', content: [{ type: 'input_file', filename: 'notes.txt' }] }],
+    [{ role: 'tool', content: 'x' }],
+  ];
+  for (const messages of badMessages) {
+    assert.strictEqual(
+      contract.normalizeAgentRunRequest(baseRequest({ messages })),
+      null,
+      'invalid message parts must fail the whole request: ' + JSON.stringify(messages),
+    );
+  }
+
+  const image = {
+    id: 'img_current_1',
+    type: 'image',
+    name: 'cat.png',
+    mime: 'image/png',
+    source: 'current',
+    data: 'data:image/png;base64,AAAA',
+  };
+  const badResources = [
+    [{ ...image, source: undefined }],
+    [{ ...image, mime: undefined }],
+    [{ ...image, mime: 'image/tiff' }],
+    [{ ...image, dataUrl: 'data:image/png;base64,BBBB' }],
+    [{ ...image, source: 'context' }],
+    [{ ...image, source: 'context', sourceIndex: 1 }],
+    [image, { ...image, name: 'duplicate.png' }],
+  ];
+  for (const resources of badResources) {
+    assert.strictEqual(
+      contract.normalizeAgentRunRequest(baseRequest({ resources })),
+      null,
+      'invalid resources must fail closed: ' + JSON.stringify(resources),
+    );
+  }
+
+  const contextImage = contract.normalizeAgentRunRequest(baseRequest({
+    resources: [{ ...image, source: 'context', sourceIndex: 2, referenceId: 'imgref_generated5' }],
+  }));
+  assert.ok(contextImage);
+  assert.strictEqual(contextImage.resources[0].sourceIndex, 2);
+  assert.strictEqual(contextImage.resources[0].referenceId, 'imgref_generated5');
+
+  const legacyMcp = contract.normalizeAgentRunRequest(baseRequest({
+    capabilities: {
+      webSearch: false,
+      images: true,
+      mcp: { enabled: true, toolIds: ['orders:query'] },
+    },
+  }));
+  assert.ok(legacyMcp);
+  assert.deepStrictEqual(legacyMcp.capabilities.mcp.allowedToolIds, [], 'the retired toolIds alias must not populate allowedToolIds');
+  assert.strictEqual(legacyMcp.capabilities.mcp.enabled, false);
+
+  const duplicateMcp = contract.normalizeAgentRunRequest(baseRequest({
+    capabilities: {
+      webSearch: false,
+      images: true,
+      mcp: { enabled: true, allowedToolIds: ['orders:query', 'orders:query'] },
+    },
+  }));
+  assert.strictEqual(duplicateMcp, null, 'duplicate MCP tool ids must fail instead of being deduplicated silently');
+
+  const invalidToken = contract.normalizeAgentRunRequest(baseRequest({
+    capabilities: {
+      webSearch: false,
+      images: true,
+      mcp: { enabled: true, allowedToolIds: ['orders:query'], clientTokens: { 'mcp-orders': 'Bearer bad token' } },
+    },
+  }));
+  assert.strictEqual(invalidToken, null, 'malformed client token must fail the request');
+}
+
+function testAgentContractValidatesToolDescriptorAndProviderTools() {
+  const descriptor = validDescriptor();
+  assert.strictEqual(contract.assertAgentToolDescriptor(descriptor), descriptor);
+
+  for (const missing of ['name', 'title', 'description', 'inputSchema', 'source', 'capability', 'stage', 'risk', 'effect', 'cachePolicy', 'toolName', 'timeoutMs', 'outputBudgetBytes']) {
+    const candidate = validDescriptor();
+    delete candidate[missing];
+    assert.throws(
+      () => contract.assertAgentToolDescriptor(candidate),
+      error => error.code === 'AGENT_TOOL_DESCRIPTOR_INVALID',
+      'missing descriptor field must fail: ' + missing,
+    );
+  }
+  for (const override of [
+    { timeoutMs: contract.AGENT_RUN_TIMEOUT_MAX_MS + 1 },
+    { timeoutMs: 0 },
+    { outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET + 1 },
+    { outputBudgetBytes: 0 },
+    { repeatPolicy: 'sometimes' },
+    { name: 'bad name!' },
+  ]) {
+    assert.throws(
+      () => contract.assertAgentToolDescriptor(validDescriptor(override)),
+      error => error.code === 'AGENT_TOOL_DESCRIPTOR_INVALID',
+      'invalid descriptor metadata must fail: ' + JSON.stringify(override),
+    );
+  }
+
+  const functionTool = contract.serializedResponsesTool({
+    type: 'function',
+    name: 'orders_query',
+    description: '查询订单',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  });
+  assert.deepStrictEqual(functionTool, {
+    type: 'function',
+    name: 'orders_query',
+    description: '查询订单',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+  });
+  assert.strictEqual(contract.serializedResponsesTool({ name: 'missing_type' }), null, 'missing tool type must not default to function');
+  assert.deepStrictEqual(contract.serializedResponsesTool({ type: 'web_search_preview' }), { type: 'web_search' });
+  assert.ok(contract.responsesToolsByteLength([descriptor], []) > 0);
+}
+
+function testAgentContractOmitsRetiredTextResetEvent() {
+  assert.ok(!contract.AGENT_EVENT_TYPES.includes('text_reset'));
+  assert.strictEqual(contract.makeAgentEvent({ type: 'text_reset' }), null);
+  assert.deepStrictEqual(
+    contract.makeAgentEvent({ type: 'text_delta', delta: '完整块' }),
+    { schema_version: 'agent_event.v1', type: 'text_delta', delta: '完整块' },
+  );
+}
+
+module.exports = [
+  testAgentContractRequiresExplicitModeResourcesAndReasoning,
+  testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,
+  testAgentContractValidatesToolDescriptorAndProviderTools,
+  testAgentContractOmitsRetiredTextResetEvent,
+];

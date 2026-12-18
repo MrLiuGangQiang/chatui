@@ -8,7 +8,7 @@ const { JSDOM } = require('jsdom');
 const displayItems = require('../../client/app/display-items');
 const imageGenerationService = require('../../client/services/image-generation-service');
 const imageWorkflow = require('../../client/app/image-workflow');
-const routeService = require('../../client/services/route-service');
+const directImageRoute = require('../../client/core/direct-image-route');
 
 function messageOrder(container) {
   return [...container.querySelectorAll('.message')].map(node => node.id);
@@ -93,7 +93,8 @@ async function testActiveImageCompletionKeepsInsertedCanonicalReplyBeforeTheShif
   }
 
   const noop = () => {};
-  const route = routeService.createExplicitTextToImageRoute('draw the first answer');
+  const disposedJobs = [];
+  const route = directImageRoute.createExplicitTextToImageRoute('draw the first answer');
   const workflow = imageWorkflow.createImageWorkflow({
     state,
     window: {
@@ -126,6 +127,7 @@ async function testActiveImageCompletionKeepsInsertedCanonicalReplyBeforeTheShif
     clearInterval: noop,
     performance: { now: () => 100 },
     addActiveRunJob: noop,
+    disposeManagedJob: async (kind, jobId) => { disposedJobs.push([kind, jobId]); },
     saveImageJob: (_sessionId, job) => job,
     clearImageJob: noop,
     startImageGenerationJob: async () => ({ id: 'imgjob-position', createdAt: 1 }),
@@ -171,6 +173,10 @@ async function testActiveImageCompletionKeepsInsertedCanonicalReplyBeforeTheShif
   );
   assert.strictEqual(shiftedUser.dataset.messageIndex, '2');
   assert.strictEqual(shiftedAssistant.dataset.responseIndex, '3');
+  assert.ok(
+    disposedJobs.some(([kind, jobId]) => kind === 'image' && jobId === 'imgjob-position'),
+    'the completed single-image job must be disposed on the server as soon as the frontend consumes it',
+  );
 }
 
 function testPendingStreamPlacementDoesNotRescanWholeMessageList() {

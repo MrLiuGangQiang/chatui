@@ -1,22 +1,147 @@
 (function initChatUIPluginService(root) {
   'use strict';
 
-  const SELECTED_TOOLS_KEY = 'chatui.plugins.selected-tools.v1';
+  const SELECTED_TOOLS_KEY = 'chatui.plugins.selected-tools.v3';
+  const ENABLED_PLUGINS_KEY = 'chatui.plugins.enabled.v3';
+  const CLIENT_TOKENS_KEY = 'chatui.plugins.client-tokens.v1';
+  const MAX_ENABLED_PLUGIN_IDS = 64;
+  const MAX_CLIENT_TOKENS = 64;
+  const MAX_CLIENT_TOKEN_LENGTH = 4096;
+
+  function normalizeClientToken(value = '') {
+    const raw = String(value ?? '').trim();
+    if (!raw) return '';
+    const match = raw.match(/^Bearer(?:\s+([\s\S]+))?$/i);
+    const token = String(match ? match[1] || '' : raw).trim();
+    if (!token || token.length > MAX_CLIENT_TOKEN_LENGTH || /\s/.test(token)) return '';
+    return token;
+  }
+
+  function storageError(message, code = 'PLUGIN_STORAGE_INVALID') {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+  }
+
+  function normalizeIdList(value = [], limit = 0) {
+    const normalized = [...new Set((Array.isArray(value) ? value : [])
+      .map(item => String(item || '').trim())
+      .filter(Boolean))];
+    return limit > 0 ? normalized.slice(0, limit) : normalized;
+  }
+
+  function readStoredIdList(storage, key, limit = 0) {
+    let raw;
+    try {
+      raw = storage?.getItem?.(key);
+    } catch (error) {
+      throw storageError('无法读取本地插件配置，请检查浏览器存储后重试', 'PLUGIN_STORAGE_UNAVAILABLE');
+    }
+    if (raw === null || raw === undefined) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw storageError('本地插件配置格式无效，请打开插件面板重新保存', 'PLUGIN_STORAGE_INVALID');
+    }
+    if (!Array.isArray(parsed)) {
+      throw storageError('本地插件配置格式无效，请打开插件面板重新保存', 'PLUGIN_STORAGE_INVALID');
+    }
+    return normalizeIdList(parsed, limit);
+  }
+
+  function enabledPluginIds(storage = root?.localStorage) {
+    return readStoredIdList(storage, ENABLED_PLUGINS_KEY, MAX_ENABLED_PLUGIN_IDS);
+  }
+
+  function saveEnabledPluginIds(ids = [], storage = root?.localStorage) {
+    const normalized = normalizeIdList(ids, MAX_ENABLED_PLUGIN_IDS);
+    try { storage?.setItem?.(ENABLED_PLUGINS_KEY, JSON.stringify(normalized)); } catch {}
+    return normalized;
+  }
+
+  function readSelectedToolPreference(storage = root?.localStorage) {
+    const current = readStoredIdList(storage, SELECTED_TOOLS_KEY);
+    return current !== null ? { stored: true, ids: current } : { stored: false, ids: [] };
+  }
+
+  function hasSelectedToolPreference(storage = root?.localStorage) {
+    return readSelectedToolPreference(storage).stored;
+  }
 
   function selectedToolIds(storage = root?.localStorage) {
-    try {
-      const raw = storage?.getItem?.(SELECTED_TOOLS_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return (Array.isArray(parsed) ? parsed : []).map(item => String(item || '').trim()).filter(Boolean).slice(0, 32);
-    } catch {
-      return [];
-    }
+    const selected = readSelectedToolPreference(storage).ids;
+    const enabled = enabledPluginIds(storage);
+    if (enabled === null) return selected;
+    const allowed = new Set(enabled);
+    return selected.filter(id => {
+      const separator = id.lastIndexOf(':');
+      return separator > 0 && allowed.has(id.slice(0, separator));
+    });
   }
 
   function saveSelectedToolIds(ids = [], storage = root?.localStorage) {
-    const normalized = [...new Set((Array.isArray(ids) ? ids : []).map(item => String(item || '').trim()).filter(Boolean))].slice(0, 32);
+    const normalized = normalizeIdList(ids);
     try { storage?.setItem?.(SELECTED_TOOLS_KEY, JSON.stringify(normalized)); } catch {}
     return normalized;
+  }
+
+  function clientTokens(storage = root?.sessionStorage) {
+    let raw;
+    try {
+      raw = storage?.getItem?.(CLIENT_TOKENS_KEY);
+    } catch {
+      throw storageError('无法读取当前会话的插件凭据，请检查浏览器存储后重试', 'PLUGIN_TOKEN_STORAGE_UNAVAILABLE');
+    }
+    if (!raw) return {};
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw storageError('当前会话的插件凭据格式无效，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw storageError('当前会话的插件凭据格式无效，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
+    }
+    const entries = Object.entries(parsed);
+    if (entries.length > MAX_CLIENT_TOKENS) {
+      throw storageError('当前会话保存的插件凭据过多，请清理后重试', 'PLUGIN_TOKEN_STORAGE_INVALID');
+    }
+    const tokens = {};
+    for (const [rawConnectionId, rawToken] of entries) {
+      const connectionId = String(rawConnectionId || '').trim();
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(connectionId)) {
+        throw storageError('当前会话的插件凭据包含无效连接标识，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
+      }
+      if (rawToken === undefined || rawToken === null || String(rawToken).trim() === '') continue;
+      const token = normalizeClientToken(rawToken);
+      if (!token) {
+        throw storageError('当前会话的用户 Token 格式无效，请重新设置后重试', 'PLUGIN_CLIENT_TOKEN_INVALID');
+      }
+      tokens[connectionId] = token;
+    }
+    return tokens;
+  }
+
+  function clientToken(connectionId, storage = root?.sessionStorage) {
+    return String(clientTokens(storage)[String(connectionId || '').trim()] || '');
+  }
+
+  function saveClientToken(connectionId, token, storage = root?.sessionStorage) {
+    const key = String(connectionId || '').trim();
+    const value = normalizeClientToken(token);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(key) || !value) return '';
+    const tokens = clientTokens(storage);
+    tokens[key] = value;
+    try { storage?.setItem?.(CLIENT_TOKENS_KEY, JSON.stringify(Object.fromEntries(Object.entries(tokens).slice(0, MAX_CLIENT_TOKENS)))); } catch {}
+    return value;
+  }
+
+  function clearClientToken(connectionId, storage = root?.sessionStorage) {
+    const key = String(connectionId || '').trim();
+    const tokens = clientTokens(storage);
+    delete tokens[key];
+    try { storage?.setItem?.(CLIENT_TOKENS_KEY, JSON.stringify(tokens)); } catch {}
   }
 
   async function listPlugins(fetchImpl = root?.fetch?.bind?.(root)) {
@@ -29,8 +154,13 @@
       error.statusCode = response.status;
       throw error;
     }
-    const plugins = Array.isArray(payload?.plugins) ? payload.plugins : [];
-    return plugins.filter(plugin => plugin && plugin.enabled !== false);
+    if (!payload || !Array.isArray(payload.plugins)) {
+      const error = new Error('插件服务返回了无效数据，请稍后重试');
+      error.code = 'PLUGINS_RESPONSE_INVALID';
+      error.statusCode = response.status;
+      throw error;
+    }
+    return payload.plugins.filter(plugin => plugin && plugin.enabled !== false);
   }
 
   function extractChatResult(job = {}) {
@@ -59,8 +189,10 @@
   async function runPluginChat(options = {}) {
     const fetchImpl = options.fetch || root?.fetch?.bind?.(root);
     if (typeof fetchImpl !== 'function') throw new TypeError('fetch is required');
-    const selected = selectedToolIds(options.storage);
+    const override = Array.isArray(options.pluginToolIds) ? normalizeIdList(options.pluginToolIds) : null;
+    const selected = override !== null ? override : selectedToolIds(options.storage);
     if (!selected.length) throw new Error('请先选择至少一个可自动调用的插件工具');
+    const pluginClientTokens = clientTokens(options.tokenStorage || options.storage || root?.sessionStorage);
     const body = {
       jobId: options.jobId,
       baseUrl: options.config?.baseUrl,
@@ -72,6 +204,7 @@
         stream: false,
       },
       pluginToolIds: selected,
+      ...(Object.keys(pluginClientTokens).length ? { pluginClientTokens } : {}),
       ...(options.requestPurpose ? { requestPurpose: options.requestPurpose } : {}),
       ...(options.dispatchContract !== undefined ? { dispatchContract: options.dispatchContract } : {}),
       ...(options.bindingEvidence !== undefined ? { bindingEvidence: options.bindingEvidence } : {}),
@@ -119,8 +252,17 @@
 
   const api = Object.freeze({
     SELECTED_TOOLS_KEY,
+    ENABLED_PLUGINS_KEY,
+    CLIENT_TOKENS_KEY,
+    enabledPluginIds,
+    saveEnabledPluginIds,
+    hasSelectedToolPreference,
     selectedToolIds,
     saveSelectedToolIds,
+    clientTokens,
+    clientToken,
+    saveClientToken,
+    clearClientToken,
     listPlugins,
     runPluginChat,
     extractChatResult,

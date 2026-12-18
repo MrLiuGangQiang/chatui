@@ -59,7 +59,7 @@ function testMessageFeaturesUseApplicationRegistryInsteadOfBrowserGlobals() {
 }
 
 
-function testRetiredRouteIntroductionLeavesNoRuntimeOrStaticSurface() {
+function testRetiredRouteModuleLeavesNoRuntimeOrStaticSurface() {
   const root = path.join(__dirname, '..', '..');
   const read = relativePath => fs.readFileSync(path.join(root, relativePath), 'utf8');
   for (const relativePath of [
@@ -96,8 +96,23 @@ function testRetiredRouteIntroductionLeavesNoRuntimeOrStaticSurface() {
   assert.ok(!read('Dockerfile').includes('COPY pages'), 'Docker image must not package the retired pages directory');
   assert.ok(!read('scripts/check-project.js').includes('pages/route.html'), 'project checks must not require retired pages');
   assert.ok(!/'pages'/.test(read('server/build-identity.js')), 'runtime identity must not hash the retired pages directory');
-  assert.ok(index.includes('./client/app/route-intent-workflow.js'), 'real route intent workflow must remain bundled');
-  assert.ok(index.includes('./client/services/route-service.js'), 'real route service must remain bundled');
+  for (const retiredPath of [
+    'client/app/route-intent-workflow.js',
+    'client/app/clarification-choice-workflow.js',
+    'client/services/route-service.js',
+    'client/features/clarification/presentation.js',
+  ]) {
+    assert.strictEqual(fs.existsSync(path.join(root, retiredPath)), false, `${retiredPath} must be deleted`);
+  }
+  for (const marker of [
+    './client/app/route-intent-workflow.js',
+    './client/services/route-service.js',
+    './client/app/clarification-choice-workflow.js',
+    './client/features/clarification/presentation.js',
+  ]) {
+    assert.ok(!index.includes(marker), `index.html must not bundle ${marker}`);
+  }
+  assert.ok(index.includes('./client/core/direct-image-route.js'), 'the narrow direct image route must remain bundled');
 }
 
 module.exports = [
@@ -105,5 +120,5 @@ module.exports = [
   testHistoryAnchorNavigationUsesApplicationRegistryInsteadOfBrowserGlobal,
   testWebPreviewUsesApplicationRegistryInsteadOfBrowserGlobal,
   testMessageFeaturesUseApplicationRegistryInsteadOfBrowserGlobals,
-  testRetiredRouteIntroductionLeavesNoRuntimeOrStaticSurface,
+  testRetiredRouteModuleLeavesNoRuntimeOrStaticSurface,
 ];

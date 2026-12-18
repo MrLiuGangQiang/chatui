@@ -22,3 +22,5 @@
 .image-preview-copy svg path,
 .image-preview-copy svg rect { stroke: var(--base-x-c084fc, #c084fc) !important; }
 .image-preview-close svg path { stroke: var(--base-x-fb7185, #fb7185) !important; }
+.config-checkbox-field .config-checkbox-row{display:flex;align-items:center;gap:8px;min-height:38px;color:var(--muted);font-size:12px;line-height:1.4;font-weight:400}
+.config-checkbox-field input[type="checkbox"]{width:16px;height:16px;margin:0;accent-color:var(--accent, #2563eb);flex:none}

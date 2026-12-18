@@ -125,23 +125,14 @@
               <button id="sessionImageStyleBtn" class="session-prompt-btn session-image-style-btn" type="button" title="会话生图样式提示词" aria-label="会话生图样式提示词">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17.5 9.5 12l3.2 3.2L16.5 11 20 14.5"/><path d="M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/><path d="M8.5 9.5h.01"/></svg>
               </button>
-              <button id="pluginBtn" class="session-prompt-btn plugin-btn" type="button" title="插件" aria-label="插件" aria-expanded="false" aria-haspopup="dialog">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v3a2 2 0 0 0 2 2h2v5h-3a2 2 0 0 0-2 2v1H8v-1a2 2 0 0 0-2-2H3V8h2a2 2 0 0 0 2-2V3Z"/><path d="M10 21v-3"/><path d="M14 21v-3"/></svg>
-                <span class="plugin-count" aria-hidden="true"></span>
+              <button id="mcpConfigBtn" class="session-prompt-btn mcp-config-btn" type="button" title="MCP 配置" aria-label="MCP 配置" aria-haspopup="dialog" aria-controls="pluginPanel" aria-expanded="false">
+                <svg viewBox="0 0 180 180" fill="none" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round" aria-hidden="true">
+                  <path d="M23.5996 85.2532L86.2021 22.6507C94.8457 14.0071 108.86 14.0071 117.503 22.6507C126.147 31.2942 126.147 45.3083 117.503 53.9519L70.2254 101.23"/>
+                  <path d="M70.8789 100.578L117.504 53.952C126.148 45.3083 140.163 45.3083 148.806 53.952L149.132 54.278C157.776 62.9216 157.776 76.9357 149.132 85.5792L92.5139 142.198C89.6327 145.079 89.6327 149.75 92.5139 152.631L104.14 164.257"/>
+                  <path d="M101.853 38.3013L55.553 84.6011C46.9094 93.2447 46.9094 107.258 55.553 115.902C64.1966 124.546 78.2106 124.546 86.8543 115.902L133.154 69.6025"/>
+                </svg>
+                <span id="mcpConfigCount" class="mcp-config-count" aria-hidden="true" hidden></span>
               </button>
-              <div id="pluginPanel" class="plugin-panel" role="dialog" aria-hidden="true" aria-labelledby="pluginPanelTitle">
-                <div class="plugin-panel-head">
-                  <div>
-                    <strong id="pluginPanelTitle">插件</strong>
-                    <small>选择本轮聊天可自动调用的 HTTP / MCP 工具</small>
-                  </div>
-                  <button id="pluginPanelClose" type="button" aria-label="关闭插件面板">×</button>
-                </div>
-                <div id="pluginList" class="plugin-list"></div>
-                <div class="plugin-panel-footer">
-                  <button id="pluginPanelSave" type="button">保存选择</button>
-                </div>
-              </div>
               <div id="sessionPromptPanel" class="session-prompt-panel" role="dialog" aria-hidden="true" aria-labelledby="sessionPromptTitle">
                 <div class="session-prompt-panel-head">
                   <div class="session-prompt-title-wrap">
@@ -268,10 +259,6 @@
             <h3><svg class="announcement-tips-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><path d="M12 8l1.2 2.8L16 12l-2.8 1.2L12 16l-1.2-2.8L8 12l2.8-1.2L12 8Z"/></svg>推荐模型配置</h3>
             <ul>
               <li>
-                <span class="announcement-tip-role">意图识别模型</span>
-                <span class="announcement-tip-value" data-model-recommendation="routeModel">gpt-6-astra</span>
-              </li>
-              <li>
                 <span class="announcement-tip-role">聊天模型</span>
                 <span class="announcement-tip-value" data-model-recommendation="chatModel">gpt-6-astra</span>
               </li>
@@ -280,7 +267,7 @@
                 <span class="announcement-tip-value" data-model-recommendation="imageModel">gpt-image-2</span>
               </li>
             </ul>
-                        <div class="announcement-tip-note">觉得理解有偏差请在描述时<strong class="announcement-highlight">清晰的指定任务目标</strong>可以同时<strong class="announcement-highlight">更换更高级的意图识别模型</strong>；生图时如果给的内容有歧义、容易误导大模型，可以直接点击<strong class="announcement-highlight">强制生图</strong></div>
+                        <div class="announcement-tip-note">处理复杂任务时请尽量描述清楚目标；生图时如果给的内容有歧义，可以直接点击<strong class="announcement-highlight">强制生图</strong></div>
             <div class="announcement-tip-note">不同模型能力有差距，处理文档、联网搜索请使用 <strong>GPT 系列</strong>模型</div>
           </div>
           <div class="announcement-hero-explain">
@@ -327,6 +314,103 @@
         </footer>
       </div>
     </section>
+  </div>
+
+  <div id="pluginModal" class="plugin-modal" aria-hidden="true">
+    <div class="plugin-modal-mask" data-plugin-close></div>
+    <section id="pluginPanel" class="plugin-dialog" role="dialog" aria-modal="true" aria-labelledby="pluginPanelTitle" aria-describedby="pluginPanelDescription">
+      <header class="plugin-dialog-head">
+        <div class="plugin-dialog-heading">
+          <span class="plugin-dialog-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3 4.5 7.2v8.6L12 20l7.5-4.2V7.2L12 3Z"/><path d="m4.8 7.4 7.2 4.2 7.2-4.2M12 11.6V20"/></svg>
+          </span>
+          <div class="plugin-dialog-heading-copy">
+            <h2 id="pluginPanelTitle">MCP 与插件</h2>
+            <p id="pluginPanelDescription">管理你已配置的 MCP 连接与插件，选择需要启用的工具，为智能体扩展更多能力。</p>
+          </div>
+        </div>
+        <button id="pluginPanelClose" class="plugin-dialog-close" type="button" aria-label="关闭 MCP 与插件">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div id="pluginNotice" class="plugin-notice" role="status" hidden></div>
+      <div class="plugin-dialog-body">
+        <div id="pluginListView" class="plugin-view">
+          <div class="plugin-list-head">
+            <h3 class="plugin-list-title">已配置的连接</h3>
+            <span id="pluginListSummary" class="plugin-list-summary" aria-live="polite"></span>
+          </div>
+          <div id="pluginList" class="plugin-list" aria-live="polite"></div>
+        </div>
+        <section id="pluginToolsView" class="plugin-view plugin-tools-view" aria-labelledby="pluginToolsTitle" hidden>
+          <div class="plugin-tools-head">
+            <div class="plugin-tools-heading">
+              <h3 id="pluginToolsTitle"></h3>
+              <p id="pluginToolsMeta"></p>
+            </div>
+          </div>
+          <div id="pluginToolsNotice" class="plugin-notice plugin-tools-notice" role="status" hidden></div>
+          <div class="plugin-tools-toolbar">
+            <label class="plugin-tool-search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="pluginToolSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索工具名称或说明" aria-label="搜索工具" />
+            </label>
+            <span class="plugin-tools-hint">仅勾选的工具会提供给模型自动调用</span>
+            <div class="plugin-tools-bulk">
+              <button id="pluginToolsSelectAll" type="button">全选</button>
+              <button id="pluginToolsClear" type="button">清空</button>
+            </div>
+          </div>
+          <div id="pluginToolList" class="plugin-tool-list"></div>
+        </section>
+      </div>
+      <footer class="plugin-dialog-footer">
+        <div class="plugin-selection-summary-wrap">
+          <span class="plugin-selection-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>
+          </span>
+          <span id="pluginSelectionSummary" class="plugin-selection-summary">未选择工具，将保持普通对话</span>
+        </div>
+        <div class="plugin-dialog-footer-actions">
+          <button id="pluginToolsCancel" class="plugin-btn-secondary" type="button" hidden>取消</button>
+          <button id="pluginToolsSave" class="plugin-btn-primary" type="button" hidden>保存</button>
+          <button id="pluginPanelCancel" class="plugin-btn-secondary" type="button">取消</button>
+          <button id="pluginPanelSave" class="plugin-btn-primary" type="button">保存</button>
+        </div>
+      </footer>
+    </section>
+    <div id="pluginTokenModal" class="plugin-token-modal" aria-hidden="true">
+      <div class="plugin-token-mask" data-plugin-token-close></div>
+      <section id="pluginTokenPanel" class="plugin-token-panel" role="dialog" aria-modal="true" aria-labelledby="pluginTokenTitle" aria-describedby="pluginTokenHelp">
+        <header class="plugin-token-head">
+          <span class="plugin-token-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7.5 21a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11Z"/><path d="m15.5 7.5 3 3L22 7l-3-3"/><path d="m21 2-9.6 9.6"/></svg>
+          </span>
+          <div class="plugin-token-heading">
+            <h3 id="pluginTokenTitle">设置用户 Token</h3>
+            <p id="pluginTokenContext"></p>
+          </div>
+          <button id="pluginTokenClose" class="plugin-token-close" type="button" aria-label="关闭 Token 设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </header>
+        <div class="plugin-token-body">
+          <div class="plugin-token-field">
+            <label class="plugin-token-label" for="pluginTokenInput">用户 Token</label>
+            <div class="plugin-token-input-wrap">
+              <input id="pluginTokenInput" class="plugin-token-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入用户 Token" />
+              <button id="pluginTokenVisibility" class="plugin-token-visibility" type="button" aria-label="显示 Token">显示</button>
+            </div>
+          </div>
+          <p id="pluginTokenHelp" class="plugin-token-help"></p>
+          <p id="pluginTokenError" class="plugin-token-error" role="alert" hidden></p>
+        </div>
+        <footer class="plugin-token-footer">
+          <button id="pluginTokenCancel" class="plugin-btn-secondary" type="button">取消</button>
+          <button id="pluginTokenSave" class="plugin-btn-primary" type="button">保存</button>
+        </footer>
+      </section>
+    </div>
   </div>
 
   <div id="changelogModal" class="modal changelog-modal" aria-hidden="true">
@@ -412,15 +496,22 @@
           <div class="model-config-layout">
             <div class="model-config-group chat-model-group">
               <div class="model-group-head">
-                <strong>对话与路由</strong>
+                <strong>对话模型</strong>
               </div>
               <label>
                 <span>聊天模型</span>
                 <select id="chatModel"></select>
               </label>
-              <label class="route-model-field">
-                <span>意图识别模型</span>
-                <select id="routeModel"></select>
+              <label>
+                <span>Agent 模型</span>
+                <select id="agentModel"></select>
+              </label>
+              <label class="config-checkbox-field">
+                <span>联网搜索</span>
+                <span class="config-checkbox-row">
+                  <input id="webSearchEnabled" type="checkbox" />
+                  <span>允许 Agent 在需要时使用 web_search，默认关闭</span>
+                </span>
               </label>
             </div>
             <div class="model-config-group image-model-group">
@@ -572,14 +663,14 @@
   <link rel="stylesheet" href="./vendor/katex.min.css" />
   <link rel="stylesheet" href="./vendor/highlight-github.min.css" />
   <link rel="stylesheet" href="./styles.css?v=1.3.5-live-status-compact-secret-free-backup-connection-right-code-collapse-classic-icon-aligned-v2" />
-  <link rel="stylesheet" href="./styles/composer.css?v=1.5.0-runtime-switch" />
-  <link rel="stylesheet" href="./styles/plugins.css?v=1.0.0-plugins" />
-  <link rel="stylesheet" href="./styles/messages.css?v=1.3.51-left-aligned-clarification-progress" />
+  <link rel="stylesheet" href="./styles/composer.css?v=1.6.3-mcp-service-badge" />
+  <link rel="stylesheet" href="./styles/plugins.css?v=1.0.9-per-mcp-selection-tool-footer" />
+  <link rel="stylesheet" href="./styles/messages.css?v=1.3.52-agent-surface" />
   <link rel="stylesheet" href="./styles/surfaces/usage-stats.css?v=2.0.1-non-modal-panels" />
   <link rel="stylesheet" href="./styles/presence.css?v=1.0.2-polished-card" />
   <link rel="stylesheet" href="./styles/surfaces/announcement.css?v=2.1.0-skin-control-points" />
   <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.15-action-lifecycle" />
-  <link rel="stylesheet" href="./styles/calm-theme.css?v=1.0.7-composer-active-state" />
+  <link rel="stylesheet" href="./styles/calm-theme.css?v=1.1.6-one-line-waiting-row" />
   <link rel="stylesheet" href="./styles/surfaces/session-sidebar.css?v=1.0.0" />
   <link rel="stylesheet" href="./styles/skins/default/skin.css?v=1.2.0-sidebar-control-points" />
   <link rel="stylesheet" href="./styles/skin-system.css?v=1.0.0" />
@@ -587,7 +678,7 @@
   <script src="./shared/model-recommendation.js?v=1.0.0-runtime-file"></script>
   <script src="./shared/responses-output.js?v=1.0.0"></script>
   <script src="./shared/task-continuity.js?v=1.0.0"></script>
-  <script src="./shared/model-capabilities.js?v=1.0.0-deepseek-intent"></script>
+  <script src="./shared/agent-contract.js?v=1.1.0-trace-tool-identity"></script>
   <script src="./client/core/text-hash.js?v=1.0.0"></script>
   <script src="./client/app/markdown/source-normalizer.js?v=1.2.67"></script>
   <script src="./client/app/markdown/link-policy.js?v=1.2.65"></script>
@@ -615,28 +706,16 @@
 
 
   <script src="./client/core/attachments.js?v=1.3.2-source-aware-route-metadata&native-file-routing=1&semantic-task-v2"></script>
-  <script src="./client/core/preflight-guards.js?v=2.0.0-preinsert-guard"></script>
+  <script src="./client/core/preflight-guards.js?v=2.0.1-agent-model"></script>
   <script src="./shared/config/context-budget.js?v=1.2.0-oldest-first-no-summary"></script>
   <script src="./shared/image-size-policy.js?v=1.0.0-openai-bounds"></script>
   <script src="./shared/capability-registry.js?v=1.2.0-unified-message-refs"></script>
-  <script src="./shared/route-intent.js?v=1.3.0-goal-mode"></script>
-  <script src="./shared/route-repair.js?v=1.0.0-constrained-baseline"></script>
 
   <script src="./shared/dispatch-contract.js?v=1.1.1-context-policy-fix"></script>
-  <script src="./shared/image-plan.js?v=1.0.0"></script>
-  <script src="./shared/multi-task-plan.js?v=1.0.0"></script>
-  <script src="./shared/intent-understanding.js?v=1.0.1"></script>
-  <script src="./shared/intent-claims.js?v=1.0.0-coverage-gate"></script>
-  <script src="./shared/semantic-intent.js?v=1.0.0-evidence-envelope"></script>
-  <script src="./shared/intent-critic.js?v=1.0.1-context-binding-evidence"></script>
-  <script src="./shared/intent-reasoning.js?v=1.0.0-adaptive-trace"></script>
 
 
 
 
-  <script src="./shared/image-instruction.js?v=1.0.0"></script>
-  <script src="./shared/clarification-answer.js?v=1.0.5-plan-bindings"></script>
-  <script src="./shared/clarification-relation.js?v=1.0.1"></script>
   <script src="./client/core/resource-identity.js?v=1.0.1"></script>
   <script src="./shared/file-names.js?v=1.0.1"></script>
   <script src="./shared/usage/ranges.js?v=1.0.2"></script>
@@ -648,19 +727,14 @@
   <script src="./shared/file-inputs.js?v=1.0.1-base64-mime"></script>
   <script src="./client/core/execution-resources.js?v=1.0.1-contract-projection"></script>
   <script src="./client/core/task-state.js?v=1.1.2-handoff-completion"></script>
+  <script src="./client/core/direct-image-route.js?v=1.0.0-direct-image-contract"></script>
   <script src="./client/core/web-preview.js?v=1.0.4-multi-document-isolation"></script>
   <script src="./client/config/storage-keys.js?v=1.0.0"></script>
   <script src="./client/config/feature-flags.js?v=1.0.0"></script>
   <script src="./client/services/model-service.js?v=1.2.65"></script>
   <script src="./client/services/job-service.js?v=1.3.2-server-batch-fanout"></script>
-  <script src="./client/services/chat-service.js?v=1.3.4-adaptive-intent-reasoning"></script>
+  <script src="./client/services/chat-service.js?v=1.4.0-agent-runtime"></script>
   <script src="./client/services/prompt-composer-service.js?v=2.2.0-full-input"></script>
-  <script src="./client/services/route-candidates.js?v=1.0.0"></script>
-  <script src="./client/services/route-memory-retrieval.js?v=1.0.0"></script>
-  <script src="./client/services/route-prompts.js?v=1.0.12-constrained-route-repair"></script>
-  <script src="./client/services/route-semantic-normalizer.js?v=1.0.0"></script>
-  <script src="./client/services/route-resource-binding.js?v=1.0.0"></script>
-  <script src="./client/services/route-image-plan-compiler.js?v=1.0.0"></script>
 
 
 
@@ -669,16 +743,15 @@
 
 
 
-  <script src="./client/services/route-service.js?v=4.9.17-evidence-bound-repair"></script>
   <script src="./client/services/image-generation-service.js?v=1.4.0-image-mask-resources&fail-closed-attachments"></script>
   <script src="./client/services/image-service.js?v=1.8.0-role-preservation"></script>
   <script src="./client/services/runtime-service.js?v=1.1.1-semver-label"></script>
 
 
-  <script src="./client/services/request-compatibility.js?v=1.0.3-canonical-fallback-schema"></script>
-  <script src="./client/services/plugin-service.js?v=1.0.0-plugins"></script>
+  <script src="./client/services/plugin-service.js?v=1.0.4-mcp-config-entry"></script>
+  <script src="./client/services/agent-service.js?v=1.0.0-agent-kernel"></script>
   <script src="./client/services/composition.js?v=1.5.0-file-inputs"></script>
-  <script src="./client/services/usage-stats.js?v=1.2.79-feedback-reason"></script>
+  <script src="./client/services/usage-stats.js?v=1.2.80-chat-model-only"></script>
   <script src="./client/services/presence.js?v=1.0.0-presence"></script>
   <script src="./client/ui/usage-stats-format.js?v=1.0.0"></script>
   <script src="./client/ui/usage-stats-auth.js?v=1.0.1"></script>
@@ -687,17 +760,16 @@
   <script src="./client/app/state.js?v=1.2.69-reasoning-levels"></script>
   <script src="./client/app/app-context.js?v=1.1.0-workflow-registry"></script>
   <script src="./client/ui/model-recommendation.js?v=1.0.0-runtime-file"></script>
-  <script src="./client/features/clarification/presentation.js?v=1.2.0-choice-list"></script>
   <script src="./client/app/sessions.js?v=1.2.65"></script>
-  <script src="./client/app/session-config.js?v=1.2.67-session-active-reset"></script>
+  <script src="./client/app/session-config.js?v=1.2.68-agent-model"></script>
   <script src="./client/app/execution-status.js?v=1.0.1-stage-text&humanize=1"></script>
-  <script src="./client/app/formatting.js?v=1.2.72-intent-waiting-copy&humanize=1&batch-task-rows=1"></script>
+  <script src="./client/app/formatting.js?v=1.3.4-waiting-one-line"></script>
   <script src="./client/app/markdown-utils.js?v=1.2.65"></script>
   <script src="./client/app/display-items.js?v=1.2.71-canonical-insertion-order"></script>
   <script src="./client/app/persistence.js?v=1.2.66-task-lifecycle-state-machine"></script>
   <script src="./client/app/runs.js?v=1.2.66-session-run-owner"></script>
   <script src="./client/app/task-lifecycle.js?v=1.2.5-interface-completion-projection"></script>
-  <script src="./client/app/model-ui.js?v=1.2.65"></script>
+  <script src="./client/app/model-ui.js?v=1.2.66-agent-model"></script>
   <script src="./client/app/attachments-workflow.js?v=1.3.1-base64-file-data"></script>
   <script src="./client/app/image-context-workflow.js?v=1.9.2-image-result-descriptors"></script>
   <script src="./client/app/session-persistence.js?v=1.4.7-canonical-sequence-repair"></script>
@@ -716,14 +788,14 @@
   <script src="./client/features/messages/markdown-final-renderer.js?v=1.0.1-canonical-large"></script>
   <script src="./client/features/image-editor/comment-layer.js?v=1.0.15-comment-mask"></script>
   <script src="./client/features/image-editor/mask-editor.js?v=1.0.26-resize-focus"></script>
-  <script src="./client/app/session-ui-workflow.js?v=1.3.16-mode-isolation-mobile-touch-switch&edit-quote-preserved=1"></script>
-  <script src="./client/app/config-workflow.js?v=1.2.78-secret-free-backup&cleared-prompt-persists=1"></script>
+  <script src="./client/app/session-ui-workflow.js?v=1.3.17-mode-isolation-mobile-touch-switch&edit-quote-preserved=1&agent-model=1"></script>
+  <script src="./client/app/config-workflow.js?v=1.2.79-secret-free-backup&cleared-prompt-persists=1&agent-model=1"></script>
   <script src="./client/app/dialog-workflow.js?v=1.2.65"></script>
   <script src="./client/ui/image-edit-entry.js?v=1.0.0-frosted-circle"></script>
   <script src="./client/app/image-actions-workflow.js?v=1.2.84-action-lifecycle"></script>
-  <script src="./client/app/image-editor-workflow.js?v=1.0.10-resize-aspect-ratio"></script>
+  <script src="./client/app/image-editor-workflow.js?v=1.0.11-direct-image-route"></script>
   <script src="./client/app/image-preview-workflow.js?v=1.2.73-preview-edit-sync-guard"></script>
-  <script src="./client/app/custom-select-workflow.js?v=1.2.65"></script>
+  <script src="./client/app/custom-select-workflow.js?v=1.2.66-agent-model"></script>
   <script src="./client/app/composer-layout-workflow.js?v=1.3.0-large-input-layout"></script>
   <script src="./client/app/performance-workflow.js?v=1.2.71"></script>
   <script src="./client/core/job-event-aggregate.js?v=1.0.0-chat-job-aggregate"></script>
@@ -733,21 +805,20 @@
   <script src="./client/app/image-caption-workflow.js?v=1.2.0-background-tags-no-ui"></script>
   <script src="./client/app/image-result-workflow.js?v=1.7.4-canonical-batch-completion"></script>
   <script src="./client/app/job-resume-workflow.js?v=1.3.11-unified-reasoning-resume"></script>
-  <script src="./client/features/plugins/workflow.js?v=1.0.0-plugins"></script>
+  <script src="./client/features/plugins/workflow.js?v=1.0.12-mcp-service-badge"></script>
+  <script src="./client/app/agent-workflow.js?v=1.1.1-waiting-trace-autoscroll"></script>
   <script src="./client/app/submit-workflow.helpers.js?v=1.5.2-batch-dispatch-projection"></script>
   <script src="./client/app/submit-workflow-policy.js?v=1.1.0-canonical-edit-pending-position"></script>
-  <script src="./client/app/submit-workflow.js?v=1.5.13-intent-trace"></script>
-  <script src="./client/app/chat-workflow.js?v=1.6.4-full-context-history&context-selection=1&native-file-routing=1&system-context-v2=1"></script>
+  <script src="./client/app/submit-workflow.js?v=1.5.14-agent-only"></script>
+  <script src="./client/app/chat-workflow.js?v=1.6.4-full-context-history&plugin-preload=1&context-selection=1&native-file-routing=1&system-context-v2=1"></script>
   <script src="./client/app/image-task-preparation.js?v=1.0.0-shared-image-prep"></script>
   <script src="./client/app/image-workflow.js?v=1.6.7-stable-turn-identity"></script>
   <script src="./client/app/image-batch-workflow.js?v=1.0.6-action-lifecycle"></script>
-  <script src="./client/app/regenerate-workflow.js?v=1.2.9-intent-first"></script>
+  <script src="./client/app/regenerate-workflow.js?v=1.3.0-agent-submit"></script>
   <script src="./client/app/message-workflow.js?v=1.3.46-action-lifecycle"></script>
-  <script src="./client/app/display-history-workflow.js?v=2.0.9-action-lifecycle"></script>
+  <script src="./client/app/display-history-workflow.js?v=2.0.10-waiting-trace-autoscroll"></script>
   <script src="./client/ui/scroll-metrics.js?v=1.0.0"></script>
   <script src="./client/app/scroll-focus-workflow.js?v=1.3.33"></script>
-  <script src="./client/app/route-intent-workflow.js?v=4.4.13-constrained-route-repair"></script>
-  <script src="./client/app/clarification-choice-workflow.js?v=1.0.1-persist-disabled-state"></script>
 
   <script src="./client/app/reasoning-workflow.js?v=1.3.35-reasoning-persistence"></script>
   <script src="./client/ui/file-actions.js?v=1.2.67"></script>
@@ -768,11 +839,11 @@
   <script src="./client/app/runtime.js?v=1.2.69-semver-label"></script>
   <script src="./client/ui/announcement-center.js?v=1.0.3-background-refresh-failure"></script>
   <script src="./client/ui/version-changelog.js?v=1.1.0-cards"></script>
-  <script src="./client/app/media-workflow.js?v=1.2.70-clarification-media-isolation"></script>
+  <script src="./client/app/media-workflow.js?v=1.2.71-image-boxes"></script>
   <script src="./client/app/session-resources.js?v=1.1.1-session-draft-cleanup"></script>
   <script src="./client/app/session-panel-workflow.js?v=1.2.67"></script>
   <script src="./client/features/skin-system/skin-switcher.js?v=1.1.0-on-demand-skin-sheet"></script>
-  <script src="./client/app/bootstrap-workflow.js?v=2.1.2-ime-platform-guard"></script>
+  <script src="./client/app/bootstrap-workflow.js?v=2.1.3-agent-model"></script>
   <script src="./client/app/image-result-reconciliation.js?v=1.1.0-durable-canonical-result"></script>
   <script src="./app.js?v=2.4.2-ghost-job-cleanup"></script>
   </template>

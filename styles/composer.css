@@ -167,6 +167,64 @@ body.session-sidebar-collapsed .composer.compact-composer{
   align-items:center!important;
   line-height:1!important;
 }
+/* MCP configuration entry in the left composer toolbar. */
+.composer-actions .composer-action-left .mcp-config-btn{
+  position:relative!important;
+  overflow:visible!important;
+  color:var(--composer-text-muted, #64748b)!important;
+  border-color:var(--composer-line, rgba(148,163,184,.28))!important;
+  background:var(--composer-surface-veil, rgba(248,250,252,.66))!important;
+  box-shadow:none!important;
+  transition:border-color .15s,background .15s,color .15s,box-shadow .15s!important;
+}
+.composer-actions .composer-action-left .mcp-config-btn svg path{
+  fill:none!important;
+  stroke:currentColor!important;
+  stroke-width:11.0667!important;
+  stroke-linecap:round!important;
+  stroke-linejoin:round!important;
+}
+.composer-actions .composer-action-left .mcp-config-btn.has-tools{
+  color:var(--composer-accent, #2563eb)!important;
+  border-color:var(--composer-accent-border, color-mix(in srgb, var(--composer-accent, #2563eb) 32%, var(--composer-surface, #fff)))!important;
+  background:var(--composer-accent-soft, color-mix(in srgb, var(--composer-accent, #2563eb) 10%, var(--composer-surface, #fff)))!important;
+}
+.composer-actions .composer-action-left .mcp-config-count{
+  position:absolute!important;
+  top:-5px!important;
+  right:-5px!important;
+  z-index:2!important;
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  box-sizing:border-box!important;
+  min-width:18px!important;
+  height:18px!important;
+  padding:0 4px!important;
+  border:2px solid var(--composer-surface, #fff)!important;
+  border-radius:999px!important;
+  background:var(--composer-accent, #2563eb)!important;
+  color:#fff!important;
+  font-size:10px!important;
+  font-weight:800!important;
+  line-height:1!important;
+  font-variant-numeric:tabular-nums!important;
+  box-shadow:0 2px 6px color-mix(in srgb, var(--composer-accent, #2563eb) 34%, transparent)!important;
+  pointer-events:none!important;
+}
+.composer-actions .composer-action-left .mcp-config-count[hidden]{
+  display:none!important;
+}
+.composer-actions .composer-action-left .mcp-config-btn:hover,
+.composer-actions .composer-action-left .mcp-config-btn:focus-visible{
+  color:var(--composer-accent, #2563eb)!important;
+  border-color:var(--composer-accent-border, color-mix(in srgb, var(--composer-accent, #2563eb) 36%, var(--composer-surface, #fff)))!important;
+  background:var(--composer-accent-soft, color-mix(in srgb, var(--composer-accent, #2563eb) 14%, var(--composer-surface, #fff)))!important;
+}
+.composer-actions .composer-action-left .mcp-config-btn:focus-visible{
+  outline:2px solid var(--composer-accent-ring, color-mix(in srgb, var(--composer-accent, #2563eb) 28%, transparent))!important;
+  outline-offset:1px!important;
+}
 .composer-actions button.stop-mode,
 #sendBtn.stop-mode,
 .composer-actions #sendBtn.stop-mode,
@@ -498,6 +556,16 @@ body.app-booting .composer.compact-composer *{
     width:20px!important;
     height:20px!important;
   }
+  .composer-actions .composer-action-left .mcp-config-count{
+    top:-4px!important;
+    right:-4px!important;
+    min-width:16px!important;
+    height:16px!important;
+    padding:0 3px!important;
+    border-width:1.5px!important;
+    font-size:9px!important;
+  }
+
   .composer-actions .composer-runtime-switch{
     max-width:min(236px,45vw)!important;
     height:40px!important;
@@ -608,6 +676,14 @@ body.app-booting .composer.compact-composer *{
     width:17px!important;
     height:17px!important;
   }
+  .composer-actions .composer-action-left .mcp-config-count{
+    top:-3px!important;
+    right:-3px!important;
+    min-width:15px!important;
+    height:15px!important;
+    font-size:9px!important;
+  }
+
   .composer-actions .composer-action-right{gap:3px!important;}
   .composer-actions button[type=submit]{
     width:38px!important;
@@ -635,6 +711,15 @@ body.app-booting .composer.compact-composer *{
     width:16px!important;
     height:16px!important;
   }
+  .composer-actions .composer-action-left .mcp-config-count{
+    top:-2px!important;
+    right:-2px!important;
+    min-width:14px!important;
+    height:14px!important;
+    padding:0 2px!important;
+    font-size:9px!important;
+  }
+
   .composer-actions button[type=submit]{
     width:36px!important;
     min-width:36px!important;

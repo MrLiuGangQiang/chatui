@@ -55,8 +55,8 @@ function feedbackModelDetails(content) {
   const normalized = normalizeFeedback(content);
   const marker = '【模型信息（自动填写）】';
   const context = normalized.includes(marker) ? normalized.slice(normalized.lastIndexOf(marker) + marker.length) : '';
-  const read = label => context.match(new RegExp(`^${label}：(.+)$`, 'm'))?.[1]?.trim() || '';
-  return { routeModel: read('意图模型') || read('意图识别模型') || '未配置', chatModel: read('聊天模型') || '未配置' };
+  const read = label => context.match(new RegExp('^' + label + '：(.+)$', 'm'))?.[1]?.trim() || '';
+  return { chatModel: read('聊天模型') || '未配置' };
 }
 
 function feedbackDetailsMarkdown(content) {
@@ -72,7 +72,7 @@ function feedbackMessage(content, username = '', now = new Date()) {
     msgtype: 'markdown',
     markdown: {
       title: `问题反馈 · ${author}`,
-      text: `### 🐞 新问题反馈\n\n> 提交人：${author}  \n> 提交时间：${submittedAt}\n\n---\n\n${feedbackDetailsMarkdown(content)}\n\n---\n\n#### 模型信息\n- 意图模型：\`${models.routeModel}\`\n- 聊天模型：\`${models.chatModel}\``,
+      text: `### 🐞 新问题反馈\n\n> 提交人：${author}  \n> 提交时间：${submittedAt}\n\n---\n\n${feedbackDetailsMarkdown(content)}\n\n---\n\n#### 模型信息\n- 聊天模型：\`${models.chatModel}\``,
     },
   };
 }
@@ -81,7 +81,7 @@ function createDingTalkFeedbackSender({ accessToken = process.env.DINGTALK_FEEDB
   const normalizedWebhook = normalizeWebhook(accessToken);
   return {
     configured: Boolean(normalizedWebhook),
-    async send(content, { username = '', routeModel = '', chatModel = '' } = {}) {
+    async send(content, { username = '', chatModel = '' } = {}) {
       const userContent = feedbackUserContent(content);
       if (!userContent) {
         const err = new Error('请填写需要反馈的问题');
@@ -89,7 +89,7 @@ function createDingTalkFeedbackSender({ accessToken = process.env.DINGTALK_FEEDB
         err.statusCode = 400;
         throw err;
       }
-      const text = feedbackWithModelContext(content, { routeModel, chatModel });
+      const text = feedbackWithModelContext(content, { chatModel });
       if (!normalizedWebhook) {
         const err = new Error('反馈通道尚未配置');
         err.code = 'FEEDBACK_NOT_CONFIGURED';

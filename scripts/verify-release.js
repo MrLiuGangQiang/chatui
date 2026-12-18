@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
 const { ROOT, checkProject, readJson } = require('./check-project');
 const { readVersion, validateVersion } = require('./version-source');
 
@@ -24,14 +22,7 @@ function verifyRelease(tag) {
   if (packageJson.version !== canonicalVersion || packageLock.version !== canonicalVersion || packageLock.packages?.['']?.version !== canonicalVersion) {
     throw new Error(`[release-check] package.json and package-lock.json must mirror version.json ${canonicalVersion}.`);
   }
-  const notesPath = path.join(ROOT, 'docs', 'releases', `${tag}.md`);
-  if (!fs.existsSync(notesPath)) throw new Error(`[release-check] missing release notes: docs/releases/${tag}.md.`);
-  const notes = fs.readFileSync(notesPath, 'utf8').trim();
-  if (!notes.startsWith(`# ChatUI ${tag}`)) throw new Error(`[release-check] docs/releases/${tag}.md must start with # ChatUI ${tag}.`);
-  if (notes.includes('Fill in the user-facing changes for this formal release.')) {
-    throw new Error(`[release-check] docs/releases/${tag}.md still contains the release-prepare placeholder.`);
-  }
-  return { ...project, tag, notesPath };
+  return { ...project, tag };
 }
 
 if (require.main === module) {

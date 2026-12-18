@@ -17,7 +17,7 @@
   // Image dimensions are a user-facing generation setting: provider auto mode
   // is the default, and a size explicitly selected in the settings page is
   // forwarded on the generation/edit request. Textual dimensions stay part of
-  // the creative prompt and never become route/plan arguments.
+  // the creative prompt and never become provider arguments.
   const IMAGE_SIZE_DEFAULT = 'auto';
   const IMAGE_SIZES = Object.freeze(['auto', '1024x1024', '1024x1536', '1536x1024']);
   const IMAGE_QUALITIES = Object.freeze(['auto', 'low', 'medium', 'high', 'standard', 'hd']);
@@ -87,137 +87,6 @@
   });
 
 
-  // Explicit directives are user-language facts that the local compiler may
-  // apply before it considers an LLM proposal. They deliberately carry no
-  // executable arguments or identities: the compiler still resolves the
-  // declared resource scope against the canonical candidate catalog.
-  const EXPLICIT_ROUTE_DIRECTIVES = Object.freeze([
-    Object.freeze({
-      operation: 'web_search',
-      relation: 'new',
-      resource_scope: 'none',
-      input_patterns: Object.freeze([
-        /(?:\u8054\u7f51|\u4e0a\u7f51|\u7f51\u7edc)\s*(?:\u641c\u7d22|\u67e5\u8be2|\u67e5\u627e)/i,
-        /(?:\u641c\u7d22|\u67e5\u8be2|\u67e5\u627e)\s*(?:\u7f51\u9875|\u7f51\u7edc|\u6700\u65b0)/i,
-        /\bweb\s*search\b/i,
-        // 查查/查一下/看看/了解 + 最新/最近/当下… + 信息类名词（“查查最新信息”）。
-        /(?<![检审])(?:查(?:查|一下|一查|下)?|查询|查找|搜(?:索|一下|下)?|检索|看(?:看|一下)?|了解(?:一下|下)?|关注(?:一下)?)[^。！？!?\r\n]{0,10}(?:最新|最近|近期|当下|现在|当前|实时|今日|今天)(?:的)?[^。！？!?\r\n]{0,10}(?:信息|消息|新闻|资讯|行情|动态|价格|数据|进展|版本|发布|公告|通知|天气|汇率|股价|排名|情况|走势|报价|更新|状态|报告|文章)/i,
-        // 最新/最近… + 信息类名词（“最近有什么新闻”“最新消息”）。今天/现在等
-        // 常出现在陈述句中（“现在状态不错”），不作为独立锚点。
-        /(?:^|[，,。；！？\s])(?:最新|最近|近期|实时|当下)(?:的)?[^。！？!?\r\n]{0,8}(?:信息|消息|新闻|资讯|行情|动态|价格|数据|进展|版本|发布|公告|通知|天气|汇率|股价|排名|情况|走势|报价|更新|状态|报告|文章)/i,
-        /\b(?:check|look\s*up|find\s*out|search|research|google|bing)\b[^.!?\r\n]{0,24}\b(?:latest|recent|current|today'?s|up[-\s]?to[-\s]?date)\b[^.!?\r\n]{0,12}\b(?:news|info(?:rmation)?|updates?|prices?|status|releases?|weather|rates?|scores?|results?|version)\b/i,
-        /\b(?:latest|recent|current|today'?s)\b[^.!?\r\n]{0,12}\b(?:news|updates?|info(?:rmation)?|prices?|status|weather|releases?|rates?)\b/i,
-      ]),
-      excluded_input_patterns: Object.freeze([
-        // 本地文件/图片请求不是联网查找（“查一下最新的文档”“看看最新生成的图”）。
-        /(?:查(?:查|一下|下)?|查询|查找|搜(?:索|一下)?|检索)[^。！？!?\r\n]{0,6}(?:这个|这份|这篇|我的|我们)?(?:文件|文档|附件|图片|照片|截图|图)/i,
-        /(?:查(?:查|一下|下)?|查询|查找|搜(?:索|一下)?|检索)\s*(?:这个|这份|这篇|我的|我们)?\s*(?:报告|文章)/i,
-        /(?:看(?:看|一下)?|了解(?:一下)?)[^。！？!?\r\n]{0,6}(?:这张|那张|这张图|那张图|图片|照片|图)/i,
-        /(?:最新|最近|近期)(?:的)?\s*(?:文件|文档|附件|图片|照片|截图)/i,
-        // “把最新版本发我/下载/安装”要的是已有产物，不是检索。
-        /(?:最新|最近|近期)(?:的)?[^。！？!?\r\n]{0,10}(?:版本|更新|状态|数据|信息)[^。！？!?\r\n]{0,4}(?:发我|发给我|发一下|上传|下载|安装)/i,
-        /\b(?:check|look\s*up|look\s*at)\b[^.!?\r\n]{0,12}\b(?:this|the|my)\s+(?:file|document|image|photo|picture|attachment)\b/i,
-        /\b(?:latest|recent|current)\b[^.!?\r\n]{0,10}\b(?:file|document|image|photo|picture|attachment)\b/i,
-      ]),
-    }),
-    Object.freeze({
-      operation: 'ocr',
-      relation: 'new',
-      resource_scope: 'current',
-      required_current_resource_type: 'image',
-      input_patterns: Object.freeze([
-        /(?:\u63d0\u53d6|\u8bc6\u522b|\u8bfb\u53d6|\u8bfb\u51fa|ocr|extract|recognize)\s*(?:\u56fe(?:\u7247)?(?:\u91cc|\u4e2d|\u4e0a)?\u7684?)?\s*(?:\u6587\u5b57|\u6587\u672c|\u5b57|text|words?|characters?)/i,
-        /(?:\u56fe(?:\u7247)?|\u56fe\u50cf|\u7167\u7247|image|photo).{0,16}(?:\u6587\u5b57|\u6587\u672c|\u5b57|text|words?|characters?)/i,
-      ]),
-      excluded_input_patterns: Object.freeze([
-        /(?:\u4e0a\u4e00\u5f20\u56fe(?:\u7247)?|\u4e4b\u524d\u7684?\u56fe(?:\u7247)?|\u521a\u624d\u7684?\u56fe(?:\u7247)?|\u4e0a\u6b21\u7684?\u56fe(?:\u7247)?|\u5386\u53f2\u56fe(?:\u7247)?|\u751f\u6210\u7684?\u56fe(?:\u7247)?|(?:previous|last|history|generated|that)\s+(?:image|photo))/i,
-      ]),
-    }),
-    Object.freeze({
-      // Asking for an image prompt is text authoring, not a request to call
-      // an image-generation provider. Keep this ahead of the broad “再生成”
-      // rule so “重新生成提示词” cannot accidentally become a picture job.
-      operation: 'plain_chat',
-      relation: 'followup',
-      resource_scope: 'none',
-      input_patterns: Object.freeze([
-        /(?:^|[，,。！？\s])(?:请|帮我|给我|帮忙)?(?:重新|再|换(?:一个)?场景(?:后)?|换个场景(?:后)?|优化|改写|写|编写|生成|提供).{0,12}(?:(?:生图|绘图|画图|绘画|图片|图像)\s*)?(?:提示词|prompt)/i,
-        /\b(?:write|create|generate|give|improve|rewrite)\b.{0,24}\b(?:image|art|drawing)?\s*prompt\b/i,
-      ]),
-      excluded_input_patterns: Object.freeze([
-        /(?:提示词|prompt).{0,16}(?:生成|画|绘制|制作|创建).{0,8}(?:图片|图像|图|作品)/i,
-        /\b(?:use|using|based on)\b.{0,24}\bprompt\b.{0,24}\b(?:generate|draw|create|make)\b.{0,12}\b(?:an?\s+)?image\b/i,
-      ]),
-    }),
-    Object.freeze({
-      // A standalone generation imperative carries enough semantics to avoid
-      // an LLM classification call. This remains intentionally narrow: asking
-      // for a prompt, an explanation, analysis, or an edit still goes through
-      // the semantic router.
-      operation: 'text_to_image',
-      relation: 'new',
-      resource_scope: 'none',
-      input_patterns: Object.freeze([
-        /^(?:\u8bf7|\u5e2e\u6211|\u7ed9\u6211|\u6211\u8981|\u6211\u60f3|\u60f3\u8981|\u80fd\u5426|\u53ef\u4ee5)?\s*(?:\u751f\u6210|\u753b|\u7ed8\u5236|\u521b\u4f5c|\u5236\u4f5c|\u521b\u5efa)\s*(?:\u4e00|\u4e2a|\u5f20|\u5e45|\u53ea|\u5957)?/i,
-        /^(?:generate|draw|create)\b/i,
-      ]),
-      excluded_input_patterns: Object.freeze([
-        /(?:\u63d0\u793a\u8bcd|prompt|\u6587\u6848|\u63cf\u8ff0|\u5206\u6790|\u89e3\u91ca|\u8bc6\u522b|ocr|\u63d0\u53d6|\u4fee\u6539|\u7f16\u8f91|\u66ff\u6362)/i,
-        /(?:\u53c2\u8003|\u57fa\u4e8e|\u6309\u7167|\u4ee5).{0,24}(?:\u8fd9|\u90a3|\u4e0a\u4e00|\u4e4b\u524d|\u521a\u624d)?(?:\u5f20)?\u56fe(?:\u7247)?/i,
-        /(?:\u753b|draw).{0,20}(?:\u91cc\u9762|\u4e2d\u7684?).{0,12}(?:\u662f\u4ec0\u4e48|\u4ec0\u4e48|what)/i,
-      ]),
-    }),
-    Object.freeze({
-      // “再画…” explicitly requests another generated result. It is a
-      // conversational follow-up, but it does not authorize using a prior
-      // image unless the user separately names that image as a reference.
-      operation: 'text_to_image',
-      relation: 'followup',
-      resource_scope: 'none',
-      input_patterns: Object.freeze([
-        /^(?:\u518d|\u53e6\u5916|\u53e6|\u91cd\u65b0)\s*(?:\u753b|\u7ed8\u5236|\u751f\u6210|\u521b\u4f5c|\u5236\u4f5c)/i,
-      ]),
-      excluded_input_patterns: Object.freeze([
-        /(?:\u53c2\u8003|\u57fa\u4e8e|\u6309\u7167|\u4ee5).{0,24}(?:\u8fd9|\u90a3|\u4e0a\u4e00|\u4e4b\u524d|\u521a\u624d)?(?:\u5f20)?\u56fe(?:\u7247)?/i,
-        /(?:\u4fee\u6539|\u7f16\u8f91|\u66ff\u6362|\u628a).{0,24}(?:\u8fd9|\u90a3|\u4e0a\u4e00|\u4e4b\u524d|\u521a\u624d)?(?:\u5f20)?\u56fe(?:\u7247)?/i,
-      ]),
-    }),
-  ]);
-
-
-  const PRIOR_ORDINAL_RESOURCE_PATTERNS = Object.freeze({
-    image: /(?:\u4e0a\u4e00\u5f20\u56fe(?:\u7247)?|\u4e4b\u524d\u7684?\u56fe(?:\u7247)?|\u521a\u624d\u7684?\u56fe(?:\u7247)?|\u4e0a\u6b21\u7684?\u56fe(?:\u7247)?|\u5386\u53f2\u56fe(?:\u7247)?|\u751f\u6210\u7684?\u56fe(?:\u7247)?|(?:previous|last|history|generated|that)\s+(?:image|photo))/i,
-    file: /(?:(?:\u521a\u624d|\u4e4b\u524d|\u4e0a\u6b21|\u524d\u9762|\u4e0a\u8ff0)(?:\u6587\u4ef6|\u9644\u4ef6|\u6587\u6863)|(?:previous|last|history|that)\s+(?:file|document|pdf|spreadsheet|report))/i,
-  });
-
-
-  // With exactly one current upload, short deictic questions such as “这是什么”
-  // refer to that upload unless the user explicitly points to an earlier or
-  // quoted resource. This is a deterministic turn-boundary fact, not something
-  // the route model may redirect to unrelated historical media.
-  const CURRENT_UPLOAD_DEICTIC_PATTERNS = Object.freeze([
-    /^(?:请|麻烦)?\s*(?:帮我)?\s*(?:这|这个|这是|这个是|它|它是|这里面|这个里面)\s*(?:是)?\s*(?:什么|啥|什么意思|什么东西|什么内容|什么文件|什么类型|做什么的|干什么的|怎么回事)\s*[。！？!?]*$/i,
-    /^(?:请|麻烦)?\s*(?:帮我)?\s*(?:看|看看|查看|读|读一下|分析|分析一下|识别|说明|介绍|解释)(?:一下)?\s*(?:这|这个|它|这里面|这个里面)\s*[。！？!?]*$/i,
-    /^(?:请|麻烦)?\s*(?:帮我)?\s*(?:看|看看|查看|读|读一下|分析|分析一下|识别|说明|介绍|解释)(?:一下)?\s*[。！？!?]*$/i,
-    /^(?:what(?:'s|\s+is)\s+this|what\s+is\s+it|tell\s+me\s+what\s+this\s+is|take\s+a\s+look\s+at\s+this|(?:analy[sz]e|inspect|identify|explain)\s+this)[.!?]*$/i,
-  ]);
-
-  function currentUploadDirective(text = '', catalog = []) {
-    const currentMedia = catalog.filter(candidate => (
-      candidate?.source === 'current' && ['image', 'file'].includes(candidate?.type)
-    ));
-    if (currentMedia.length !== 1) return null;
-    if (catalog.some(candidate => candidate?.source === 'quoted')) return null;
-    if (Object.values(PRIOR_ORDINAL_RESOURCE_PATTERNS).some(pattern => pattern.test(text))) return null;
-    if (!CURRENT_UPLOAD_DEICTIC_PATTERNS.some(pattern => pattern.test(text))) return null;
-    return Object.freeze({
-      operation: currentMedia[0].type === 'image' ? 'image_qa' : 'file_qa',
-      relation: 'new',
-      resource_scope: 'current',
-    });
-  }
-
-
   function resourceRequirement(type, roles, min = 0, max = Infinity) {
     return Object.freeze({
       type,
@@ -276,54 +145,6 @@
 
   function resourceRequirementsFor(operation = '') {
     return RESOURCE_REQUIREMENTS[stringValue(operation)] || Object.freeze([]);
-  }
-
-  function directiveMatches(directive = {}, text = '', catalog = []) {
-    if (!directive?.input_patterns?.some(pattern => pattern.test(text))) return false;
-    if (directive.excluded_input_patterns?.some(pattern => pattern.test(text))) return false;
-    if (directive.required_current_resource_type
-        && !catalog.some(candidate => (
-          candidate?.source === 'current'
-          && candidate?.type === directive.required_current_resource_type
-        ))) return false;
-    return true;
-  }
-
-  function explicitRouteDirectiveFor({ input = '', candidates = [] } = {}) {
-    const text = stringValue(input);
-    const catalog = Array.isArray(candidates) ? candidates : [];
-    const uploadDirective = currentUploadDirective(text, catalog);
-    if (uploadDirective) return uploadDirective;
-    for (const directive of EXPLICIT_ROUTE_DIRECTIVES) {
-      if (!directiveMatches(directive, text, catalog)) continue;
-      return Object.freeze({
-        operation: directive.operation,
-        relation: directive.relation,
-        resource_scope: directive.resource_scope,
-      });
-    }
-    return null;
-  }
-
-  // Single fact source for "explicit online lookup" semantics. The web_search
-  // directive's own patterns decide this; consumers must not copy the phrase
-  // lists. An explicit online lookup is a user-language fact ("查查最新信息",
-  // "check the latest news"): the request references information that cannot
-  // exist in offline knowledge, so it is retrieval by definition - not a guess
-  // about user intent.
-  function isExplicitWebLookup(input = '') {
-    const text = stringValue(input);
-    if (!text) return false;
-    const webSearchDirective = EXPLICIT_ROUTE_DIRECTIVES.find(directive => directive.operation === 'web_search');
-    return !!webSearchDirective && directiveMatches(webSearchDirective, text, []);
-  }
-
-  function ordinalResourceScopeFor({ input = '', type = '', candidates = [] } = {}) {
-    const resourceType = stringValue(type);
-    const catalog = Array.isArray(candidates) ? candidates : [];
-    if (!catalog.some(candidate => candidate?.type === resourceType && candidate?.source === 'current')) return '';
-    if (PRIOR_ORDINAL_RESOURCE_PATTERNS[resourceType]?.test(stringValue(input))) return '';
-    return 'current';
   }
 
   function executionBindingIssues(operation = '', bindings = []) {
@@ -588,7 +409,7 @@
   // transparent <-> opaque are the semantic opposites of the background
   // argument; excluding one must resolve to the other even when white/black
   // remain in the value domain. Other values have no implicit opposite, so a
-  // multi-value remainder stays ambiguous and needs clarification.
+  // multi-value remainder stays ambiguous and fails closed.
   function negationOpposite(name, value) {
     if (name !== 'background') return null;
     const text = JSON.stringify(value);
@@ -621,17 +442,15 @@
 
     for (const [name, spec] of Object.entries(registered.arguments)) {
       if (name === 'prompt') {
-        // The provider prompt and the text that controls provider parameters are
-        // intentionally separate. Route/image-plan semantic context may enrich
-        // the prompt, but only the raw user turn (or a structured planner field)
-        // is allowed to choose count, quality, format, or background.
+        // The provider prompt and explicit user controls are intentionally
+        // separate. Only the raw user turn or a structured caller override may
+        // choose quality, format, or background.
         resolved.prompt = stringValue(prompt);
         evidence.prompt = Object.freeze([]);
       } else if (spec.fixed) {
-        // A fixed route/plan default keeps provider auto mode at the argument
+        // A fixed capability default keeps provider auto mode at the argument
         // layer; a size chosen in the settings page is applied to the provider
-        // payload at execution time. An explicit override still wins because it
-        // is a user-authorised structured choice rather than a model guess.
+        // payload at execution time. An explicit override still wins.
         const fixedOverride = spec.allowFixedOverride === true
           && overrides && Object.prototype.hasOwnProperty.call(overrides, name);
         resolved[name] = fixedOverride ? normalizeArgumentValue(name, overrides[name]) : spec.default;
@@ -649,7 +468,7 @@
 
         if (hasOverride) {
           resolved[name] = normalizeArgumentValue(name, overrides[name]);
-          evidence[name] = Object.freeze(['clarification_answer.v1']);
+          evidence[name] = Object.freeze(['explicit_override.v1']);
         } else if (positiveValues.length > 1) {
           conflicts.push(Object.freeze({ name, values: Object.freeze(positiveValues), evidence: Object.freeze(evidenceItems) }));
           continue;
@@ -705,26 +524,7 @@
   }
 
 
-  function choicesForArgument(name = '', values = null) {
-    const labels = {
-      size: { '1024x1024': '方图 1024 × 1024', '1024x1536': '竖图 1024 × 1536', '1536x1024': '横图 1536 × 1024' },
-      quality: { low: '低质量', medium: '中等质量', high: '高质量', standard: '标准质量', hd: 'HD 质量' },
-      background: { transparent: '透明背景', opaque: '不透明背景', white: '白色背景', black: '黑色背景' },
-      output_format: { png: 'PNG', jpeg: 'JPEG', webp: 'WebP' },
-    };
-    const registeredValues = name === 'size' ? IMAGE_SIZES
-      : name === 'quality' ? IMAGE_QUALITIES
-        : name === 'background' ? IMAGE_BACKGROUNDS
-          : name === 'output_format' ? IMAGE_OUTPUT_FORMATS
-              : [];
-    const requested = Array.isArray(values) ? values : registeredValues;
-    return [...new Set(requested.map(value => normalizeArgumentValue(name, value)))]
-      .filter(value => value !== 'auto')
-      .filter(value => !validateArgument(name, value, IMAGE_ARGUMENTS[name] || {}))
-      .map(value => Object.freeze({ value, label: String(labels[name]?.[value] || value) }));
-  }
-
-  function clarificationQuestion(result = {}) {
+  function executionArgumentError(result = {}) {
     const conflicts = Array.isArray(result.conflicts) ? result.conflicts : [];
     const invalid = Array.isArray(result.invalid) ? result.invalid : [];
     if (conflicts.length) {
@@ -886,9 +686,6 @@
     FORBIDDEN_CHANGES_PREFIXES,
     capabilityFor,
     resourceRequirementsFor,
-    explicitRouteDirectiveFor,
-    isExplicitWebLookup,
-    ordinalResourceScopeFor,
     executionBindingIssues,
     validateExecutionBindings,
     assertExecutionBindings,
@@ -897,8 +694,7 @@
     validateArguments,
     parseImageParameterCandidates,
     resolveExecutionArguments,
-    choicesForArgument,
-    clarificationQuestion,
+    executionArgumentError,
     changesFamilyForPath,
     changesFamilyForOperation,
     equivalentAlternativesFor,

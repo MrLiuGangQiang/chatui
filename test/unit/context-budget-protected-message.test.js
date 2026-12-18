@@ -57,7 +57,6 @@ function testRequiredContextOverflowFailsWithoutSemanticTruncation() {
 function testExplicitQuoteIsProtectedAndOverflowFailsClosed() {
   const workflow = chatWorkflow.createChatWorkflow({ state: {}, applyContextBudget: contextBudget.applyContextBudget });
   assert.strictEqual(workflow.protectedContextMessageCount({ quotedMessage: { role: 'assistant' } }), 1, 'an explicit quote is required execution context');
-  assert.strictEqual(workflow.protectedContextMessageCount({ routeContextMessageCount: 2, quotedMessage: { role: 'assistant' } }), 2);
   assert.deepStrictEqual(workflow.protectedHistoryIndexes([
     { role: 'user', content: 'quoted body' },
     { role: 'user', content: 'current question' },

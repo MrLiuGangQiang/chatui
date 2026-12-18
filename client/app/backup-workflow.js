@@ -77,7 +77,6 @@
       promptDraft: asText(value.promptDraft).slice(0, 20000),
       reasoningMode: value.reasoningMode === undefined || value.reasoningMode === null ? undefined : !!value.reasoningMode,
       reasoningType: ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.reasoningType) ? value.reasoningType : '',
-      pendingClarification: isRecord(value.pendingClarification) ? repairImportedMediaMarkup(cloneJson(value.pendingClarification, null)) : null,
       createdAt: Number(value.createdAt) || Date.now(),
       updatedAt: Number(value.updatedAt) || Date.now(),
       snapshotUpdatedAt: 0,
@@ -379,8 +378,7 @@
   function collectBackupMediaKeys(sessions = [], collectKeys = defaultCollectIndexedDbKeys) {
     const keys = new Set();
     // Scan the complete persisted session record rather than just the current
-    // message fields. Older snapshots keep media descriptors in presentation,
-    // pending-clarification, or compatibility display fields.
+    // message fields so imported media descriptors remain recoverable.
     (Array.isArray(sessions) ? sessions : []).forEach(session => collectKeys(session, keys));
     return [...keys];
   }

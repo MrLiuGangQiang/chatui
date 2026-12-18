@@ -102,6 +102,7 @@ function createJobStores(options = {}) {
     imageJobs: new JobStore('image', options),
     chatJobs: new JobStore('chat', options),
     imageBatchJobs: new JobStore('image_batch', options),
+    agentJobs: new JobStore('agent', options),
   };
 }
 

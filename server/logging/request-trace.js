@@ -24,7 +24,7 @@ const DEFAULT_TRACE_MAX_BYTES = 20 * 1024 * 1024;
 const DEFAULT_TRACE_ROTATIONS = 3;
 const DEFAULT_TEXT_LIMIT = 16 * 1024;
 const DEFAULT_MESSAGE_LIMIT = 12;
-const ROUTE_MESSAGE_LIMIT = 20;
+const CHAT_MESSAGE_LIMIT = 20;
 const BINARY_FIELD_RE = /^(?:b64(?:_json)?|base64|file_data|image_data|audio_data|input_audio|bytes)$/i;
 const CREDENTIAL_FIELD_RE = /api[_-]?key|authorization|secret|password|cookie|set-cookie|access[_-]?token|refresh[_-]?token/i;
 
@@ -374,25 +374,10 @@ function summarizeExecutionContract({
   };
 }
 
-function isRouteIntentRequest(payload = {}) {
-  const schemaName = String(
-    payload?.text?.format?.name
-    || payload?.response_format?.json_schema?.name
-    || '',
-  );
-  if (/route_intent/i.test(schemaName)) return true;
-  const items = Array.isArray(payload?.input)
-    ? payload.input
-    : (Array.isArray(payload?.messages) ? payload.messages : []);
-  return items.some(message => /route_intent\.v(?:1|2)/i.test(textFromContent(message?.content)));
-}
-
-function requestKind(targetPath = '', payload = {}, kind = '') {
+function requestKind(targetPath = '', _payload = {}, kind = '') {
   if (kind) return kind;
   const path = String(targetPath || '').split('?')[0];
-  if (path === '/chat/completions' || path === '/responses') {
-    return isRouteIntentRequest(payload) ? 'route_intent' : 'chat';
-  }
+  if (path === '/chat/completions' || path === '/responses') return 'chat';
   if (path === '/images/generations') return 'image_generation';
   if (path === '/images/edits') return 'image_edit';
   return 'api_proxy';
@@ -413,13 +398,13 @@ function summarizeRequestPayload(payload = {}, {
   const fields = Object.keys(payload).filter(k => !CREDENTIAL_FIELD_RE.test(k));
   const model = String(payload.model || '');
 
-  if (['route_intent', 'route_understanding', 'route_critic', 'route_repair', 'route_fallback', 'chat'].includes(kind)) {
+  if (kind === 'chat') {
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
     const input = Array.isArray(payload.input) ? payload.input : [];
     const transport = input.length || payload.text ? 'responses' : 'chat';
     const combined = transport === 'responses' ? input : messages;
     const msgSummary = summarizeMessages(combined, {
-      messageLimit: ROUTE_MESSAGE_LIMIT,
+      messageLimit: CHAT_MESSAGE_LIMIT,
       secrets,
       includeText,
       includeSystemText,
@@ -506,7 +491,7 @@ function summarizeResponsePayload(response, {
   const fields = Object.keys(response);
   const model = String(response.model || '');
 
-  if (['route_intent', 'route_understanding', 'route_critic', 'route_repair', 'route_fallback', 'chat'].includes(kind)) {
+  if (kind === 'chat') {
     const choices = Array.isArray(response.choices) ? response.choices : [];
     const usage = response.usage || {};
     const outputText = responseOutputText(response);

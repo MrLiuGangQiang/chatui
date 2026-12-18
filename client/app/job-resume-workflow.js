@@ -569,12 +569,18 @@
             const completedSession = state.sessions.find((t) => t.id === e);
             completedSession &&
               (await saveSessionMessages(e, completedSession.messages || []));
+            if (s?.id && typeof disposeManagedJob === "function") {
+              try { await disposeManagedJob("image", s.id); } catch {}
+            }
             (clearImageJob(e), playDoneSound(), (taskOutcome = "completed"));
           } catch (t) {
             const terminal = isMissingJobError(t) || t?.terminalJob;
+            if (terminal && s?.id && typeof disposeManagedJob === "function") {
+              try { await disposeManagedJob("image", s.id); } catch {}
+            }
             terminal &&
               (clearImageJob(e), (taskOutcome = "failed"), (taskError = t));
-            const s = isMissingJobError(t)
+            const failureMessage = isMissingJobError(t)
               ? "恢复任务不存在或已失效，已停止恢复，请重新发送"
               : t?.message || String(t);
             const staleInvalid = t?.code === 'IMAGE_MASK_CARDINALITY_EXCEEDED'
@@ -583,13 +589,13 @@
               ? cleanupStalePendingDisplay(
                   e,
                   /正在生成图片|正在修改图片|正在恢复图片生成任务|正在恢复图片修改任务|已收到/,
-                  s,
+                  failureMessage,
                 )
               : showRunError(e, t, i, findMessageNodeByDisplayItem(i)),
               isMissingJobError(t) &&
                 e === state.activeSessionId &&
                 !findMessageNodeByDisplayItem(i) &&
-                addMessage("error", s, { rawText: s }));
+                addMessage("error", failureMessage, { rawText: failureMessage }));
           } finally {
             const options = {
               resumeKey,
@@ -644,9 +650,14 @@
       if (!index || !Array.isArray(index.children) || !index.children.length) {
         return void finishSessionTask(e, { resumeKey });
       }
+      const disposeRecoveredBatch = async () => {
+        if (!index?.batchId || typeof disposeImageBatchJob !== 'function') return;
+        try { await disposeImageBatchJob({ batchId: index.batchId }); } catch {}
+      };
       const session = state.sessions.find(item => item?.id === e);
       if (!session) {
         submitHelpers.clearImageBatchIndex?.(root.localStorage, e);
+        await disposeRecoveredBatch();
         return void finishSessionTask(e, { resumeKey });
       }
       const hasPendingChildren = index.children.some(child => child.status !== 'done');
@@ -899,14 +910,13 @@
           batchOutcome = 'completed';
           submitHelpers.clearImageBatchIndex?.(root.localStorage, e);
           index.children.forEach(child => submitHelpers.clearImageBatchChild?.(root.localStorage, e, child.jobId));
+          await disposeRecoveredBatch();
         } else if (terminalFailure) {
           batchOutcome = 'failed';
           batchError = terminalFailure.reason || null;
           submitHelpers.clearImageBatchIndex?.(root.localStorage, e);
           index.children.forEach(child => submitHelpers.clearImageBatchChild?.(root.localStorage, e, child.jobId));
-          if (typeof disposeImageBatchJob === 'function') {
-            try { await disposeImageBatchJob({ batchId: index.batchId }); } catch {}
-          }
+          await disposeRecoveredBatch();
         }
       } finally {
         state.resumingJobs.delete(resumeKey);

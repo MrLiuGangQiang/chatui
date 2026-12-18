@@ -57,8 +57,9 @@
   }
   function dataAttrFor(prefix, attr) { return 'data-' + prefix + '-' + attr; }
   function canCacheResourceUrl(url = '') { const value = String(url || '').trim(); return /^https?:\/\//i.test(value) || value.startsWith('/.') || value.startsWith('/') || value.startsWith('./') || value.startsWith('../'); }
-  function resolveResourceUrl(url = '') { try { return new URL(String(url || ''), globalThis.location?.href || 'http://localhost/').href; } catch { return String(url || ''); } }
-  function isSameOriginResourceUrl(url = '') { try { return new URL(String(url || ''), globalThis.location?.href || 'http://localhost/').origin === globalThis.location?.origin; } catch { return false; } }
+  function documentBaseUrl() { return globalThis.document?.baseURI || globalThis.location?.href || 'http://localhost/'; }
+  function resolveResourceUrl(url = '') { try { return new URL(String(url || ''), documentBaseUrl()).href; } catch { return String(url || ''); } }
+  function isSameOriginResourceUrl(url = '') { try { return new URL(String(url || ''), documentBaseUrl()).origin === globalThis.location?.origin; } catch { return false; } }
   function fetchCachedResourceUrl(url = '') {
     const key = resolveResourceUrl(url);
     if (!canCacheResourceUrl(url)) return Promise.resolve(url);
@@ -123,7 +124,6 @@
     return tpl.innerHTML;
   }
 
-  function finalMarkupMatchesCurrent(container, finalHtml = '') { const tpl = document.createElement('template'); tpl.innerHTML = String(finalHtml || ''); return String(container?.innerHTML || '') === tpl.innerHTML; }
 
   const STREAMING_TAIL_SCAN_LIMIT = 65536;
   // An unclosed code fence, table, or paragraph can otherwise make the live
@@ -263,16 +263,238 @@
     if (count === 1) return isMarkdownTableRow(first) ? start : -1;
     return isMarkdownTableRow(first) && (isMarkdownTableDivider(second) || isMarkdownTableDividerCandidate(second)) ? start : -1;
   }
-  function findStableBoundary(text = '') { const src = String(text || '').replace(/\r\n?/g, '\n'); if (!src) return 0; const lines = splitLines(src); let stable = 0, inFence = false, fenceChar = '', fenceLen = 0, inMath = false, detailsDepth = 0, detailsContainerDepth = 0; const fenceOf = fenceOfLine, blank = l => /^\s*$/.test(l), mathFence = l => /^\s*\$\$\s*$/.test(l); for (const item of lines) { const line = item.text, complete = item.hasNl, fence = fenceOf(line); if (!inMath && fence) { const marker = fence[1], ch = marker[0], info = String(fence[2] || '').trim(); if (inFence) { if (ch === fenceChar && marker.length >= fenceLen && !info) { inFence = false; fenceChar = ''; fenceLen = 0; if (!detailsDepth && !detailsContainerDepth) stable = item.end; } } else { inFence = true; fenceChar = ch; fenceLen = marker.length; } continue; } if (inFence) continue; if (mathFence(line)) { inMath = !inMath; if (!inMath && complete && !detailsDepth && !detailsContainerDepth) stable = item.end; continue; } if (inMath) continue; if (isDetailsContainerOpen(line)) { detailsContainerDepth += 1; continue; } if (detailsContainerDepth > 0 && isDetailsContainerClose(line)) { detailsContainerDepth -= 1; if (!detailsDepth && !detailsContainerDepth && complete) stable = item.end; continue; } const previousDetailsDepth = detailsDepth; detailsDepth = Math.max(0, detailsDepth + detailsTagDelta(line)); if (previousDetailsDepth > 0 && !detailsDepth && !detailsContainerDepth && complete) stable = item.end; if (!detailsDepth && !detailsContainerDepth && blank(line) && complete && !hasConservativeInlineMathTail(src.slice(0, item.end))) stable = item.end; } if (!inFence && !inMath && !detailsDepth && !detailsContainerDepth && src.endsWith('\n') && !hasConservativeInlineMathTail(src)) stable = Math.max(stable, src.length); if (hasConservativeInlineMathTail(src)) stable = Math.min(stable, Math.max(0, src.lastIndexOf('\n', src.length - 2) + 1)); const tableStart = activeTableBlockStart(src); if (tableStart >= 0) stable = Math.min(stable, tableStart); return Math.max(0, Math.min(stable, src.length)); }
-  function splitStableTail(text = '') { const src = String(text || '').replace(/\r\n?/g, '\n'); const index = findStableBoundary(src); return { stable: src.slice(0, index), tail: src.slice(index), index }; }
-  function replaceContainerChildren(container, fragment) {
-    if (!container) return;
-    if (typeof container.replaceChildren === 'function') {
-      container.replaceChildren(...(fragment?.childNodes || []));
-      return;
+  function isSelfTerminatingMarkdownLine(line = '') {
+    const value = String(line || '');
+    return /^\s{0,3}#{1,6}(?:[ \t]+|$)/.test(value)
+      || /^\s{0,3}>\s?#{1,6}(?:[ \t]+|$)/.test(value);
+  }
+  function findStableBoundary(text = '') {
+    const src = String(text || '').replace(/\r\n?/g, '\n');
+    if (!src) return 0;
+    const lines = splitLines(src);
+    let stable = 0;
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+    let inMath = false;
+    let detailsDepth = 0;
+    let detailsContainerDepth = 0;
+    const blank = line => /^\s*$/.test(line);
+    const mathFence = line => /^\s*\$\$\s*$/.test(line);
+    for (const item of lines) {
+      const line = item.text;
+      const complete = item.hasNl;
+      const fence = fenceOfLine(line);
+      if (!inMath && fence) {
+        const marker = fence[1];
+        const ch = marker[0];
+        const info = String(fence[2] || '').trim();
+        if (inFence) {
+          if (ch === fenceChar && marker.length >= fenceLen && !info) {
+            inFence = false;
+            fenceChar = '';
+            fenceLen = 0;
+            if (!detailsDepth && !detailsContainerDepth) stable = item.end;
+          }
+        } else {
+          inFence = true;
+          fenceChar = ch;
+          fenceLen = marker.length;
+        }
+        continue;
+      }
+      if (inFence) continue;
+      if (mathFence(line)) {
+        inMath = !inMath;
+        if (!inMath && complete && !detailsDepth && !detailsContainerDepth) stable = item.end;
+        continue;
+      }
+      if (inMath) continue;
+      if (isDetailsContainerOpen(line)) {
+        detailsContainerDepth += 1;
+        continue;
+      }
+      if (detailsContainerDepth > 0 && isDetailsContainerClose(line)) {
+        detailsContainerDepth -= 1;
+        if (!detailsDepth && !detailsContainerDepth && complete) stable = item.end;
+        continue;
+      }
+      const previousDetailsDepth = detailsDepth;
+      detailsDepth = Math.max(0, detailsDepth + detailsTagDelta(line));
+      if (previousDetailsDepth > 0 && !detailsDepth && !detailsContainerDepth && complete) stable = item.end;
+      if (complete
+        && !detailsDepth
+        && !detailsContainerDepth
+        && (blank(line) || isSelfTerminatingMarkdownLine(line))
+        && !hasConservativeInlineMathTail(line)) {
+        stable = item.end;
+      }
     }
-    while (container.firstChild) container.removeChild(container.firstChild);
-    if (fragment) container.appendChild(fragment);
+    if (hasConservativeInlineMathTail(src)) {
+      stable = Math.min(stable, Math.max(0, src.lastIndexOf('\n', src.length - 2) + 1));
+    }
+    const tableStart = activeTableBlockStart(src);
+    if (tableStart >= 0) stable = Math.min(stable, tableStart);
+    return Math.max(0, Math.min(stable, src.length));
+  }
+  function splitStableTail(text = '') { const src = String(text || '').replace(/\r\n?/g, '\n'); const index = findStableBoundary(src); return { stable: src.slice(0, index), tail: src.slice(index), index }; }
+  const STREAM_BOUNDARY_ATTR = 'data-markdown-stream-boundary';
+  function isStreamBoundary(node) {
+    return node?.nodeType === 1 && node.hasAttribute?.(STREAM_BOUNDARY_ATTR);
+  }
+  function streamBoundaryFor(container) {
+    for (const child of container?.childNodes || []) {
+      if (isStreamBoundary(child)) return child;
+    }
+    return null;
+  }
+  function removeStreamTextChildren(container) {
+    if (!container) return;
+    [...container.childNodes].forEach(child => {
+      if (!isStreamBoundary(child)) child.remove?.();
+    });
+  }
+  function insertAtStreamEnd(container, node) {
+    if (!container || !node) return node;
+    const boundary = streamBoundaryFor(container);
+    if (node.parentNode === container) {
+      if (boundary && node.nextSibling === boundary) return node;
+      if (!boundary && node === container.lastChild) return node;
+    }
+    if (boundary) container.insertBefore(node, boundary);
+    else container.appendChild(node);
+    return node;
+  }
+  function markCanonicalBlock(node) {
+    if (node?.nodeType === 1 && !node.__chatuiCanonicalBlock) {
+      try { node.__chatuiCanonicalBlock = node.outerHTML; } catch {}
+    }
+    return node;
+  }
+  function markCanonicalNodes(nodes = []) {
+    nodes.forEach(markCanonicalBlock);
+    return nodes;
+  }
+  function canonicalBlockSignature(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return '#text:' + (node.nodeValue || '');
+    if (node.nodeType !== 1) return '#node:' + node.nodeType;
+    if (typeof node.__chatuiCanonicalBlock === 'string') return node.__chatuiCanonicalBlock;
+    if (node.matches?.('.code-block')) {
+      const pre = node.querySelector?.(':scope > pre');
+      if (typeof pre?.__chatuiCanonicalBlock === 'string') return pre.__chatuiCanonicalBlock;
+    }
+    if (node.matches?.('.table-wrap')) {
+      const table = node.querySelector?.(':scope > table');
+      if (typeof table?.__chatuiCanonicalBlock === 'string') return table.__chatuiCanonicalBlock;
+    }
+    return node.outerHTML || '';
+  }
+  function lcsMatches(currentSignatures = [], canonicalSignatures = []) {
+    const n = currentSignatures.length;
+    const m = canonicalSignatures.length;
+    const canonicalToCurrent = new Map();
+    const matchedCurrent = new Set();
+    if (!n || !m) return { canonicalToCurrent, matchedCurrent };
+    if (n * m > 250000) {
+      const bySignature = new Map();
+      currentSignatures.forEach((signature, index) => {
+        if (!bySignature.has(signature)) bySignature.set(signature, []);
+        bySignature.get(signature).push(index);
+      });
+      const cursor = new Map();
+      canonicalSignatures.forEach((signature, canonicalIndex) => {
+        const list = bySignature.get(signature);
+        if (!list) return;
+        const used = cursor.get(signature) || 0;
+        if (used >= list.length) return;
+        const currentIndex = list[used];
+        cursor.set(signature, used + 1);
+        canonicalToCurrent.set(canonicalIndex, currentIndex);
+        matchedCurrent.add(currentIndex);
+      });
+      return { canonicalToCurrent, matchedCurrent };
+    }
+    const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i -= 1) {
+      for (let j = m - 1; j >= 0; j -= 1) {
+        dp[i][j] = currentSignatures[i] === canonicalSignatures[j]
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (currentSignatures[i] === canonicalSignatures[j]) {
+        canonicalToCurrent.set(j, i);
+        matchedCurrent.add(i);
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) i += 1;
+      else j += 1;
+    }
+    return { canonicalToCurrent, matchedCurrent };
+  }
+  function reconcileCanonicalBlocks(container, canonicalHtml = '') {
+    if (!container) return { replacedBlocks: 0, preservedBlocks: 0, movedBlocks: 0 };
+    const template = document.createElement('template');
+    template.innerHTML = String(canonicalHtml || '');
+    const canonicalItems = [...template.content.childNodes];
+    markCanonicalNodes(canonicalItems);
+    const currentItems = [...container.childNodes].filter(node => !isStreamBoundary(node));
+    const currentSignatures = currentItems.map(canonicalBlockSignature);
+    const canonicalSignatures = canonicalItems.map(canonicalBlockSignature);
+    if (currentSignatures.length === canonicalSignatures.length
+      && currentSignatures.every((signature, index) => signature === canonicalSignatures[index])) {
+      return { replacedBlocks: 0, preservedBlocks: currentItems.length, movedBlocks: 0 };
+    }
+    let start = 0;
+    const prefixLimit = Math.min(currentItems.length, canonicalItems.length);
+    while (start < prefixLimit && currentSignatures[start] === canonicalSignatures[start]) start += 1;
+    let currentEnd = currentItems.length;
+    let canonicalEnd = canonicalItems.length;
+    while (currentEnd > start
+      && canonicalEnd > start
+      && currentSignatures[currentEnd - 1] === canonicalSignatures[canonicalEnd - 1]) {
+      currentEnd -= 1;
+      canonicalEnd -= 1;
+    }
+    const currentMiddle = currentItems.slice(start, currentEnd);
+    const canonicalMiddle = canonicalItems.slice(start, canonicalEnd);
+    const middleDiff = lcsMatches(
+      currentSignatures.slice(start, currentEnd),
+      canonicalSignatures.slice(start, canonicalEnd)
+    );
+    const targetMiddle = canonicalMiddle.map((node, canonicalIndex) => {
+      if (middleDiff.canonicalToCurrent.has(canonicalIndex)) {
+        return currentMiddle[middleDiff.canonicalToCurrent.get(canonicalIndex)];
+      }
+      return node;
+    });
+    currentMiddle.forEach((node, index) => {
+      if (!middleDiff.matchedCurrent.has(index)) node.remove?.();
+    });
+    const suffixFirst = currentEnd < currentItems.length
+      ? currentItems[currentEnd]
+      : streamBoundaryFor(container);
+    let next = suffixFirst;
+    for (let index = targetMiddle.length - 1; index >= 0; index -= 1) {
+      const node = targetMiddle[index];
+      if (node.parentNode === container && node.nextSibling === next) {
+        next = node;
+        continue;
+      }
+      container.insertBefore(node, next);
+      next = node;
+    }
+    const boundary = streamBoundaryFor(container);
+    if (boundary && container.lastChild !== boundary) container.appendChild(boundary);
+    return {
+      replacedBlocks: canonicalMiddle.filter((_, index) => !middleDiff.canonicalToCurrent.has(index)).length,
+      preservedBlocks: currentItems.length - currentMiddle.length + middleDiff.matchedCurrent.size,
+      movedBlocks: middleDiff.matchedCurrent.size,
+    };
   }
 
   function createStreamingRenderer({
@@ -291,13 +513,27 @@
     let streamingHighlightTimer = null;
     let streamingTableNode = null, streamingTableRaw = '', streamingTableSource = '', streamingTableProcessedOffset = 0, streamingTableTimer = null, streamingTableLastRenderAt = 0, streamingTableHeaderSource = '', streamingTableDividerSource = '', streamingTableHeaderRow = null, streamingTableHeaderSignature = '', streamingTableBody = null, streamingTableRows = [], streamingTableRowSignatures = [], streamingTableDraftKind = '', streamingTableDraftLine = '', streamingTableDraftRow = null;
     const htmlToFrag = (html, options = {}) => { const tpl = document.createElement('template'); tpl.innerHTML = String(html || ''); if (options.deferResources) deferStreamingResources(tpl.content); return tpl.content; };
-    const insertRendered = (target, html, before, options = {}) => { const frag = htmlToFrag(html, options); const nodes = [...frag.childNodes]; target.insertBefore(frag, before); return nodes; };
+    const insertRendered = (target, html, before, options = {}) => {
+      const frag = htmlToFrag(html, options);
+      const nodes = [...frag.childNodes];
+      markCanonicalNodes(nodes);
+      const anchor = before === undefined ? streamBoundaryFor(target) : before;
+      target.insertBefore(frag, anchor);
+      return nodes;
+    };
     const fragmentRootFor = nodes => ({ querySelectorAll: selector => nodes.flatMap(node => node.nodeType === 1 ? [node, ...node.querySelectorAll(selector)] : []).filter(node => node.matches?.(selector)) });
     const wrapCompletedStreamingCodeBlocks = root => {
       root?.querySelectorAll?.('pre').forEach(pre => {
-        if (pre.closest?.('.code-block')) return;
+        const existing = pre.closest?.('.code-block');
+        if (existing) {
+          if (!existing.__chatuiCanonicalBlock && pre.__chatuiCanonicalBlock) {
+            existing.__chatuiCanonicalBlock = pre.__chatuiCanonicalBlock;
+          }
+          return;
+        }
         const wrap = (pre.ownerDocument || document).createElement('div');
         wrap.className = 'code-block';
+        if (pre.__chatuiCanonicalBlock) wrap.__chatuiCanonicalBlock = pre.__chatuiCanonicalBlock;
         pre.replaceWith(wrap);
         wrap.appendChild(pre);
       });
@@ -380,7 +616,7 @@
       tailNode.setAttribute('aria-live', 'polite');
       tailTextNode = doc.createTextNode('');
       tailNode.appendChild(tailTextNode);
-      container.appendChild(tailNode);
+      insertAtStreamEnd(container, tailNode);
       return tailNode;
     };
     const syncPlainTailNode = (container, text = '') => {
@@ -393,7 +629,7 @@
         if (next.startsWith(current) && typeof tailTextNode.appendData === 'function') tailTextNode.appendData(next.slice(current.length));
         else tailTextNode.nodeValue = next;
       }
-      if (node.parentNode === container && node !== container.lastChild) container.appendChild(node);
+      insertAtStreamEnd(container, node);
     };
     const ensureStreamingCodeNode = (container, fence) => {
       if (!container?.appendChild) return null;
@@ -421,7 +657,7 @@
       streamingCodeElement = code;
       streamingCodeRaw = '';
       streamingCodeKey = key;
-      container.appendChild(block);
+      insertAtStreamEnd(container, block);
       return block;
     };
     const highlightedCodeFragment = (code, html, source) => {
@@ -498,7 +734,7 @@
         streamingCodeRaw = next;
         scheduleStreamingCodeHighlight();
       }
-      if (node.parentNode === container && node !== container.lastChild) container.appendChild(node);
+      insertAtStreamEnd(container, node);
       enhanceCodeExpansion(node, code);
     };
     const patchTableRow = (row, values, cellName, alignments = []) => {
@@ -647,7 +883,7 @@
       }
       patchStreamingTableDraft(source.slice(streamingTableProcessedOffset));
       streamingTableSource = source;
-      if (streamingTableNode !== container.lastChild) container.appendChild(streamingTableNode);
+      insertAtStreamEnd(container, streamingTableNode);
       streamingTableLastRenderAt = Date.now();
       notifyLayoutChange({ reason: 'streaming-table' });
     };
@@ -677,7 +913,7 @@
         streamingTableNode.setAttribute('data-markdown-streaming-table', '1');
         streamingTableNode.dataset.markdownStreamingTableState = 'candidate';
         streamingTableNode.setAttribute('aria-live', 'polite');
-        container.appendChild(streamingTableNode);
+        insertAtStreamEnd(container, streamingTableNode);
       }
       streamingTableRaw = next;
       queueStreamingTableRender(isNew);
@@ -740,7 +976,12 @@
           const previousDetailsDepth = scanDetailsDepth;
           scanDetailsDepth = Math.max(0, scanDetailsDepth + detailsTagDelta(line));
           if (previousDetailsDepth > 0 && !scanDetailsDepth && !scanDetailsContainerDepth) scanStable = end;
-          if (!scanDetailsDepth && !scanDetailsContainerDepth && blank(line) && !hasInlineMathTailBefore(end)) scanStable = end;
+          if (!scanDetailsDepth
+            && !scanDetailsContainerDepth
+            && (blank(line) || isSelfTerminatingMarkdownLine(line))
+            && !hasConservativeInlineMathTail(line)) {
+            scanStable = end;
+          }
         }
         scanOffset = end;
       }
@@ -748,7 +989,6 @@
       const tailScan = boundedStreamingScanTail(raw);
       const tailScanOffset = raw.length - tailScan.length;
       const inlineMathTail = hasConservativeInlineMathTail(tailScan);
-      if (!scanInFence && !scanInMath && !scanDetailsDepth && !scanDetailsContainerDepth && raw.endsWith('\n') && !inlineMathTail) index = Math.max(index, raw.length);
       if (inlineMathTail) index = Math.min(index, Math.max(0, raw.lastIndexOf('\n', raw.length - 2) + 1));
       const tableStartLocal = activeTableBlockStart(tailScan);
       const tableStart = tableStartLocal >= 0 ? tailScanOffset + tableStartLocal : -1;
@@ -762,13 +1002,22 @@
         raw += String(delta || '');
         const { stable, tail, index } = splitStableTailIncremental();
         if (index < consumed) {
-          if (container) { const rendered = prepareCompletedCodeBlocks(htmlToFrag(render(raw), { deferResources: true })); replaceContainerChildren(container, rendered); enhanceSafe(container, { reset: true }); }
+          removeTailNode();
+          removeStreamingCodeNode();
+          removeStreamingTableNode();
+          let reconciled = { replacedBlocks: 0 };
+          if (container) {
+            reconciled = reconcileCanonicalBlocks(container, render(raw));
+            prepareCompletedCodeBlocks(container);
+            enhanceSafe(container, { reset: reconciled.replacedBlocks > 0, streaming: true });
+            restoreStreamingResources(container);
+          }
           consumed = raw.length; tailText = '';
-          return { raw, consumed, tail: tailText, delta: raw, closed, reset: true, reason: 'stable-boundary-regressed' };
+          return { raw, consumed, tail: tailText, delta: raw, closed, reset: true, reason: 'stable-boundary-regressed', reconciled: true, replacedBlocks: reconciled.replacedBlocks };
         }
         const part = stable.slice(consumed);
         if (container) {
-          if (part) { const inserted = insertRendered(container, render(part), null, { deferResources: true }); consumed = stable.length; prepareCompletedCodeBlocks(fragmentRootFor(inserted)); enhanceSafe(fragmentRootFor(inserted), { streaming: true }); }
+          if (part) { const inserted = insertRendered(container, render(part), undefined, { deferResources: true }); consumed = stable.length; prepareCompletedCodeBlocks(fragmentRootFor(inserted)); enhanceSafe(fragmentRootFor(inserted), { streaming: true }); }
           syncTailNode(container, tail);
           tailText = tail;
         } else { if (part) consumed = stable.length; tailText = tail; }
@@ -788,25 +1037,26 @@
       final(container, finalText = raw) {
         const next = String(finalText ?? raw ?? ''), finalTextDiverged = next !== raw;
         raw = next; closed = true;
-        let mode = 'noop', reason = '';
+        let mode = 'noop', reason = '', replacedBlocks = 0;
         if (container) {
           const finalHtml = render(raw);
           removeTailNode();
           removeStreamingCodeNode();
           removeStreamingTableNode();
-          const unchanged = finalMarkupMatchesCurrent(container, finalHtml);
-          if (unchanged) restoreStreamingResources(container);
-          else { const rendered = prepareCompletedCodeBlocks(htmlToFrag(finalHtml)); replaceContainerChildren(container, rendered); }
+          const reconciled = reconcileCanonicalBlocks(container, finalHtml);
+          replacedBlocks = reconciled.replacedBlocks;
           prepareCompletedCodeBlocks(container);
-          enhanceSafe(container, { final: true, streaming: true, reset: !unchanged, canonical: true });
+          restoreStreamingResources(container);
+          enhanceSafe(container, { final: true, streaming: true, reset: false, canonical: true, reconciled: true });
           consumed = raw.length;
           tailText = '';
+          const unchanged = replacedBlocks === 0;
           mode = unchanged ? 'canonical-final-unchanged' : 'canonical-final';
           if (!unchanged) reason = finalTextDiverged ? 'final-text-diverged' : 'canonical-reconcile';
         } else { consumed = raw.length; tailText = ''; mode = 'no-container'; }
-        return { raw, mode, reason, consumed, closed, enhanced: !!container };
+        return { raw, mode, reason, consumed, closed, enhanced: !!container, reconciled: true, replacedBlocks };
       },
-      getRaw() { return raw; }, getConsumed() { return consumed; }, getTail() { return tailText; }, flush() { flushStreamingTableRender(); return { raw, consumed, tail: tailText, closed }; }, dispose() { closed = true; if (streamingHighlightTimer != null) { clearTimer(streamingHighlightTimer); streamingHighlightTimer = null; } if (streamingTableTimer != null) { clearTimer(streamingTableTimer); streamingTableTimer = null; } }, reset(container) { raw = ''; consumed = 0; tailText = ''; closed = false; scanOffset = 0; scanStable = 0; scanInFence = false; scanFenceChar = ''; scanFenceLen = 0; scanInMath = false; scanDetailsDepth = 0; scanDetailsContainerDepth = 0; removeTailNode(); removeStreamingCodeNode(); removeStreamingTableNode(); if (container) container.innerHTML = ''; }
+      getRaw() { return raw; }, getConsumed() { return consumed; }, getTail() { return tailText; }, flush() { flushStreamingTableRender(); return { raw, consumed, tail: tailText, closed }; }, dispose() { closed = true; if (streamingHighlightTimer != null) { clearTimer(streamingHighlightTimer); streamingHighlightTimer = null; } if (streamingTableTimer != null) { clearTimer(streamingTableTimer); streamingTableTimer = null; } }, reset(container) { raw = ''; consumed = 0; tailText = ''; closed = false; scanOffset = 0; scanStable = 0; scanInFence = false; scanFenceChar = ''; scanFenceLen = 0; scanInMath = false; scanDetailsDepth = 0; scanDetailsContainerDepth = 0; removeTailNode(); removeStreamingCodeNode(); removeStreamingTableNode(); if (container) removeStreamTextChildren(container); }
     };
   }
 

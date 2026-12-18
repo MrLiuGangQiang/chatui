@@ -34,6 +34,11 @@ function splitLinesWithOffsets(text = '') {
 }
 
 function isBlank(line) { return /^\s*$/.test(line); }
+function isSelfTerminatingMarkdownLine(line = '') {
+  const value = String(line || '');
+  return /^\s{0,3}#{1,6}(?:[ \t]+|$)/.test(value)
+    || /^\s{0,3}>\s?#{1,6}(?:[ \t]+|$)/.test(value);
+}
 function isFence(line) {
   const direct = line.match(/^\s{0,3}(`{3,}|~{3,})([^`]*)$/);
   if (direct) return direct;
@@ -103,9 +108,14 @@ function findStableBoundary(text = '') {
     const previousDetailsDepth = detailsDepth;
     detailsDepth = Math.max(0, detailsDepth + detailsTagDelta(line));
     if (previousDetailsDepth > 0 && !detailsDepth && !detailsContainerDepth && complete) stable = lineInfo.end;
-    if (!detailsDepth && !detailsContainerDepth && isBlank(line) && complete && !hasConservativeInlineMathTail(src.slice(0, lineInfo.end))) stable = lineInfo.end;
+    if (complete
+      && !detailsDepth
+      && !detailsContainerDepth
+      && (isBlank(line) || isSelfTerminatingMarkdownLine(line))
+      && !hasConservativeInlineMathTail(line)) {
+      stable = lineInfo.end;
+    }
   }
-  if (!inFence && !inMathBlock && !detailsDepth && !detailsContainerDepth && src.endsWith('\n') && !hasConservativeInlineMathTail(src)) stable = Math.max(stable, src.length);
   if (hasConservativeInlineMathTail(src)) {
     const lastLineStart = Math.max(0, src.lastIndexOf('\n', src.length - 2) + 1);
     stable = Math.min(stable, lastLineStart);

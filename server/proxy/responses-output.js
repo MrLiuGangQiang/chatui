@@ -31,23 +31,8 @@ function normalizeNonStreamingResponsesBody(raw = '') {
   });
 }
 
-// Intent recognition is an internal classifier boundary. Browser code needs only
-// the schema-constrained answer; upstream IDs, usage, tools, and encrypted
-// reasoning must never cross this boundary.
-function compactNonStreamingIntentBody(raw = '') {
-  const { original, response } = parseNonStreamingResponse(raw);
-  if (!response) return Object.freeze({ text: original, normalized: false });
-  const outputText = responseOutputText(response);
-  if (!outputText) return Object.freeze({ text: original, normalized: false });
-  return Object.freeze({
-    text: JSON.stringify({ output_text: outputText }),
-    normalized: true,
-  });
-}
-
 module.exports = {
   extractResponsesOutputText,
   responseOutputText,
   normalizeNonStreamingResponsesBody,
-  compactNonStreamingIntentBody,
 };

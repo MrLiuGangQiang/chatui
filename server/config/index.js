@@ -1,5 +1,6 @@
 const path = require('path');
 const { createPublicConfigReader } = require('./public-config');
+const agentContract = require('../../shared/agent-contract');
 
 const PORT = Number(process.env.PORT || 8765);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -13,8 +14,18 @@ const ROOT_WITH_SEP = ROOT.endsWith(path.sep) ? ROOT : ROOT + path.sep;
 const ANNOUNCEMENTS_DIR = path.resolve(ROOT, String(process.env.CHATUI_ANNOUNCEMENTS_DIR || '').trim() || 'data/announcements');
 const MODEL_RECOMMENDATION_FILE = path.join(ANNOUNCEMENTS_DIR, 'model-recommendation.json');
 const PLUGINS_FILE = path.resolve(ROOT, String(process.env.CHATUI_PLUGINS_FILE || '').trim() || 'data/plugins.json');
+const AUTH_DB_FILE = path.resolve(ROOT, String(process.env.CHATUI_AUTH_DB_FILE || '').trim() || 'data/chatui.sqlite');
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10 * 60 * 1000;
 const UPSTREAM_TIMEOUT_MS = Number(process.env.UPSTREAM_TIMEOUT_MS || DEFAULT_UPSTREAM_TIMEOUT_MS);
+const DEFAULT_AGENT_RUN_TIMEOUT_MS = agentContract.AGENT_RUN_TIMEOUT_DEFAULT_MS;
+const RAW_AGENT_RUN_TIMEOUT_MS = Number(
+  process.env.CHATUI_AGENT_RUN_TIMEOUT_MS
+  || process.env.AGENT_RUN_TIMEOUT_MS
+  || DEFAULT_AGENT_RUN_TIMEOUT_MS,
+);
+const AGENT_RUN_TIMEOUT_MS = Number.isFinite(RAW_AGENT_RUN_TIMEOUT_MS) && RAW_AGENT_RUN_TIMEOUT_MS > 0
+  ? Math.max(1000, Math.min(Math.floor(RAW_AGENT_RUN_TIMEOUT_MS), agentContract.AGENT_RUN_TIMEOUT_MAX_MS))
+  : DEFAULT_AGENT_RUN_TIMEOUT_MS;
 const ALLOWED_PROXY_METHODS = new Set(['GET', 'POST']);
 const ALLOWED_PROXY_PATHS = [/^\/models\/?$/, /^\/chat\/completions\/?$/, /^\/responses\/?$/, /^\/images\/generations\/?$/, /^\/images\/edits\/?$/, /^\/openai\/image_edit\/?$/];
 const { DEFAULT_CONTEXT_WINDOW_TOKENS, normalizeContextWindowTokens } = require('../../shared/config/context-budget');
@@ -28,13 +39,7 @@ const BUILD_IDENTITY = createBuildIdentity({ root: ROOT, version: APP_VERSION })
 const DEFAULT_PLUGIN_TIMEOUT_MS = 30 * 1000;
 const PLUGIN_TIMEOUT_MS = Math.max(1000, Math.min(Number(process.env.CHATUI_PLUGIN_TIMEOUT_MS || DEFAULT_PLUGIN_TIMEOUT_MS), 120000));
 
-const DEFAULT_INTENT_PIPELINE_DEADLINE_MS = 300000;
-function normalizeIntentDeadline(value, fallback) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
-}
-const INTENT_PIPELINE_DEADLINE_MS = normalizeIntentDeadline(process.env.CHATUI_INTENT_PIPELINE_DEADLINE_MS, DEFAULT_INTENT_PIPELINE_DEADLINE_MS);
-const readPublicConfig = createPublicConfigReader({ root: ROOT, contextWindowTokens: CONTEXT_WINDOW_TOKENS, contextSummarizeOmitted: CONTEXT_SUMMARIZE_OMITTED, intentPipelineDeadlineMs: INTENT_PIPELINE_DEADLINE_MS });
+const readPublicConfig = createPublicConfigReader({ root: ROOT, contextWindowTokens: CONTEXT_WINDOW_TOKENS, contextSummarizeOmitted: CONTEXT_SUMMARIZE_OMITTED });
 
 // Image edits default to the Image API (/images/edits). Deployments whose
 // upstream implements the Responses image_generation tool can opt into the
@@ -69,11 +74,12 @@ module.exports = {
   ANNOUNCEMENTS_DIR,
   MODEL_RECOMMENDATION_FILE,
   PLUGINS_FILE,
+  AUTH_DB_FILE,
   PLUGIN_TIMEOUT_MS,
   UPSTREAM_TIMEOUT_MS,
+  AGENT_RUN_TIMEOUT_MS,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   CONTEXT_WINDOW_TOKENS,
-  INTENT_PIPELINE_DEADLINE_MS,
   PROVIDER_CAPABILITIES,
   IMAGE_EDIT_TRANSPORT,
   ALLOWED_PROXY_METHODS,

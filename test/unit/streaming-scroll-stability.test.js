@@ -25,6 +25,7 @@ function createScrollFixture({ outputRect = { top: 120, bottom: 300 }, later = f
   const output = messages.querySelector('.message');
   const composer = document.querySelector('.composer');
   const mutationObservers = [];
+  const resizeObservers = [];
   const rafCallbacks = new Map();
   let nextRafId = 0;
 
@@ -37,8 +38,21 @@ function createScrollFixture({ outputRect = { top: 120, bottom: 300 }, later = f
     disconnect() {}
   }
 
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      resizeObservers.push(this);
+    }
+    observe(target) { this.targets.push(target); }
+    disconnect() { this.disconnected = true; }
+    trigger() { if (!this.disconnected) this.callback([]); }
+  }
+
   const fakeWindow = {
     MutationObserver: FakeMutationObserver,
+    ResizeObserver: FakeResizeObserver,
     requestAnimationFrame(callback) {
       const id = ++nextRafId;
       rafCallbacks.set(id, callback);
@@ -94,7 +108,8 @@ function createScrollFixture({ outputRect = { top: 120, bottom: 300 }, later = f
     callbacks.forEach(callback => callback());
   };
 
-  return { dom, document, state, workflow, messages, output, laterNode: messages.querySelectorAll('.message')[1] || null, mutationObservers, rafCallbacks, flushRafs };
+  const setOutputRect = next => Object.assign(outputRect, next);
+  return { dom, document, state, workflow, messages, output, outputRect, setOutputRect, laterNode: messages.querySelectorAll('.message')[1] || null, mutationObservers, resizeObservers, rafCallbacks, flushRafs, fakeWindow };
 }
 
 function testStreamFollowCanAcquireBeforeRenderWithoutPinningStaleGeometry() {
@@ -408,6 +423,24 @@ function testStreamingHoverKeepsScrollerWidthStable() {
     'the streaming message scroller must reserve its scrollbar gutter so hover-revealed scrollbars cannot rewrap live text and cause a render/scroll flicker loop');
 }
 
+function testMessageViewportStopsAboveComposerAndScrollsAtLimit() {
+  const css = fs.readFileSync(path.join(__dirname, '../../styles/flat-theme.css'), 'utf8');
+  const scrollerRule = css.match(/\.messages\{([^{}]*scrollbar-gutter:stable!important;[^{}]*)\}/);
+  assert.ok(scrollerRule, 'the final message scroller rule must remain present');
+  const body = scrollerRule[1].replace(/\s+/g, '');
+  assert.ok(
+    body.includes('height:calc(100%-var(--composer-safe-bottom,168px))!important;')
+      && body.includes('max-height:calc(100%-var(--composer-safe-bottom,168px))!important;'),
+    'the message scroller must end above the fixed composer using the runtime measured safe-area variable',
+  );
+  assert.ok(
+    body.includes('padding-bottom:44px!important;')
+      && body.includes('scroll-padding-bottom:44px!important;'),
+    'the message scroller must reserve only the final output breathing gap instead of the composer height as bottom padding',
+  );
+  assert.ok(!body.includes('height:100%!important;'), 'the message scroller must not keep full-viewport height');
+}
+
 function testConnectedOutputCannotBeClaimedByBackgroundSession() {
   const { state, workflow, output } = createScrollFixture();
   workflow.setActiveOutputForSession('session-background', output);
@@ -463,14 +496,53 @@ function testChatStreamingUsesTheLiveOutputAnchorInsteadOfTailLock() {
     'regenerated and edited streams must reacquire the output anchor even when the same node was already marked active before rendering');
   assert.ok(messageSource.includes('e.__streamCanonicalPlacement'),
     'canonical message placement must be private stream state rather than a per-token list mutation');
-  assert.strictEqual((messageSource.match(/pinActiveOutputToAnchor\(e, \{ margin: 72 \}\)/g) || []).length, 4,
-    'stream completion must preserve the placement-aware anchor instead of reintroducing a bottom pin');
+  assert.strictEqual((messageSource.match(/pinActiveOutputToAnchor\(e, \{ margin: 72 \}\)/g) || []).length, 1,
+    'stream completion must commit the placement-aware anchor exactly once instead of pinning frame by frame');
+  assert.ok(!messageSource.includes('requestAnimationFrame?.(pinFinal)'),
+    'completion must not schedule a second delayed anchor correction');
   assert.ok(appSource.includes('function pinActiveOutputToAnchor(e,t={}){return getScrollFocusWorkflow().pinActiveOutputToAnchor(e,t)}'),
     'the browser entry point must inject the placement-aware output anchor into message finalization');
   assert.ok(appSource.includes('function commitStreamingOutput(e,t={}){return getScrollFocusWorkflow().commitStreamingOutput(e,t)}'),
     'the browser entry point must expose the same streaming commit path to every renderer');
   assert.strictEqual((resumeSource.match(/tailLock: !1/g) || []).length, 3,
     'recovered image and chat streams must also disable the competing session-tail lock');
+}
+
+function testActiveOutputSettlementStopsFramePollingAndReactsToLateResize() {
+  const fixture = createScrollFixture({ outputRect: { top: 120, bottom: 420 } });
+  const { workflow, output, state, messages, rafCallbacks, resizeObservers, setOutputRect, flushRafs, fakeWindow } = fixture;
+  const previousWindow = global.window;
+  global.window = fakeWindow;
+  try {
+    messages.scrollTop = 100;
+    workflow.settleActiveOutput(output, { margin: 72, timeoutMs: 1000 });
+
+    assert.strictEqual(resizeObservers.length, 1, 'terminal settlement must observe late layout growth');
+    flushRafs();
+    flushRafs();
+    flushRafs();
+    assert.strictEqual(rafCallbacks.size, 0,
+      'stable layout must not keep scheduling scroll pins for the entire settlement window');
+
+    const beforeLateResize = messages.scrollTop;
+    setOutputRect({ bottom: 500 });
+    resizeObservers[0].trigger();
+    assert.strictEqual(rafCallbacks.size, 1, 'a late resize must coalesce into one follow-up pin');
+    flushRafs();
+    assert.ok(messages.scrollTop > beforeLateResize,
+      'a late height change must still re-anchor the live output end');
+
+    const settledScrollTop = messages.scrollTop;
+    state.userScrollLocked = true;
+    setOutputRect({ bottom: 650 });
+    resizeObservers[0].trigger();
+    flushRafs();
+    assert.strictEqual(messages.scrollTop, settledScrollTop,
+      'a late resize must never pull back a user who scrolled away');
+  } finally {
+    if (previousWindow === undefined) delete global.window;
+    else global.window = previousWindow;
+  }
 }
 
 module.exports = [
@@ -491,7 +563,9 @@ module.exports = [
   testTailStreamingStillPinsTheOutputBottom,
   testProgrammaticStreamScrollNeverRearmsTailLock,
   testStreamingHoverKeepsScrollerWidthStable,
+  testMessageViewportStopsAboveComposerAndScrollsAtLimit,
   testConnectedOutputCannotBeClaimedByBackgroundSession,
   testStaleAsyncLayoutCannotClaimAnotherLiveOutput,
   testChatStreamingUsesTheLiveOutputAnchorInsteadOfTailLock,
+  testActiveOutputSettlementStopsFramePollingAndReactsToLateResize,
 ];

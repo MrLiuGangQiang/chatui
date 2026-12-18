@@ -335,13 +335,10 @@ async function testChatStreamRegistrationAndProxyReuseAreOwnerBound() {
     assert.strictEqual(resumed.status, 202, 'the same principal may resume the same immutable stream contract');
 
     job.streamStarted = true;
-    const duplicateProxyPayload = jsonBody({
-      baseUrl: 'http://127.0.0.1:65534/v1',
-      method: 'POST',
-      jobId,
-      requestPurpose: 'intent_recognition',
-      payload: { model: 'test-model', stream: true, messages: [] },
-    });
+    const duplicateProxyBody = chatJobBody(jobId, 'stream owner');
+    duplicateProxyBody.method = 'POST';
+    duplicateProxyBody.payload = { ...duplicateProxyBody.payload, stream: true };
+    const duplicateProxyPayload = jsonBody(duplicateProxyBody);
     const ownerDuplicateProxy = await request(port, '/api/chat/completions', {
       method: 'POST',
       headers: { ...duplicateProxyPayload.headers, Cookie: owner.cookie },
@@ -361,13 +358,10 @@ async function testChatStreamRegistrationAndProxyReuseAreOwnerBound() {
     assert.strictEqual(foreignRegister.status, 409);
     assert.strictEqual(parseJson(foreignRegister)?.error?.code, 'JOB_ID_CONFLICT');
 
-    const proxyPayload = jsonBody({
-      baseUrl: 'http://127.0.0.1:65534/v1',
-      method: 'POST',
-      jobId,
-      requestPurpose: 'intent_recognition',
-      payload: { model: 'test-model', stream: true, messages: [] },
-    });
+    const proxyBody = chatJobBody(jobId, 'stream owner');
+    proxyBody.method = 'POST';
+    proxyBody.payload = { ...proxyBody.payload, stream: true };
+    const proxyPayload = jsonBody(proxyBody);
     const foreignProxy = await request(port, '/api/chat/completions', {
       method: 'POST',
       headers: { ...proxyPayload.headers, Cookie: foreign.cookie },

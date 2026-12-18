@@ -1,10 +1,13 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { JSDOM } = require('jsdom');
 const modelService = require('../../client/services/model-service');
 const modelUi = require('../../client/app/model-ui');
 const modelCore = require('../../client/core/models');
+const customSelect = require('../../client/app/custom-select-workflow');
 
 async function testModelServiceBuildsCanonicalProxyRequest() {
   const calls = [];
@@ -53,18 +56,19 @@ async function testModelServiceReportsConfigurationNetworkAndUpstreamFailures() 
 }
 
 function testModelUiRendersTypedDeduplicatedOptionsAndSelections() {
-  const dom = new JSDOM('<select id="chatModel"></select><select id="routeModel"></select><select id="imageModel"></select>');
+  const dom = new JSDOM('<select id="chatModel"></select><select id="agentModel"></select><select id="imageModel"></select>');
   const updates = [];
   const refreshes = [];
   const getElement = id => dom.window.document.getElementById(id);
   const result = modelUi.renderModelOptions({
-    models: ['chat-main', 'image-main', 'chat-main', '', 'unknown-model'],
+    models: ['chat-main', 'chat-alt', 'image-main', 'chat-main', '', 'unknown-model'],
     modelMeta: {
       'chat-main': { type: 'chat' },
+      'chat-alt': { type: 'chat' },
       'image-main': { type: 'image' },
       'unknown-model': { unrecognized: true },
     },
-    values: { chatModel: 'chat-main', routeModel: 'missing', imageModel: 'image-main' },
+    values: { chatModel: 'chat-main', agentModel: 'chat-alt', imageModel: 'image-main' },
     getElement,
     isModelAllowedFor: (id, type) => {
       const actual = id.startsWith('chat') ? 'chat' : id.startsWith('image') ? 'image' : '';
@@ -75,22 +79,26 @@ function testModelUiRendersTypedDeduplicatedOptionsAndSelections() {
     refreshCustomSelectOptions: select => refreshes.push(select.id),
   });
   assert.deepStrictEqual(result, {
-    chatModels: ['chat-main', 'unknown-model'],
+    chatModels: ['chat-main', 'chat-alt', 'unknown-model'],
     imageModels: ['image-main', 'unknown-model'],
   });
   assert.strictEqual(getElement('chatModel').value, 'chat-main');
-  assert.strictEqual(getElement('routeModel').value, '');
+  assert.strictEqual(getElement('agentModel').value, 'chat-alt');
   assert.strictEqual(getElement('imageModel').value, 'image-main');
   assert.ok(getElement('chatModel').textContent.includes('unknown-model（未知类型）'));
-  assert.deepStrictEqual(updates, ['chatModel', 'routeModel', 'imageModel']);
-  assert.deepStrictEqual(refreshes, ['chatModel', 'routeModel', 'imageModel']);
+  assert.strictEqual(getElement('agentModel').options[0].textContent, '跟随聊天模型');
+  assert.ok(getElement('agentModel').textContent.includes('chat-alt'));
+  assert.ok(!getElement('agentModel').textContent.includes('image-main'));
+  assert.deepStrictEqual(updates, ['chatModel', 'agentModel', 'imageModel']);
+  assert.deepStrictEqual(refreshes, ['chatModel', 'agentModel', 'imageModel']);
 }
 
 async function testModelUiControllerCommitsSuccessAndRecoversFailureState() {
   const dom = new JSDOM(`
     <button id="loadModelsBtn"></button><div id="modelLoadStatus"></div>
     <select id="chatModel"><option value="old" selected>old</option></select>
-    <select id="routeModel"></select><select id="imageModel"></select>
+    <select id="agentModel"><option value="chat-main" selected>chat-main</option></select>
+    <select id="imageModel"></select>
   `);
   const state = { models: [], modelMeta: {} };
   const calls = [];
@@ -112,6 +120,7 @@ async function testModelUiControllerCommitsSuccessAndRecoversFailureState() {
   assert.strictEqual(state.modelMeta.mystery.unrecognized, true);
   assert.strictEqual(getElement('modelLoadStatus').textContent, '已加载 2 个，1 个未知类型');
   assert.strictEqual(getElement('loadModelsBtn').disabled, false);
+  assert.strictEqual(getElement('agentModel').value, 'chat-main', 'loading models must preserve the current Agent model');
   assert.deepStrictEqual(calls, ['render-session', ['save', true]]);
 
   const failing = modelUi.createModelUiController({
@@ -169,6 +178,96 @@ function testBrowserModelFacadeKeepsUnknownModelsAvailableToBothSelectors() {
   }
 }
 
+function testAgentModelDropdownFloatsWithoutExpandingConfigGridOverflow() {
+  const dom = new JSDOM(`
+    <div id="configModal" class="modal show">
+      <div class="config-dialog">
+        <div class="config-grid">
+          <section class="config-card connection-config-card">连接信息</section>
+          <section class="config-card">
+            <label>
+              <span>Agent 模型</span>
+              <select id="agentModel"><option value="chat-main">chat-main</option></select>
+            </label>
+          </section>
+        </div>
+      </div>
+    </div>
+  `);
+  const { window } = dom;
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+  const workflow = customSelect.createCustomSelectWorkflow({
+    getElement: id => window.document.getElementById(id),
+    document: window.document,
+    window,
+  });
+  workflow.enhanceConfigSelects();
+  const select = window.document.getElementById('agentModel');
+  const wrapper = select.closest('.custom-select');
+  const trigger = wrapper.querySelector('.custom-select-trigger');
+  const menu = wrapper.querySelector('.custom-select-menu');
+  trigger.getBoundingClientRect = () => {
+    // Simulate the real grid scrollbar squeeze if the menu is still in-flow when opened.
+    const squeezed = wrapper.classList.contains('open') && menu.style.position !== 'fixed';
+    return {
+      left: squeezed ? 787.4 : 790,
+      right: squeezed ? 1019.6 : 1024,
+      top: 419,
+      bottom: 457,
+      width: squeezed ? 232.2 : 234,
+      height: 38,
+    };
+  };
+  menu.getBoundingClientRect = () => ({
+    left: 790,
+    right: 1024,
+    top: 465,
+    bottom: 695,
+    width: 234,
+    height: 230,
+  });
+
+  trigger.dispatchEvent(new window.Event('pointerdown', { bubbles: true, cancelable: true }));
+
+  assert.ok(wrapper.classList.contains('open'), 'Agent model dropdown should open');
+  assert.strictEqual(menu.style.position, 'fixed',
+    'Agent model menu must leave the config grid scroll flow so opening it cannot squeeze the connection card');
+  assert.strictEqual(menu.style.left, '790px');
+  assert.strictEqual(menu.style.top, '465px');
+  assert.strictEqual(menu.style.width, '234px');
+  assert.strictEqual(menu.style.right, 'auto');
+  assert.strictEqual(menu.style.bottom, 'auto');
+
+  workflow.closeAllCustomSelects();
+  assert.ok(!wrapper.classList.contains('open'), 'Agent model dropdown should close');
+  assert.strictEqual(menu.getAttribute('style'), null,
+    'closing the selector must restore the menu to its normal layout state');
+}
+
+function testIndexConfigExposesDedicatedAgentModelSelector() {
+  const root = path.join(__dirname, '..', '..');
+  const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(index, /<span>Agent 模型<\/span>\s*<select id="agentModel"><\/select>/);
+  assert.ok(index.includes('id="chatModel"'), 'chat model selector must remain available as the Agent fallback');
+  assert.ok(!index.includes('id="routeModel"'), 'legacy route model control must stay removed');
+}
+
+function testConfigCustomSelectEnhancesAgentModelControl() {
+  const dom = new JSDOM(`
+    <select id="chatModel"><option value="chat-main">chat-main</option></select>
+    <select id="agentModel"><option value="chat-main">chat-main</option></select>
+  `);
+  const workflow = customSelect.createCustomSelectWorkflow({
+    getElement: id => dom.window.document.getElementById(id),
+    document: dom.window.document,
+    window: dom.window,
+  });
+  workflow.enhanceConfigSelects();
+  assert.ok(dom.window.document.getElementById('agentModel').closest('.custom-select'),
+    'Agent model selector must use the same custom select treatment as chat and image models');
+}
+
 module.exports = [
   testModelServiceBuildsCanonicalProxyRequest,
   testModelServiceReportsConfigurationNetworkAndUpstreamFailures,
@@ -176,4 +275,7 @@ module.exports = [
   testModelUiControllerCommitsSuccessAndRecoversFailureState,
   testModelCoreClassifiesExplicitInferredAndUnknownCapabilities,
   testBrowserModelFacadeKeepsUnknownModelsAvailableToBothSelectors,
+  testIndexConfigExposesDedicatedAgentModelSelector,
+  testConfigCustomSelectEnhancesAgentModelControl,
+  testAgentModelDropdownFloatsWithoutExpandingConfigGridOverflow,
 ];

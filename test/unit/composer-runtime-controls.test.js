@@ -84,6 +84,37 @@ function testSessionModelLabelShowsEffectiveModelForCurrentSession() {
   assert.match(document.getElementById('sessionModelBtn').title, /gpt-5-mini/);
 }
 
+function testSessionModelLabelFollowsConfiguredAgentModelUntilSessionOverride() {
+  const dom = new JSDOM(`
+    <button id="sessionModelBtn"><span id="sessionModelLabel"></span></button>
+    <div id="sessionModelPanel"></div>
+  `);
+  const document = dom.window.document;
+  const state = { models: ['chat-main', 'agent-main', 'session-main'] };
+  const session = { chatModel: '' };
+  const config = { chatModel: 'chat-main', agentModel: 'agent-main' };
+  const workflow = createSessionUiWorkflow({
+    getState: () => state,
+    getElement: id => document.getElementById(id),
+    document,
+    getActiveSession: () => session,
+    getConfig: () => config,
+    isModelAllowedFor: () => true,
+    escapeHtml: value => String(value || ''),
+    sessionConfig,
+  });
+
+  workflow.renderSessionModelArea();
+  assert.strictEqual(document.getElementById('sessionModelLabel').textContent, 'agent-main');
+  assert.strictEqual(document.getElementById('sessionModelBtn').dataset.modelSource, 'global');
+  assert.ok(document.getElementById('sessionModelPanel').textContent.includes('跟随全局 · agent-main'));
+
+  session.chatModel = 'session-main';
+  workflow.renderSessionModelArea();
+  assert.strictEqual(document.getElementById('sessionModelLabel').textContent, 'session-main');
+  assert.strictEqual(document.getElementById('sessionModelBtn').dataset.modelSource, 'session');
+}
+
 function testReasoningLabelShowsCurrentEffortAndSupportsOff() {
   const dom = new JSDOM(`
     <button id="reasoningMenuBtn"><span id="reasoningTypeLabel"></span></button>
@@ -131,7 +162,6 @@ function testSavingGlobalModelRefreshesVisibleSessionModel() {
     baseUrl: 'https://example.test/v1',
     apiKey: '',
     chatModel: 'gpt-5.2',
-    routeModel: '',
     imageModel: '',
     imageSize: 'auto',
     systemPrompt: '',
@@ -171,6 +201,7 @@ module.exports = [
   testComposerShowsRuntimeSwitcherBesideSendButton,
   testRuntimeControlValueDoesNotClipDescenders,
   testSessionModelLabelShowsEffectiveModelForCurrentSession,
+  testSessionModelLabelFollowsConfiguredAgentModelUntilSessionOverride,
   testReasoningLabelShowsCurrentEffortAndSupportsOff,
   testSavingGlobalModelRefreshesVisibleSessionModel,
 ];

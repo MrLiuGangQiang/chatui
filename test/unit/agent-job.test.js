@@ -1,0 +1,940 @@
+'use strict';
+
+const assert = require('assert');
+const { Readable } = require('stream');
+const { EventEmitter } = require('events');
+const contract = require('../../shared/agent-contract');
+const { publicJob } = require('../../server/jobs/events');
+const { createAgentJob, runAgentJob, createAgentJobHandlers, publicAgentError, makeAgentJobId } = require('../../server/jobs/agent');
+const { createJobRoutes } = require('../../server/api/routes/jobs');
+const { bindJobOwner, findOwnedJob } = require('../../server/security/job-ownership');
+const { makeTestPrincipal, attachTestPrincipal } = require('../helpers/request-principal-fixture');
+const { sendJson, sendMethodNotAllowed } = require('../../server/http/response');
+
+function makeRequest(overrides = {}) {
+  return contract.assertAgentRunRequest({
+    schema_version: 'agent_run.v1',
+    model: { chat: 'gpt-test', image: 'image-test' },
+    messages: [{ role: 'user', content: '测试请求' }],
+    resources: [],
+    mode: 'auto',
+    capabilities: { webSearch: true, images: true, mcp: { enabled: false } },
+    options: { reasoningEnabled: false },
+    ...overrides,
+  });
+}
+
+function createMockResponse() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: null,
+    ended: false,
+    writeHead(status, headers = {}) { this.statusCode = status; this.headers = headers; },
+    end(body = '') { this.body = body; this.ended = true; },
+  };
+}
+
+function jsonBodyRequest(path, body, principal = makeTestPrincipal()) {
+  const req = Readable.from([JSON.stringify(body || {})]);
+  req.method = 'POST';
+  req.url = path;
+  req.headers = { 'content-type': 'application/json' };
+  return attachTestPrincipal(req, principal);
+}
+
+function parseResponseJson(res) {
+  return JSON.parse(String(res.body || '{}'));
+}
+
+function fakeDriver(handler) {
+  return {
+    createSession({ signal, onTextDelta, onReasoningDelta }) {
+      return {
+        async runTurn(input) {
+          return handler({ ...input, signal, onTextDelta, onReasoningDelta });
+        },
+        close() {},
+      };
+    },
+  };
+}
+
+async function testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot() {
+  const request = makeRequest({
+    resources: [{ id: 'img_input_1', type: 'image', name: 'input.png', mime: 'image/png', source: 'current', data: 'data:image/png;base64,AAAA' }],
+  });
+  const job = createAgentJob('agentjob-stream0001', {
+    request,
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-secret-key-1234567890',
+    extraHeaders: { Authorization: 'Bearer secret-header' },
+    submissionId: 'submit-1',
+  });
+  const notifications = [];
+  const liveContents = [];
+  const liveProgress = [];
+  const liveStates = [];
+  let turn = 0;
+  let runtimeArtifacts = null;
+  const result = await runAgentJob(job, {
+    notifyJob: notified => {
+      notifications.push(notified.status);
+      const content = notified.data?.choices?.[0]?.message?.content || '';
+      const progressText = notified.agentTrace?.progressText || '';
+      liveContents.push(content);
+      liveProgress.push(progressText);
+      liveStates.push({
+        content,
+        progressText,
+        runningTool: (notified.agentTrace?.steps || []).some(step => (
+          step?.stage === 'execute_capability' && step?.status === 'running'
+        )),
+      });
+    },
+    createDriver: () => fakeDriver(async ({ onTextDelta, onReasoningDelta, functionOutputs, finalize, requireToolCall }) => {
+      turn += 1;
+      if (turn === 1) {
+        assert.strictEqual(requireToolCall, true);
+        onTextDelta('我先查一下。', { phase: 'commentary' });
+        return { text: '我先查一下。', streamedText: true, functionCalls: [{ callId: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' }] };
+      }
+      if (turn === 2) {
+        assert.strictEqual(functionOutputs[0].callId, 'call_1');
+        assert.strictEqual(finalize, false);
+        return { text: '', streamedText: false, functionCalls: [{ callId: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '{}' }] };
+      }
+      assert.strictEqual(finalize, true);
+      onReasoningDelta('已拿到结果。');
+      onTextDelta('订单');
+      onTextDelta('已经发货。');
+      return { text: '订单已经发货。', reasoning: '已拿到结果。', streamedText: true, streamedReasoning: true, functionCalls: [] };
+    }),
+    createRuntime: ({ artifacts }) => {
+      runtimeArtifacts = artifacts;
+      return {
+        listTools: () => [{
+          name: 'mcp__orders__query',
+          title: '查询工单',
+          description: '查询订单',
+          capability: 'mcp',
+          stage: 'execute_capability',
+          inputSchema: { type: 'object' },
+          source: 'mcp',
+          risk: 'read',
+          effect: 'none',
+          cachePolicy: 'reuse',
+          toolName: 'query',
+          serverName: '订单服务',
+          timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
+          outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
+        }],
+        async execute({ name, request: runRequest, args }) {
+          assert.strictEqual(name, 'mcp__orders__query');
+          assert.strictEqual(runRequest, request);
+          assert.deepStrictEqual(args, { id: '42' });
+          artifacts.push({ id: 'art_img_1', filename: 'result.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4, buffer: Buffer.from([1, 2, 3, 4]) });
+          return { content: '订单已发货', display: { capability: 'mcp', label: '查询工单', summary: '已完成能力调用：查询工单' } };
+        },
+      };
+    },
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.data.choices[0].message.content, '订单已经发货。');
+  assert.ok(
+    liveStates.some(state => state.progressText.includes('我先查一下。') && state.content === ''),
+    'tool-round narration must stream into the process card while the message body stays empty',
+  );
+  assert.ok(
+    !liveContents.some(content => content.includes('我先查一下。')),
+    'tool-round narration must never enter the message body, even transiently',
+  );
+  assert.ok(liveProgress.every(text => !text.includes('订单')), 'final answer must never stream into the process card');
+  assert.ok(liveContents.includes('订单'), 'unphased final answer text must start streaming before the round completes');
+  assert.ok(
+    liveStates.some(state => state.runningTool && state.content === ''),
+    'tool-round narration must clear once the running tool trace appears',
+  );
+  assert.ok(liveContents.includes('订单已经发货。'), 'the final answer must stream into the assistant message');
+  assert.ok(
+    !liveContents.includes('我先查一下。订单已经发货。'),
+    'tool-round narration must not remain concatenated with the final answer',
+  );
+  assert.strictEqual(result.data.choices[0].message.reasoning_content, '已拿到结果。');
+  assert.strictEqual(result.rounds, 3, 'the final answer must come from the dedicated tool-free round');
+  assert.strictEqual(result.toolCalls, 1);
+  assert.strictEqual(result.agentTrace.status, 'ready');
+  assert.strictEqual(result.agentTrace.progressText, '我先查一下。');
+  assert.ok(result.agentTrace.steps.some(step => step.id === 'tool-call_1' && step.status === 'completed'));
+  assert.deepStrictEqual(result.data.artifacts, [{ id: 'art_img_1', filename: 'result.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 }]);
+  assert.strictEqual(runtimeArtifacts.length, 1);
+  assert.strictEqual(result.request, null);
+  assert.deepStrictEqual(result.resources, []);
+  assert.strictEqual(result.apiKey, '');
+  assert.deepStrictEqual(result.extraHeaders, {});
+  assert.strictEqual(result.baseUrl, '');
+  assert.ok(notifications.length >= 2);
+
+  const snapshot = publicJob(result);
+  assert.strictEqual(snapshot.id, 'agentjob-stream0001');
+  assert.ok(snapshot.agentTrace);
+  assert.strictEqual(snapshot.agentTrace.progressText, '我先查一下。');
+  assert.strictEqual(snapshot.data.choices[0].message.content, '订单已经发货。');
+  const serialized = JSON.stringify(snapshot);
+  assert.ok(!serialized.includes('sk-secret'));
+  assert.ok(!serialized.includes('Bearer secret-header'));
+  assert.ok(!serialized.includes('img_input_1'));
+  assert.ok(!serialized.includes('base64'));
+  assert.ok(!Object.prototype.hasOwnProperty.call(snapshot, 'request'));
+  assert.ok(!Object.prototype.hasOwnProperty.call(snapshot, 'resources'));
+  assert.ok(!Object.prototype.hasOwnProperty.call(snapshot, 'apiKey'));
+}
+
+async function testRunAgentJobKeepsToolNarrationInTraceAndNeverClearsBody() {
+  const request = makeRequest({
+    capabilities: { webSearch: false, images: false, mcp: { enabled: true } },
+  });
+  const job = createAgentJob('agentjob-select-narration', {
+    request,
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-secret',
+  });
+  const snapshots = [];
+  const narration = '我来查这几张单子的创建人。';
+  const finalAnswer = '创建人是张三。';
+  const understandStep = {
+    id: 'stage-understand',
+    stage: 'understand',
+    status: 'completed',
+    summary: '已完成理解',
+  };
+  const selectTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    updatedAt: Date.now(),
+    progressText: narration,
+    steps: [
+      understandStep,
+      {
+        id: 'tool-select',
+        stage: 'select_capability',
+        status: 'running',
+        capability: 'mcp',
+        label: '选择 MCP 服务',
+        summary: '正在选择 MCP 服务',
+      },
+    ],
+  };
+  const executeTrace = {
+    ...selectTrace,
+    updatedAt: Date.now() + 1,
+    steps: [
+      understandStep,
+      { ...selectTrace.steps[1], status: 'completed', summary: '已选择 MCP 服务' },
+      {
+        id: 'tool-query',
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'mcp',
+        label: '查询订单',
+        serverName: '订单服务',
+        toolName: 'query',
+        summary: '正在调用能力：查询订单',
+      },
+    ],
+  };
+  const readyTrace = {
+    ...executeTrace,
+    status: 'ready',
+    updatedAt: Date.now() + 2,
+    steps: executeTrace.steps.map(step => ({ ...step, status: 'completed' })),
+  };
+
+  await runAgentJob(job, {
+    notifyJob: notified => {
+      snapshots.push({
+        content: notified.data?.choices?.[0]?.message?.content || '',
+        progressText: notified.agentTrace?.progressText || '',
+        runningStages: (notified.agentTrace?.steps || [])
+          .filter(step => step?.status === 'running'
+            && ['select_capability', 'execute_capability'].includes(step?.stage))
+          .map(step => step.stage),
+      });
+    },
+    createDriver: () => ({}),
+    createRuntime: () => ({
+      listTools: () => ({ functionTools: [], providerTools: [] }),
+      execute: async () => ({ content: 'ok' }),
+    }),
+    runKernel: async ({ onEvent, onTrace }) => {
+      onTrace({ ...selectTrace, progressText: narration });
+      onTrace({
+        ...selectTrace,
+        steps: selectTrace.steps.map(step => ({ ...step, status: 'completed' })),
+      });
+      onTrace(executeTrace);
+      onTrace({
+        ...executeTrace,
+        steps: executeTrace.steps.map(step => ({ ...step, status: 'completed' })),
+      });
+      onEvent({ type: 'text_delta', delta: '创建人' });
+      onEvent({ type: 'text_delta', delta: '是张三。' });
+      return {
+        status: 'done',
+        text: finalAnswer,
+        reasoning: '',
+        trace: readyTrace,
+        rounds: 3,
+        toolCalls: 2,
+      };
+    },
+  });
+
+  assert.ok(
+    snapshots.some(item => item.runningStages.includes('select_capability') && item.content === '' && item.progressText.includes(narration)),
+    'MCP server selection must show narration in the execution card without writing the message body',
+  );
+  assert.ok(
+    snapshots.some(item => item.runningStages.includes('execute_capability') && item.content === '' && item.progressText.includes(narration)),
+    'MCP execution must keep narration in the execution card',
+  );
+  assert.ok(
+    snapshots.every(item => !item.runningStages.length || item.content === ''),
+    'running tool progress must never share the message body with narration',
+  );
+  assert.ok(
+    snapshots.every(item => !item.content.includes(narration)),
+    'tool-round narration must never enter the message body',
+  );
+  assert.ok(
+    snapshots.some(item => item.content === '创建人'),
+    'final answer must stream into the message body incrementally',
+  );
+  assert.ok(
+    snapshots.some(item => item.content === finalAnswer),
+    'final answer streaming must reach the complete text',
+  );
+  assert.strictEqual(job.data.choices[0].message.content, finalAnswer);
+  assert.strictEqual(job.agentTrace.progressText, narration);
+}
+async function testRunAgentJobDeliversNonStreamingResponseAsOneCompleteUpdate() {
+  const request = makeRequest({
+    capabilities: { webSearch: false, images: false, mcp: { enabled: false } },
+  });
+  const job = createAgentJob('agentjob-nonstream001', {
+    request,
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+    extraHeaders: {},
+  });
+  const liveContents = [];
+  const result = await runAgentJob(job, {
+    notifyJob: notified => {
+      liveContents.push(notified.data?.choices?.[0]?.message?.content || '');
+    },
+    createDriver: () => fakeDriver(async () => ({
+      text: '完整非流式回答',
+      functionCalls: [],
+      streamedText: false,
+    })),
+    createRuntime: () => ({
+      listTools: () => ({ functionTools: [], providerTools: [] }),
+      async execute() { throw new Error('unused'); },
+    }),
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.data.choices[0].message.content, '完整非流式回答');
+  const nonEmpty = liveContents.filter(Boolean);
+  assert.ok(nonEmpty.length >= 1, 'non-streaming text must still reach the live job');
+  assert.ok(
+    nonEmpty.every(content => content === '完整非流式回答'),
+    'non-streaming text must not be split into synthetic partial updates',
+  );
+}
+
+async function testRunAgentJobSanitizesErrorsAndMarksCancellation() {
+  const request = makeRequest();
+  const failedJob = createAgentJob('agentjob-fail00001', { request, baseUrl: 'https://api.example.com/v1', apiKey: 'sk-secret-key-1234567890', extraHeaders: {} });
+  await runAgentJob(failedJob, {
+    createDriver: () => ({ createSession() { return { async runTurn() { throw new Error('https://internal.example/v1 Authorization: Bearer secret-header-value sk-secret-key-1234567890'); }, close() {} }; } }),
+    createRuntime: () => ({ listTools: () => ({ functionTools: [], providerTools: [] }), async execute() { throw new Error('unused'); } }),
+  });
+  assert.strictEqual(failedJob.status, 'error');
+  assert.strictEqual(failedJob.agentTrace.status, 'failed');
+  assert.ok(!failedJob.error.includes('https://'));
+  assert.ok(!failedJob.error.includes('sk-secret'));
+  assert.ok(!failedJob.error.includes('secret-header-value'));
+
+  const cancelledJob = createAgentJob('agentjob-cancel0001', { request, baseUrl: 'https://api.example.com/v1', apiKey: '', extraHeaders: {} });
+  await runAgentJob(cancelledJob, {
+    createDriver: () => ({
+      createSession() {
+        return {
+          async runTurn() {
+            const error = new Error('用户停止');
+            error.name = 'AbortError';
+            error.code = 'JOB_STOPPED';
+            error.cancelled = true;
+            throw error;
+          },
+          close() {},
+        };
+      },
+    }),
+    createRuntime: () => ({ listTools: () => ({ functionTools: [], providerTools: [] }), async execute() { throw new Error('unused'); } }),
+  });
+  assert.strictEqual(cancelledJob.status, 'error');
+  assert.strictEqual(cancelledJob.agentTrace.status, 'cancelled');
+}
+
+function testPublicAgentErrorMapsProtocolFailuresToPlainCopy() {
+  const cases = [
+    ['AGENT_TOOL_NOT_FOUND', '模型请求了不可用的能力，已停止执行。', 'AI 没理解这条请求，请重试；如果还无法理解，请切换更强模型。'],
+    ['AGENT_INVALID_TOOL_ARGUMENTS', '模型生成的工具参数无效，请重试。', 'AI 没理解这条请求，请重试；如果还无法理解，请切换更强模型。'],
+    ['AGENT_MODEL_OUTPUT_INVALID', '模型返回了无法解析的响应，请重试。', 'AI 返回的内容无法理解，请重试；如果反复失败，请切换模型。'],
+    ['PLUGIN_SERVER_SELECTION_INVALID', '模型选择了不可用的 MCP 服务，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
+    ['PLUGIN_TOOL_NOT_AUTHORIZED', '模型请求了不可用的 MCP 工具，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
+    ['AGENT_REPEATED_TOOL_CALL', '模型重复调用同一个工具，已停止执行。', contract.AGENT_ERROR_MESSAGES.repeatedToolCall],
+  ];
+  for (const [code, rawMessage, expected] of cases) {
+    const error = new Error(rawMessage);
+    error.code = code;
+    const copy = publicAgentError(error);
+    assert.strictEqual(copy, expected, code + ' must use plain public copy');
+    assert.ok(!/模型(?:返回|生成|请求|选择)/.test(copy), code + ' must not expose internal model diagnostics');
+  }
+  const configError = new Error('internal detail');
+  configError.code = 'PLUGIN_CLIENT_TOKEN_REQUIRED';
+  configError.userMessage = '请先在插件面板为「工单」设置用户 Token，再重试。';
+  assert.strictEqual(publicAgentError(configError), '请先在插件面板为该 MCP 设置用户 Token，再重试。');
+
+  const unknownError = new Error('internal secret detail that must not leak');
+  unknownError.code = 'UNKNOWN_INTERNAL_FAILURE';
+  assert.strictEqual(publicAgentError(unknownError), '任务失败，请稍后重试。');
+}
+
+async function testAgentArtifactClaimIsSingleUseAndReleasesBufferOnAbort() {
+  const agentJobs = new Map();
+  const owner = makeTestPrincipal();
+  const job = createAgentJob('agentjob-artifact02', {
+    request: makeRequest(),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    extraHeaders: {},
+  });
+  const metadata = { id: 'art_abort', filename: 'abort.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 };
+  let rejectDelivery = null;
+  let resolveDelivery = null;
+  const delivered = new Promise((resolve, reject) => { resolveDelivery = resolve; rejectDelivery = reject; });
+  delivered.catch(() => {});
+  job.pendingArtifacts.set('art_abort', {
+    metadata,
+    buffer: Buffer.from([1, 2, 3, 4]),
+    delivered,
+    resolve: resolveDelivery,
+    reject: rejectDelivery,
+  });
+  bindJobOwner(job, owner);
+  agentJobs.set(job.id, job);
+  const handlers = createAgentJobHandlers({ agentJobs, runJobImpl: async item => item });
+
+  const res = new EventEmitter();
+  res.statusCode = 200;
+  res.headers = {};
+  res.body = null;
+  res.writeHead = function writeHead(status, headers = {}) { this.statusCode = status; this.headers = headers; };
+  res.end = function end(body = '') { this.body = body; };
+
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_abort`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(res.body, Buffer.from([1, 2, 3, 4]));
+  const claimed = job.pendingArtifacts.get('art_abort');
+  assert.ok(claimed?.claimed === true, 'the artifact must be claimed before response flush');
+  assert.strictEqual(claimed.buffer, null, 'the buffer must leave the Map before the socket finishes flushing');
+
+  const duplicate = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_abort`, authPrincipal: owner }, duplicate);
+  assert.strictEqual(duplicate.statusCode, 404, 'a claimed one-shot artifact must not be served concurrently');
+
+  let rejected = null;
+  const originalReject = rejectDelivery;
+  job.pendingArtifacts.get('art_abort').reject = error => {
+    rejected = error;
+    originalReject(error);
+  };
+  res.emit('close');
+  assert.strictEqual(job.pendingArtifacts.has('art_abort'), false, 'an aborted response must release the pending entry');
+  assert.strictEqual(rejected?.code, 'AGENT_IMAGE_DELIVERY_FAILED');
+  assert.strictEqual(job.artifactDeliveryError?.code, 'AGENT_IMAGE_DELIVERY_FAILED');
+}
+
+async function testAgentJobHandlersCreateReuseValidateAndIsolateOwners() {
+  const agentJobs = new Map();
+  const runs = [];
+  const handlers = createAgentJobHandlers({
+    agentJobs,
+    runJobImpl: async (job) => { runs.push(job.id); job.status = 'done'; job.updatedAt = Date.now(); return job; },
+  });
+  const owner = makeTestPrincipal();
+  const foreign = makeTestPrincipal();
+  const body = {
+    jobId: 'agentjob-handler0001',
+    submissionId: 'submit-handler',
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    headers: { 'X-Test': '1' },
+    request: makeRequest(),
+  };
+
+  let res = createMockResponse();
+  await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', body, owner), res);
+  assert.strictEqual(res.statusCode, 202);
+  let payload = parseResponseJson(res);
+  assert.strictEqual(payload.id, body.jobId);
+  assert.strictEqual(payload.status, 'running');
+  assert.ok(payload.agentTrace);
+  assert.ok(!Object.prototype.hasOwnProperty.call(payload, 'request'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepStrictEqual(runs, [body.jobId]);
+  const stored = agentJobs.get(body.jobId);
+  assert.strictEqual(stored.submissionId, 'submit-handler');
+  assert.strictEqual(stored.targetUrl, 'https://api.example.com/v1/responses');
+  assert.strictEqual(stored.extraHeaders['X-Test'], '1');
+  assert.ok(findOwnedJob(agentJobs, body.jobId, owner));
+
+  res = createMockResponse();
+  await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', body, owner), res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(parseResponseJson(res).id, body.jobId);
+
+  res = createMockResponse();
+  await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', body, foreign), res);
+  assert.strictEqual(res.statusCode, 409);
+  assert.strictEqual(parseResponseJson(res).error.code, 'JOB_ID_CONFLICT');
+
+  res = createMockResponse();
+  await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', { ...body, jobId: 'agentjob-invalid001', request: { schema_version: 'bad' } }, owner), res);
+  assert.strictEqual(res.statusCode, 400);
+  assert.strictEqual(parseResponseJson(res).error.code, 'AGENT_RUN_INVALID');
+
+  res = createMockResponse();
+  await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', { ...body, jobId: 'agentjob-invalid002', baseUrl: 'not-a-url' }, owner), res);
+  assert.strictEqual(res.statusCode, 400);
+  assert.strictEqual(parseResponseJson(res).error.code, 'INVALID_BASE_URL');
+}
+
+async function testAgentJobRejectsMalformedMcpClientTokensBeforeCreatingJobs() {
+  const base = {
+    schema_version: 'agent_run.v1',
+    model: { chat: 'gpt-test' },
+    messages: [{ role: 'user', content: '测试请求' }],
+    resources: [],
+    mode: 'auto',
+    capabilities: {
+      webSearch: true,
+      images: true,
+      mcp: {
+        enabled: true,
+        allowedToolIds: ['pmo:query'],
+        clientTokens: { 'mcp-pmo': 'Bearer user-secret-token' },
+      },
+    },
+    options: { reasoningEnabled: false },
+  };
+
+  const normalized = contract.assertAgentRunRequest(base);
+  assert.deepStrictEqual(normalized.capabilities.mcp.clientTokens, { 'mcp-pmo': 'user-secret-token' });
+
+  const blank = contract.assertAgentRunRequest({
+    ...base,
+    capabilities: {
+      ...base.capabilities,
+      mcp: { ...base.capabilities.mcp, clientTokens: { 'mcp-pmo': '   ' } },
+    },
+  });
+  assert.deepStrictEqual(blank.capabilities.mcp.clientTokens, {},
+    'blank user token must stay missing so client-first can use server fallback');
+
+  for (const clientTokens of [
+    { 'mcp-pmo': 'Bearer invalid token' },
+    { 'mcp-pmo': 'Bearer' },
+    ['bad'],
+  ]) {
+    const invalidRequest = {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        mcp: { ...base.capabilities.mcp, clientTokens },
+      },
+    };
+    assert.strictEqual(contract.normalizeAgentRunRequest(invalidRequest), null,
+      'explicit invalid client tokens must fail the Agent contract');
+    const agentJobs = new Map();
+    const handlers = createAgentJobHandlers({ agentJobs, runJobImpl: async job => job });
+    const res = createMockResponse();
+    await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', {
+      jobId: 'agentjob-invalid-token001',
+      baseUrl: 'https://api.example.com/v1',
+      request: invalidRequest,
+    }, makeTestPrincipal()), res);
+    assert.strictEqual(res.statusCode, 400, 'invalid client token must return 400 before creating a job');
+    assert.strictEqual(parseResponseJson(res).error.code, 'AGENT_RUN_INVALID');
+    assert.strictEqual(agentJobs.size, 0, 'invalid client token must fail closed instead of falling back to server auth');
+  }
+}
+
+async function testAgentJobHandlersReturnArtifactsOnlyToOwner() {
+  const agentJobs = new Map();
+  const owner = makeTestPrincipal();
+  const foreign = makeTestPrincipal();
+  const job = createAgentJob('agentjob-artifact01', { request: makeRequest(), baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', extraHeaders: {} });
+  let resolved = 0;
+  const metadata = { id: 'art_img_1', filename: '结果.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 };
+  job.pendingArtifacts.set('art_img_1', {
+    metadata,
+    buffer: Buffer.from([1, 2, 3, 4]),
+    delivered: Promise.resolve(),
+    resolve: () => { resolved += 1; },
+  });
+  bindJobOwner(job, owner);
+  agentJobs.set(job.id, job);
+  const handlers = createAgentJobHandlers({ agentJobs, runJobImpl: async item => item });
+
+  let res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.headers['Content-Type'], 'image/png');
+  assert.strictEqual(res.headers['Cache-Control'], 'private, no-store');
+  assert.deepStrictEqual(res.body, Buffer.from([1, 2, 3, 4]));
+  assert.strictEqual(job.pendingArtifacts.size, 0, 'delivered image buffers must be released immediately');
+  assert.strictEqual(resolved, 1);
+
+  res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 404, 'single-use live artifacts must not be served twice');
+
+  job.pendingArtifacts.set('art_img_1', {
+    metadata,
+    buffer: Buffer.from([1, 2, 3, 4]),
+    delivered: Promise.resolve(),
+    resolve: () => {},
+  });
+  res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 200);
+
+  job.pendingArtifacts.set('art_img_1', {
+    metadata,
+    buffer: Buffer.from([1, 2, 3, 4]),
+    delivered: Promise.resolve(),
+    resolve: () => {},
+  });
+  job.status = 'error';
+  res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 404, 'failed jobs must not serve partially generated artifacts');
+
+  job.status = 'running';
+  res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: foreign }, res);
+  assert.strictEqual(res.statusCode, 404);
+
+  const originalMime = job.pendingArtifacts.get('art_img_1').metadata.mime;
+  job.pendingArtifacts.get('art_img_1').metadata.mime = '';
+  res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 404, 'artifacts with missing MIME must fail closed instead of being served as octet-stream');
+  job.pendingArtifacts.get('art_img_1').metadata.mime = originalMime;
+
+  res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/missing`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 404);
+
+  job.status = 'done';
+  res = createMockResponse();
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 404, 'completed jobs must not retain image buffers');
+
+  res = createMockResponse();
+  handlers.getAgentJob({ url: `/api/agent-jobs/${job.id}`, authPrincipal: owner }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(parseResponseJson(res).id, job.id);
+
+  res = createMockResponse();
+  handlers.getAgentJob({ url: `/api/agent-jobs/${job.id}`, authPrincipal: foreign }, res);
+  assert.strictEqual(res.statusCode, 404);
+}
+
+async function testAgentJobRoutesDispatchArtifactBeforeGenericJobRead() {
+  const calls = [];
+  const routes = createJobRoutes({
+    sendJson,
+    sendMethodNotAllowed,
+    imageJobs: new Map(),
+    chatJobs: new Map(),
+    agentJobs: new Map(),
+    imageBatchJobs: new Map(),
+    abortJob(store, id) { calls.push(['abortJob', id]); return store.get(id) || null; },
+    disposeJob(store, id) { calls.push(['disposeJob', id]); return store.get(id) || null; },
+    publicJob(job) { return { id: job.id, status: job.status }; },
+    subscribeJob(req, res) { calls.push(['subscribeJob', req.url]); sendJson(res, 200, { subscribed: true }); },
+    startImageJob() { throw new Error('unused'); },
+    getImageJob() { throw new Error('unused'); },
+    startChatJob() { throw new Error('unused'); },
+    getChatJob() { throw new Error('unused'); },
+    startAgentJob(req, res) { calls.push(['startAgentJob', req.url]); sendJson(res, 200, { started: 'agent' }); },
+    getAgentJob(req, res) { calls.push(['getAgentJob', req.url]); sendJson(res, 200, { got: 'agent' }); },
+    getAgentArtifact(req, res) { calls.push(['getAgentArtifact', req.url]); sendJson(res, 200, { artifact: true }); },
+    startImageBatchJob() { throw new Error('unused'); },
+    getImageBatchJob() { throw new Error('unused'); },
+    publicImageBatchJob(job) { return job; },
+    subscribeImageBatchJob() { throw new Error('unused'); },
+    abortImageBatchJob() { return null; },
+    disposeImageBatchJob() { return null; },
+  });
+  let res = createMockResponse();
+  await routes.routeAgentJobs({ method: 'POST', url: '/api/agent-jobs' }, res);
+  assert.deepStrictEqual(parseResponseJson(res), { started: 'agent' });
+  res = createMockResponse();
+  await routes.routeAgentJobs({ method: 'GET', url: '/api/agent-jobs/a/artifacts/art_img_1' }, res);
+  assert.deepStrictEqual(parseResponseJson(res), { artifact: true });
+  res = createMockResponse();
+  await routes.routeAgentJobs({ method: 'GET', url: '/api/agent-jobs/a/events' }, res);
+  assert.deepStrictEqual(parseResponseJson(res), { subscribed: true });
+  assert.deepStrictEqual(calls.map(item => item[0]), ['startAgentJob', 'getAgentArtifact', 'subscribeJob']);
+}
+
+function testAgentContractAcceptsDedicatedAgentModelAndRejectsMissingModels() {
+  const base = makeRequest();
+  const dedicated = contract.normalizeAgentRunRequest({
+    ...base,
+    model: { chat: 'chat-fallback', agent: 'agent-main' },
+  });
+  assert.deepStrictEqual(dedicated.model, { chat: 'chat-fallback', agent: 'agent-main' });
+
+  const agentOnly = contract.normalizeAgentRunRequest({
+    ...base,
+    model: { agent: 'agent-only' },
+  });
+  assert.deepStrictEqual(agentOnly.model, { agent: 'agent-only' });
+
+  const missing = contract.normalizeAgentRunRequest({
+    ...base,
+    model: { image: 'image-only' },
+  });
+  assert.strictEqual(missing, null, 'Agent requests need model.agent or model.chat');
+}
+
+function testPublicJobNormalizesAgentTraceAndDropsUnknownFields() {
+  const snapshot = publicJob({
+    id: 'agentjob-public0001',
+    status: 'running',
+    createdAt: 1,
+    updatedAt: 2,
+    request: { secret: 'raw' },
+    resources: [{ data: 'base64-secret' }],
+    apiKey: 'sk-secret',
+    data: { choices: [{ message: { content: 'hi', reasoning_content: '' } }] },
+    agentTrace: {
+      schema_version: 'agent_trace.v1',
+      status: 'running',
+      title: '正在处理',
+      steps: [{ id: 'step-1', stage: 'execute_capability', status: 'running', summary: '正在调用能力', capability: 'mcp', label: '查询工单', serverName: 'AuthineX 工单', toolName: 'query', arguments: '{"secret":"do-not-expose"}', result: 'raw result' }],
+    },
+  });
+  assert.deepStrictEqual(snapshot.agentTrace.steps[0], { id: 'step-1', stage: 'execute_capability', status: 'running', summary: '正在调用能力', capability: 'mcp', label: '查询工单', serverName: 'AuthineX 工单', toolName: 'query' });
+  const text = JSON.stringify(snapshot);
+  assert.ok(!text.includes('raw result'));
+  assert.ok(!text.includes('do-not-expose'));
+  assert.ok(!text.includes('sk-secret'));
+  assert.ok(!text.includes('base64-secret'));
+}
+
+
+function testAgentJobIdValidationAcceptsDisplayIdsAndRejectsInvalid() {
+  const generated = makeAgentJobId();
+  assert.match(generated, /^agentjob-[a-z0-9][a-z0-9-]{0,86}$/);
+  assert.strictEqual(makeAgentJobId('agentjob-display'), 'agentjob-display');
+  assert.strictEqual(makeAgentJobId('agentjob-a'), 'agentjob-a');
+  for (const invalid of ['', '   ', 'bad-1', 'agentjob-', 'agentjob--x', 'agentjob-' + 'a'.repeat(88), 123, {}]) {
+    assert.throws(
+      () => makeAgentJobId(invalid),
+      error => error.code === 'INVALID_JOB_ID' && error.statusCode === 400,
+      'must reject invalid job id ' + JSON.stringify(invalid),
+    );
+  }
+}
+
+async function testRunAgentJobDropsPartialArtifactsOnFailure() {
+  const request = makeRequest();
+  for (const scenario of [
+    { id: 'agentjob-timeout0001', code: 'AGENT_RUN_TIMEOUT', statusCode: 504, expectedTrace: 'failed' },
+    { id: 'agentjob-cancel00001', code: 'JOB_STOPPED', statusCode: 499, cancelled: true, expectedTrace: 'cancelled' },
+  ]) {
+    const job = createAgentJob(scenario.id, { request, baseUrl: 'https://api.example.com/v1', apiKey: '', extraHeaders: {} });
+    await runAgentJob(job, {
+      createDriver: () => ({ createSession() { return { async runTurn() { throw new Error('unused'); }, close() {} }; } }),
+      createRuntime: ({ artifacts }) => {
+        artifacts.push({
+          id: 'art_partial',
+          filename: 'partial.png',
+          mime: 'image/png',
+          kind: 'image',
+          width: 1,
+          height: 1,
+          byteLength: 4,
+          buffer: Buffer.from([1, 2, 3, 4]),
+        });
+        return {
+          listTools: () => ({ functionTools: [], providerTools: [] }),
+          async execute() { throw new Error('unused'); },
+        };
+      },
+      runKernel: async () => {
+        const error = new Error('simulated failure');
+        error.code = scenario.code;
+        error.statusCode = scenario.statusCode;
+        if (scenario.cancelled) {
+          error.name = 'AbortError';
+          error.cancelled = true;
+        }
+        throw error;
+      },
+    });
+    assert.strictEqual(job.status, 'error');
+    assert.strictEqual(job.agentTrace.status, scenario.expectedTrace);
+    assert.ok(
+      !job.data || !Object.prototype.hasOwnProperty.call(job.data, 'artifacts'),
+      'failed or cancelled jobs must not expose partial artifacts',
+    );
+    if (scenario.code === 'AGENT_RUN_TIMEOUT') {
+      assert.strictEqual(job.error, '任务运行时间过长，已停止。请缩小问题范围后重试。');
+    }
+  }
+
+  let capturedLimits = null;
+  const doneJob = createAgentJob('agentjob-done000001', { request, baseUrl: 'https://api.example.com/v1', apiKey: '', extraHeaders: {} });
+  await runAgentJob(doneJob, {
+    agentRunTimeoutMs: 123456,
+    createDriver: () => ({ createSession() { return { async runTurn() {}, close() {} }; } }),
+    createRuntime: ({ artifacts }) => {
+      artifacts.push({
+        id: 'art_done',
+        filename: 'done.png',
+        mime: 'image/png',
+        kind: 'image',
+        width: 1,
+        height: 1,
+        byteLength: 4,
+        buffer: Buffer.from([1, 2, 3, 4]),
+      });
+      return {
+        listTools: () => ({ functionTools: [], providerTools: [] }),
+        async execute() { throw new Error('unused'); },
+      };
+    },
+    runKernel: async ({ limits }) => {
+      capturedLimits = limits;
+      return {
+        status: 'done',
+        text: '完成',
+        reasoning: '',
+        trace: { schema_version: 'agent_trace.v1', status: 'ready', title: '完成', steps: [], updatedAt: Date.now() },
+        rounds: 1,
+        toolCalls: 0,
+      };
+    },
+  });
+  assert.strictEqual(doneJob.status, 'done');
+  assert.strictEqual(capturedLimits.runTimeoutMs, 123456, 'agentRunTimeoutMs must reach the kernel run limit');
+  assert.deepStrictEqual(doneJob.data.artifacts.map(item => item.id), ['art_done']);
+  assert.strictEqual(doneJob.pendingArtifacts.size, 0, 'completed jobs must not retain pending image buffers');
+  assert.ok(doneJob.artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')), 'completed job metadata must not retain image buffers');
+}
+
+async function testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout() {
+  const request = makeRequest();
+  const liveJob = createAgentJob('agentjob-live000001', { request, baseUrl: 'https://api.example.com/v1', apiKey: '', extraHeaders: {} });
+  const notifications = [];
+  const liveMetadata = { id: 'art_live', filename: 'live.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 };
+  await runAgentJob(liveJob, {
+    notifyJob: job => notifications.push(Array.isArray(job.data?.artifacts) ? job.data.artifacts.length : 0),
+    createRuntime: ({ artifacts, onArtifactsReady }) => {
+      onArtifactsReady([{ ...liveMetadata, buffer: Buffer.from([1, 2, 3, 4]) }]);
+      artifacts.push(liveMetadata);
+      setTimeout(() => {
+        const pending = liveJob.pendingArtifacts.get('art_live');
+        if (!pending) return;
+        liveJob.pendingArtifacts.delete('art_live');
+        pending.resolve();
+      }, 5);
+      return {
+        listTools: () => ({ functionTools: [], providerTools: [] }),
+        async execute() { throw new Error('unused'); },
+      };
+    },
+    runKernel: async () => ({
+      status: 'done',
+      text: '完成',
+      reasoning: '',
+      trace: { schema_version: 'agent_trace.v1', status: 'ready', title: '完成', steps: [], updatedAt: Date.now() },
+      rounds: 1,
+      toolCalls: 0,
+    }),
+  });
+
+  assert.strictEqual(liveJob.status, 'done');
+  assert.ok(notifications.includes(1), 'artifact metadata must be published immediately when the image is ready');
+  assert.strictEqual(liveJob.pendingArtifacts.size, 0);
+  assert.deepStrictEqual(liveJob.data.artifacts.map(item => item.id), ['art_live']);
+  assert.ok(liveJob.artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')));
+
+  const timeoutJob = createAgentJob('agentjob-timeout00001', { request, baseUrl: 'https://api.example.com/v1', apiKey: '', extraHeaders: {} });
+  const timeoutMetadata = { id: 'art_unfetched', filename: 'unfetched.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 };
+  await runAgentJob(timeoutJob, {
+    imageDeliveryTimeoutMs: 20,
+    createRuntime: ({ artifacts, onArtifactsReady }) => {
+      onArtifactsReady([{ ...timeoutMetadata, buffer: Buffer.from([1, 2, 3, 4]) }]);
+      artifacts.push(timeoutMetadata);
+      return {
+        listTools: () => ({ functionTools: [], providerTools: [] }),
+        async execute() { throw new Error('unused'); },
+      };
+    },
+    runKernel: async () => ({
+      status: 'done',
+      text: '完成',
+      reasoning: '',
+      trace: { schema_version: 'agent_trace.v1', status: 'ready', title: '完成', steps: [], updatedAt: Date.now() },
+      rounds: 1,
+      toolCalls: 0,
+    }),
+  });
+
+  assert.strictEqual(timeoutJob.status, 'error');
+  assert.strictEqual(timeoutJob.error, '图片已经生成，但未能实时送达当前页面，请重新生成；如果页面已关闭或刷新，请重新发送请求。');
+  assert.strictEqual(timeoutJob.pendingArtifacts.size, 0);
+  assert.strictEqual(timeoutJob.artifacts.length, 0);
+  assert.ok(!timeoutJob.data || !Object.prototype.hasOwnProperty.call(timeoutJob.data, 'artifacts'));
+}
+
+module.exports = [
+  testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot,
+  testRunAgentJobKeepsToolNarrationInTraceAndNeverClearsBody,
+  testRunAgentJobDeliversNonStreamingResponseAsOneCompleteUpdate,
+  testRunAgentJobSanitizesErrorsAndMarksCancellation,
+  testPublicAgentErrorMapsProtocolFailuresToPlainCopy,
+  testAgentJobHandlersCreateReuseValidateAndIsolateOwners,
+  testAgentArtifactClaimIsSingleUseAndReleasesBufferOnAbort,
+  testAgentJobRejectsMalformedMcpClientTokensBeforeCreatingJobs,
+  testAgentContractAcceptsDedicatedAgentModelAndRejectsMissingModels,
+  testAgentJobHandlersReturnArtifactsOnlyToOwner,
+  testAgentJobRoutesDispatchArtifactBeforeGenericJobRead,
+  testPublicJobNormalizesAgentTraceAndDropsUnknownFields,
+  testAgentJobIdValidationAcceptsDisplayIdsAndRejectsInvalid,
+  testRunAgentJobDropsPartialArtifactsOnFailure,
+  testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout,
+];

@@ -107,19 +107,16 @@ async function testApiContractCoreEndpointsKeepShape() {
     assert.ok(publicConfig.json.config.context && typeof publicConfig.json.config.context === 'object');
     assert.match(publicConfig.res.headers.get('cache-control') || '', /no-store/);
     assert.strictEqual(typeof publicConfig.json.config.context.windowTokens, 'number');
-    assert.strictEqual(typeof publicConfig.json.config.context.intentPipelineDeadlineMs, 'number');
     assert.deepStrictEqual(
       Object.keys(publicConfig.json.config.modelRecommendation || {}).sort(),
-      ['chatModel', 'imageModel', 'note', 'routeModel']
+      ['chatModel', 'imageModel', 'note']
     );
-    assert.strictEqual(typeof publicConfig.json.config.modelRecommendation.routeModel, 'string');
-    assert.ok(publicConfig.json.config.modelRecommendation.routeModel.trim());
 
     const changelog = await request(baseUrl, '/api/changelog');
     assert.strictEqual(changelog.res.status, 200);
     assertCorsJson(changelog);
     assert.ok(Array.isArray(changelog.json.releases));
-    assert.ok(changelog.json.releases.some(item => item.version === 'v1.10.4'));
+    assert.deepStrictEqual(changelog.json.releases, []);
     const announcements = await request(baseUrl, '/api/announcements');
     assert.strictEqual(announcements.res.status, 200);
     assertCorsJson(announcements);
@@ -284,7 +281,7 @@ async function testApiContractFeedbackRequiresModelApprovalBeforeDelivery() {
   const acceptedCalls = [];
   const accepted = await invokeUsageRoute('/api/usage/feedback', {
     method: 'POST',
-    body: JSON.stringify({ api_key: 'sk-test', model: 'gpt-test', route_model: 'route-test', content: '点击会话不切换；移动端打开侧栏点击第二个会话即可复现；期望切换到第二个会话。' }),
+    body: JSON.stringify({ api_key: 'sk-test', model: 'gpt-test', content: '点击会话不切换；移动端打开侧栏点击第二个会话即可复现；期望切换到第二个会话。' }),
     usageStats: {
       async getPersonalRange(apiKey, range) {
         acceptedCalls.push(['usage', apiKey, range]);
@@ -304,7 +301,7 @@ async function testApiContractFeedbackRequiresModelApprovalBeforeDelivery() {
   assert.strictEqual(accepted.status, 200);
   assert.deepStrictEqual(accepted.json, { ok: true, message: '反馈已发送' });
   assert.deepStrictEqual(acceptedCalls.map(call => call[0]), ['review', 'usage', 'send']);
-  assert.deepStrictEqual(acceptedCalls.at(-1)[2], { username: 'tester', routeModel: 'route-test', chatModel: 'gpt-test' });
+  assert.deepStrictEqual(acceptedCalls.at(-1)[2], { username: 'tester', chatModel: 'gpt-test' });
 }
 
 async function testApiContractImageBatchRouteShapes() {

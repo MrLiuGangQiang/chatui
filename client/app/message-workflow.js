@@ -10,7 +10,6 @@
   function resolveMessageActionState(node, requestedState = '') {
     const role = messageActionRole(node);
     if (role === 'user' || role === 'error') return MESSAGE_ACTION_STATES.READY;
-    if (node?.dataset?.clarificationId) return MESSAGE_ACTION_STATES.READY;
     if (requestedState === MESSAGE_ACTION_STATES.PENDING || requestedState === MESSAGE_ACTION_STATES.READY) return requestedState;
     if (node?.dataset?.actionsState === MESSAGE_ACTION_STATES.READY) return MESSAGE_ACTION_STATES.READY;
     if (node?.dataset?.streaming === '1' || node?.dataset?.persist === '0' || node?.dataset?.pendingFeedback === '1' || node?.dataset?.actionsState === MESSAGE_ACTION_STATES.PENDING) return MESSAGE_ACTION_STATES.PENDING;
@@ -117,6 +116,85 @@
         event.preventDefault();
       });
     }
+
+    const stripTransientBlobUrls = value => {
+      if (typeof deps.stripTransientBlobUrlsFromHtml === 'function') return deps.stripTransientBlobUrlsFromHtml(value);
+      if (typeof root?.stripTransientBlobUrlsFromHtml === 'function') return root.stripTransientBlobUrlsFromHtml(value);
+      if (typeof stripTransientBlobUrlsFromHtml === 'function') return stripTransientBlobUrlsFromHtml(value);
+      return String(value || '');
+    };
+
+    const STREAM_BOUNDARY_ATTR = 'data-markdown-stream-boundary';
+    const isStreamBoundaryNode = node => node?.nodeType === 1 && node.hasAttribute?.(STREAM_BOUNDARY_ATTR);
+    const streamBoundaryFor = contentNode => {
+      for (const child of contentNode?.childNodes || []) {
+        if (isStreamBoundaryNode(child)) return child;
+      }
+      return null;
+    };
+    const nonBoundaryMarkup = contentNode => [...(contentNode?.childNodes || [])]
+      .filter(child => !isStreamBoundaryNode(child))
+      .map(child => child.nodeType === 1 ? child.outerHTML : child.nodeValue || '')
+      .join('');
+    const replaceMessageContentHtml = (contentNode, html = '', options = {}) => {
+      if (!contentNode) return false;
+      const nextHtml = String(html ?? '');
+      const preserveBoundary = options.preserveBoundary !== false;
+      const boundary = preserveBoundary ? streamBoundaryFor(contentNode) : null;
+      if (!boundary) {
+        if (contentNode.innerHTML === nextHtml) return false;
+        contentNode.innerHTML = nextHtml;
+        return true;
+      }
+      const doc = contentNode.ownerDocument || documentRef;
+      if (!doc?.createElement) return false;
+      const template = doc.createElement('template');
+      template.innerHTML = nextHtml;
+      const normalizedHtml = template.innerHTML;
+      const incomingHasBoundary = [...(template.content?.children || [])].some(isStreamBoundaryNode);
+      if (incomingHasBoundary) {
+        if (contentNode.innerHTML === normalizedHtml) return false;
+        contentNode.innerHTML = normalizedHtml;
+        return true;
+      }
+      if (nonBoundaryMarkup(contentNode) === normalizedHtml) return false;
+      [...contentNode.childNodes].forEach(child => {
+        if (child !== boundary) child.remove?.();
+      });
+      if (normalizedHtml) {
+        if (template.content) contentNode.insertBefore(template.content, boundary);
+        else boundary.insertAdjacentHTML?.('beforebegin', normalizedHtml);
+      }
+      if (contentNode.lastChild !== boundary) contentNode.appendChild(boundary);
+      return true;
+    };
+    const replaceMessagePlainTextContent = (contentNode, text = '') => {
+      if (!contentNode) return false;
+      const nextText = String(text ?? '');
+      const boundary = streamBoundaryFor(contentNode);
+      if (!boundary) {
+        if (contentNode.textContent === nextText) return false;
+        contentNode.textContent = nextText;
+        return true;
+      }
+      const doc = contentNode.ownerDocument || documentRef;
+      [...contentNode.childNodes].forEach(child => {
+        if (child !== boundary) child.remove?.();
+      });
+      const textNode = doc?.createTextNode?.(nextText);
+      if (textNode) contentNode.insertBefore(textNode, boundary);
+      if (contentNode.lastChild !== boundary) contentNode.appendChild(boundary);
+      return true;
+    };
+    const clearMessageTextContent = contentNode => replaceMessageContentHtml(contentNode, '', { preserveBoundary: true });
+    const disposeMessageStreamRenderers = messageNode => {
+      try { messageNode?.__markdownLiveStream?.dispose?.(); } catch {}
+      try { messageNode?.__markdownStreamingRenderer?.dispose?.(); } catch {}
+      if (messageNode) {
+        delete messageNode.__markdownLiveStream;
+        delete messageNode.__markdownStreamingRenderer;
+      }
+    };
 
     function cleanupGeneratedImageNumberArtifacts(root) {
       const scopeRoot = root?.querySelectorAll ? root : null;
@@ -433,7 +511,7 @@
       if (!contentNode) return false;
       const preview = getWorkflowModule('markdownPreview')?.renderMarkdownPreview;
       if (!preview) return renderPlainMarkdownSnapshot(contentNode, rawValue);
-      contentNode.innerHTML = preview(String(rawValue || ''));
+      replaceMessageContentHtml(contentNode, preview(String(rawValue || '')), { preserveBoundary: true });
       contentNode.classList?.remove('markdown-stream-fallback-text');
       return true;
     }
@@ -441,7 +519,7 @@
     function renderPlainMarkdownSnapshot(contentNode, rawValue = '') {
       if (!contentNode) return false;
       const doc = deps.document || root.document;
-      contentNode.textContent = String(rawValue || '');
+      replaceMessagePlainTextContent(contentNode, rawValue);
       contentNode.classList?.add('markdown-stream-fallback-text');
       return !!doc;
     }
@@ -484,7 +562,7 @@
           preservePersist: s.skipSave === true,
         });
         const canAutoFollowNow = () => !state.userScrollLocked && shouldFollowScroll();
-        if (e.dataset.rawHash === rawHash && e.dataset.renderedHash === rawHash && e.dataset.enhancedHash === rawHash && !s.html && !s.metaText) {
+        if (e.dataset.rawHash === rawHash && e.dataset.renderedHash === rawHash && e.dataset.enhancedHash === rawHash && !s.html && !s.metaText && s.settleScroll !== true) {
           syncWebPreviews(e, rawValue);
           cleanupGeneratedImageNumberArtifacts(e);
           reconcileActionState();
@@ -492,37 +570,41 @@
         }
 
         let rendered = false;
-        const largeAssistantMarkdown = !s.html && !e.classList?.contains("user") && shouldProgressiveRenderMarkdown(rawValue);
+        const hasLiveMediaBoundary = !!streamBoundaryFor(contentNode);
+        const largeAssistantMarkdown = !s.html && !e.classList?.contains("user") && !hasLiveMediaBoundary && shouldProgressiveRenderMarkdown(rawValue);
         if ((e.__markdownLiveStream?.final || e.__markdownStreamingRenderer?.final) && !s.html && !e.classList?.contains("user")) {
           try {
-            if (largeAssistantMarkdown) {
-              e.__markdownLiveStream?.dispose?.();
-              e.__markdownStreamingRenderer?.dispose?.();
-              rendered = !!renderMarkdownProgressively(e, rawValue, rawHash);
-              e.dataset.markdownFinalMode = "progressive-canonical-final";
-              delete e.dataset.markdownFinalEnhanced;
-            } else if (e.__markdownLiveStream?.final) {
-              const result = e.__markdownLiveStream.final(contentNode, rawValue);
+            if (e.__markdownLiveStream?.final) {
+              const liveStream = e.__markdownLiveStream;
+              const staleRenderer = e.__markdownStreamingRenderer;
+              const result = liveStream.final(contentNode, rawValue);
               rendered = !!result;
               e.dataset.renderedHash = rawHash;
               if (result?.enhanced) e.dataset.enhancedHash = rawHash;
               e.dataset.markdownFinalEnhanced = result?.enhanced ? "1" : "";
               e.dataset.markdownFinalMode = result?.mode || "incremental-final";
               if (result?.reason) e.dataset.markdownFinalReason = result.reason;
-              if (streamingFinalShouldPin && canAutoFollowNow()) pinActiveOutputToAnchor(e, { margin: 72 });
+              staleRenderer?.dispose?.();
             } else {
-              const result = e.__markdownStreamingRenderer.final(contentNode, rawValue);
+              const streamRenderer = e.__markdownStreamingRenderer;
+              const staleLiveStream = e.__markdownLiveStream;
+              const result = streamRenderer.final(contentNode, rawValue);
               rendered = !!result;
               e.dataset.renderedHash = rawHash;
               if (result?.enhanced) e.dataset.enhancedHash = rawHash;
               e.dataset.markdownFinalEnhanced = result?.enhanced ? "1" : "";
               e.dataset.markdownFinalMode = result?.mode || "final";
               if (result?.reason) e.dataset.markdownFinalReason = result.reason;
-              if (streamingFinalShouldPin && canAutoFollowNow()) pinActiveOutputToAnchor(e, { margin: 72 });
+              staleLiveStream?.dispose?.();
             }
           } catch {}
           delete e.__markdownLiveStream;
           delete e.__markdownStreamingRenderer;
+        } else if (s.html) {
+          disposeMessageStreamRenderers(e);
+        }
+        if (!rendered && !s.html && (e.__markdownLiveStream || e.__markdownStreamingRenderer)) {
+          disposeMessageStreamRenderers(e);
         }
         if (!rendered && e.dataset.streamingMarkdownMode === "text-fallback" && largeAssistantMarkdown) {
           renderMarkdownProgressively(e, rawValue, rawHash);
@@ -536,23 +618,19 @@
         delete e.dataset.lastStreamingRaw;
         delete e.__streamCanonicalPlacement;
 
-        if (e === state.activeOutputNode && !s.skipSave) {
-          state.streamFocusLocked = false;
-          if (canAutoFollowNow()) pinActiveOutputToAnchor(e, { margin: 72 });
-        }
+        if (e === state.activeOutputNode && !s.skipSave) state.streamFocusLocked = false;
         setNodeRawText(e, rawValue);
         e.dataset.rawHash = rawHash;
-        reconcileActionState();
         if (void 0 !== s.messageIndex && null !== s.messageIndex) setDatasetValue(e, 'messageIndex', s.messageIndex);
         if (void 0 !== s.responseIndex && null !== s.responseIndex) setDatasetValue(e, 'responseIndex', s.responseIndex);
 
         if (!rendered) {
           if (s.html) {
-            contentNode.innerHTML = s.preserveLiveMedia ? String(t || "") : stripTransientBlobUrlsFromHtml(t);
+            const nextHtml = s.preserveLiveMedia ? String(t || "") : stripTransientBlobUrls(t);
+            replaceMessageContentHtml(contentNode, nextHtml, { preserveBoundary: true });
             e.dataset.renderedHash = rawHash;
             delete e.dataset.enhancedHash;
-            if (e.classList?.contains('assistant') && e.querySelector?.('img.generated-thumb')) deps.moveImageActionsToMessageActions?.(e);
-          } else if (chatuiShouldLazyRender(e.classList?.contains("user") ? "user" : "assistant", rawValue, { ...s, final: true }) && !chatuiIsNearViewport(e)) {
+          } else if (!hasLiveMediaBoundary && chatuiShouldLazyRender(e.classList?.contains("user") ? "user" : "assistant", rawValue, { ...s, final: true }) && !chatuiIsNearViewport(e)) {
             chatuiQueueLazyMessage(e, rawValue);
           } else {
             const started = chatuiPerfNow();
@@ -560,7 +638,8 @@
               renderMarkdownProgressively(e, rawValue, rawHash);
               rendered = true;
             } else {
-              contentNode.innerHTML = e.classList?.contains("user") ? renderUserMessageContent(String(t || "")) : renderMarkdown(String(t || ""));
+              const nextHtml = e.classList?.contains("user") ? renderUserMessageContent(String(t || "")) : renderMarkdown(String(t || ""));
+              replaceMessageContentHtml(contentNode, nextHtml, { preserveBoundary: true });
               e.dataset.renderedHash = rawHash;
             }
             delete e.dataset.enhancedHash;
@@ -579,9 +658,12 @@
           e.dataset.enhancedHash = rawHash;
         }
         if (e.dataset.progressiveRendering !== '1') syncWebPreviews(e, rawValue);
-        if (streamingFinalShouldPin && canAutoFollowNow()) {
-          const pinFinal = () => { if (canAutoFollowNow()) pinActiveOutputToAnchor(e, { margin: 72 }); };
-          requestAnimationFrame?.(pinFinal);
+        reconcileActionState();
+        if (e.classList?.contains('assistant')
+            && e.querySelector?.('img.generated-thumb')
+            && (s.html || s.settleScroll === true)
+            && typeof deps.moveImageActionsToMessageActions === 'function') {
+          try { deps.moveImageActionsToMessageActions(e); } catch {}
         }
         delete e.dataset.markdownFinalEnhanced;
         if (s.noScroll) {
@@ -589,6 +671,8 @@
           cancelScrollTimer();
           if (restore) { restore(); requestAnimationFrame(restore); setTimeout(restore, 80); }
           setTimeout(updateResumeStreamButton, 0);
+        } else if (streamingFinalShouldPin && canAutoFollowNow()) {
+          pinActiveOutputToAnchor(e, { margin: 72 });
         } else if (true === s.followActive || state.activeOutputNode === e) {
           if ((s.forceScroll ?? true === s.followActive) && canAutoFollowNow()) {
             if (false === s.settleScroll) {
@@ -672,13 +756,28 @@
         if (void 0 !== s.runToken) setDatasetValue(e, 'streamRunToken', s.runToken || '');
 
         if (chatStream && shouldProgressiveRenderMarkdown(rawValue)) {
-          delete e.__markdownStreamingRenderer;
+          if (e.__markdownLiveStream && s.resetStream) {
+            try { e.__markdownLiveStream.dispose?.(); } catch {}
+            delete e.__markdownLiveStream;
+          }
+          if (e.__markdownStreamingRenderer) {
+            try { e.__markdownStreamingRenderer.dispose?.(); } catch {}
+            delete e.__markdownStreamingRenderer;
+          }
           delete e.dataset.enhancedHash;
           updateLiveMarkdownStream(e, contentNode, rawValue, t, { sessionId: streamSessionId, tailLock: s.tailLock === true });
         } else if (chatStream) {
+          if (e.__markdownLiveStream) {
+            try { e.__markdownLiveStream.dispose?.(); } catch {}
+            delete e.__markdownLiveStream;
+          }
           delete e.dataset.enhancedHash;
           let streamRenderer = e.__markdownStreamingRenderer;
-          if (!streamRenderer || s.resetStream) {
+          if (streamRenderer && s.resetStream) {
+            try { streamRenderer.dispose?.(); } catch {}
+            streamRenderer = null;
+          }
+          if (!streamRenderer) {
             streamRenderer = window.ChatUIApp?.markdown?.createStreamingRenderer?.({
               renderMarkdown,
               enhance: (scopeRoot, phase = {}) => {
@@ -693,15 +792,17 @@
               }),
             });
             e.__markdownStreamingRenderer = streamRenderer;
-            contentNode.innerHTML = '';
+            clearMessageTextContent(contentNode);
           }
           if (streamRenderer && s.chunk !== false) {
             streamRenderer.set(rawValue, contentNode);
-          } else if (contentNode.textContent !== rawValue) contentNode.textContent = rawValue;
+          } else {
+            replaceMessagePlainTextContent(contentNode, rawValue);
+          }
         } else {
           const html = s.html ? String(t || '') : e.classList?.contains('user') ? renderUserMessageContent(rawValue) : renderMarkdown(rawValue);
-          if (contentNode.innerHTML !== html) {
-            contentNode.innerHTML = html;
+          const replaced = replaceMessageContentHtml(contentNode, html, { preserveBoundary: true });
+          if (replaced) {
             e.dataset.renderedHash = rawHash;
             delete e.dataset.enhancedHash;
             cleanupGeneratedImageNumberArtifacts(e);
@@ -801,7 +902,7 @@
 
     // Every message lifecycle transition goes through this function. It repairs
     // missing action controls, binds them once, and applies the single pending/
-    // ready visibility state. Image, chat, error, clarification and resume paths
+    // ready visibility state. Image, chat, error, agent and resume paths
     // must call this instead of mutating action visibility independently.
     function reconcileMessageActions(node, options = {}) {
       if (!node?.dataset) return false;
@@ -854,7 +955,7 @@
         const lazy = chatuiShouldLazyRender(role, rawText, options);
         const progressive = !options.html && role === "assistant" && shouldProgressiveRenderMarkdown(rawText) && !options.deferEnhance;
         if (options.deferEnhance && role === "assistant" && !options.html) content.innerHTML = "";
-        else if (options.html) content.innerHTML = role === "user" ? withSentQuotePreview(stripTransientBlobUrlsFromHtml(text), quote) : stripTransientBlobUrlsFromHtml(text);
+        else if (options.html) content.innerHTML = role === "user" ? withSentQuotePreview(stripTransientBlobUrls(text), quote) : stripTransientBlobUrls(text);
         else if (progressive) renderMarkdownPreviewSnapshot(content, rawText);
         else if (lazy) content.innerHTML = chatuiPlainPreview(rawText);
         else content.innerHTML = role === "user" ? withSentQuotePreview(renderUserMessageContent(String(text || "")), quote) : renderMarkdown(String(text || ""));

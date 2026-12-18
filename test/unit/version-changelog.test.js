@@ -2,19 +2,25 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 const { readReleaseNotes } = require('../../server/services/release-notes.service');
 const { createVersionChangelogController } = require('../../client/ui/version-changelog');
 
-function testReleaseNotesAreVersionSortedAndBounded() {
-  const releases = readReleaseNotes({ root: path.join(__dirname, '../..') });
-  assert.ok(releases.length > 0);
-  assert.ok(releases.some(item => item.version === 'v1.10.4'));
-  for (let index = 1; index < releases.length; index += 1) {
-    const previous = releases[index - 1].version.replace(/^v/, '').split('.').slice(0, 3).map(Number);
-    const current = releases[index].version.replace(/^v/, '').split('.').slice(0, 3).map(Number);
-    assert.ok(previous[0] > current[0] || (previous[0] === current[0] && (previous[1] > current[1] || (previous[1] === current[1] && previous[2] >= current[2]))));
+function testReleaseNotesAreOptionalAndVersionSorted() {
+  assert.deepStrictEqual(readReleaseNotes({ root: path.join(__dirname, '../..') }), []);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-release-notes-'));
+  try {
+    const releasesDir = path.join(root, 'docs', 'releases');
+    fs.mkdirSync(releasesDir, { recursive: true });
+    fs.writeFileSync(path.join(releasesDir, 'v1.2.0.md'), '# ChatUI v1.2.0\n\nOlder\n', 'utf8');
+    fs.writeFileSync(path.join(releasesDir, 'v1.10.4.md'), '# ChatUI v1.10.4\n\nNewer\n', 'utf8');
+    fs.writeFileSync(path.join(releasesDir, 'README.md'), 'ignore me\n', 'utf8');
+    const releases = readReleaseNotes({ root });
+    assert.deepStrictEqual(releases.map(item => item.version), ['v1.10.4', 'v1.2.0']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 }
 
@@ -126,7 +132,7 @@ function testMobileModelSelectScrolling() {
 }
 
 module.exports = [
-  testReleaseNotesAreVersionSortedAndBounded,
+  testReleaseNotesAreOptionalAndVersionSorted,
   testVersionChangelogIsWiredToTheVersionBadges,
   testVersionChangelogRendersMarkdownThroughTheSharedRenderer,
   testVersionChangelogMarksAllReleasesRead,

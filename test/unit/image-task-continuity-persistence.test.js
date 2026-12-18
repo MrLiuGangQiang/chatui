@@ -1,4 +1,4 @@
-"use strict";
+'use strict';
 
 const assert = require('assert');
 const taskContinuity = require('../../shared/task-continuity');
@@ -6,9 +6,7 @@ const coreAttachments = require('../../client/core/attachments');
 const imageGenerationService = require('../../client/services/image-generation-service');
 const imageContextWorkflow = require('../../client/app/image-context-workflow');
 const imageResultWorkflow = require('../../client/app/image-result-workflow');
-const imageRouteContext = require('../../client/core/image-route-context');
 const messageRecords = require('../../client/app/message-records');
-const routeService = require('../../client/services/route-service');
 
 function isImageFile(item = {}) {
   return String(item.type || '').startsWith('image/') || /\.(?:png|jpe?g|webp)$/i.test(String(item.name || item.filename || ''));
@@ -59,41 +57,7 @@ function completedResultMessage(imageContext, prompt = '') {
   };
 }
 
-function routeContextForImageResult(imageContext, prompt = '') {
-  const messages = [
-    { id: 'task-state-session:user:1', role: 'user', content: prompt, rawText: prompt, responseIndex: '1' },
-    completedResultMessage(imageContext, prompt),
-  ];
-  const first = imageContext.attachments[0];
-  const lastGeneratedImage = {
-    resultId: imageContext.resultId,
-    referenceId: imageContext.referenceId,
-    src: first?.src || '',
-    prompt,
-    taskState: imageContext.taskState,
-    taskLineage: imageContext.taskLineage,
-    images: imageContext.attachments.map(item => ({ ...item })),
-  };
-  return imageRouteContext.buildRouteContext({
-    messages,
-    lastGeneratedImage,
-    recentImageReferences: imageRouteContext.collectRecentImageReferences({
-      messages,
-      lastGeneratedImage,
-      limit: 12,
-    }),
-    latestImageReference: {
-      target: 'previous',
-      usePreviousImage: true,
-      count: imageContext.attachments.length,
-      selection: 'all',
-      reason: 'last-generated-image',
-      reference_id: imageContext.referenceId,
-    },
-  });
-}
-
-async function testSingleImageTaskStateSurvivesGenerationStorageRefreshAndNextRoute() {
+async function testTaskStateSurvivesGenerationStorageAndResultLineage() {
   const base = '18米×8米住宅户型，严格左右镜像，中央堂屋，底部双开主入口。';
   const firstRevision = '堂屋入口保持无遮挡，卫生间与餐厅不得相邻。';
   const taskState = taskContinuity.transitionTaskContinuity({
@@ -144,41 +108,7 @@ async function testSingleImageTaskStateSurvivesGenerationStorageRefreshAndNextRo
   const restored = JSON.parse(canonical.imageContext);
   assert.deepStrictEqual(restored.taskState, taskState);
   assert.deepStrictEqual(restored.taskLineage, rendered.imageContext.taskLineage);
-
-  const context = routeContextForImageResult(restored, resolvedGoal);
-  assert.deepStrictEqual(context.previous_execution.task_state, taskState);
-  assert.strictEqual(context.previous_execution.resolved_goal, resolvedGoal);
-
-  const payload = routeService.buildRoutePayload({
-    model: 'route-model',
-    input: '卧室1入口前移走全部家具。',
-    attachments: [],
-    context,
-  });
-  const publicInput = JSON.parse(payload.input[1].content);
-  assert.deepStrictEqual(publicInput.context.previous_execution.task_state, taskState);
-  assert.strictEqual(publicInput.context.previous_execution.resolved_goal, undefined);
-
-  const next = routeService.inspectModelRouteResult(JSON.stringify({
-    operation: 'text_to_image',
-    relation: 'followup',
-    goal: '卧室1入口前移走全部家具。',
-    goal_mode: 'amend',
-    resource_refs: [],
-    task_shape: 'single',
-  }), {
-    input: '卧室1入口前移走全部家具。',
-    attachments: [],
-    context,
-  });
-  assert.ok(next.route, next.reason || next.error);
-  assert.strictEqual(next.route.operationType, 'text_to_image');
-  assert.strictEqual(next.route.goalMode, 'amend');
-  assert.deepStrictEqual(next.route.resources, []);
-  assert.strictEqual(next.route.imageTaskState.segments.length, 3);
-  assert.match(next.route.executionPrompt, /18米×8米住宅户型/);
-  assert.match(next.route.executionPrompt, /堂屋入口保持无遮挡/);
-  assert.match(next.route.executionPrompt, /卧室1入口前移走全部家具/);
+  assert.strictEqual(taskContinuity.renderTaskContinuity(restored.taskState), resolvedGoal);
 }
 
 async function testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePreviousTask() {
@@ -195,7 +125,6 @@ async function testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePrev
   const merged = imageResultWorkflow.mergeImageResultContexts(day.imageContext, night.imageContext);
   assert.strictEqual(merged.taskLineage.entries.length, 2);
   assert.strictEqual(Object.hasOwn(merged, 'taskState'), false);
-  assert.strictEqual(merged.resolvedGoal, '');
   assert.deepStrictEqual(
     taskContinuity.taskContinuityFromImageTaskLineage(merged.taskLineage, { referenceId: day.imageContext.referenceId }),
     dayState,
@@ -209,50 +138,6 @@ async function testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePrev
     contextWorkflow().normalizeImageContextForStorage(merged),
   );
   assert.strictEqual(persisted.taskLineage.entries.length, 2);
-  const context = routeContextForImageResult(persisted, '分别生成日间和夜间两张方案。');
-  assert.strictEqual(context.previous_execution, null,
-    'independent batch children must not collapse into the last child as one implicit previous task');
-  assert.strictEqual(context.image_candidates.length >= 2, true,
-    'batch images remain addressable as explicit resource candidates');
-}
-
-function testReferenceGenerationStartsReplacementStateEvenWithPriorTaskState() {
-  const previousState = taskContinuity.transitionTaskContinuity({ goalMode: 'replace', goal: '旧住宅户型任务。' });
-  const context = {
-    previous_execution: {
-      operation: 'text_to_image', family: 'generate', input: '旧住宅户型任务。',
-      task_state: previousState, result_kind: 'image', result_reference_id: 'imgref-old',
-    },
-    recent_messages: [],
-    image_candidates: [{
-      index: 1, source_index: 1, source: 'current', image_id: 'img-current-ref',
-      reference_id: 'imgref-current-ref', target: 'uploaded', description: '青绿山水画',
-    }],
-    file_candidates: [],
-  };
-  const candidate = routeService.buildRouteResourceCandidates({
-    attachments: [{ index: 1, id: 'img-current-ref', image_id: 'img-current-ref', name: 'ref.png', type: 'image/png', is_image: true }],
-    context,
-    input: '参考这张图生成极简茶叶海报。',
-  }).find(item => item.id === 'img-current-ref');
-  const inspected = routeService.inspectModelRouteResult(JSON.stringify({
-    operation: 'image_reference_gen',
-    relation: 'followup',
-    goal: '参考青绿山水配色生成极简茶叶包装海报。',
-    goal_mode: 'replace',
-    resource_refs: [{ candidate_key: candidate.candidate_key, role: 'style_reference' }],
-    task_shape: 'single',
-  }), {
-    input: '参考这张图生成极简茶叶海报。',
-    attachments: [],
-    context,
-  });
-  assert.ok(inspected.route, inspected.reason || inspected.error);
-  assert.deepStrictEqual(inspected.route.imageTaskState, {
-    schema_version: 'task_continuity.v1',
-    goal_mode: 'replace',
-    segments: [{ kind: 'base', text: '参考青绿山水配色生成极简茶叶包装海报。' }],
-  });
 }
 
 async function testCorruptTaskStateFailsAtEveryPersistenceBoundary() {
@@ -265,48 +150,10 @@ async function testCorruptTaskStateFailsAtEveryPersistenceBoundary() {
     error => error?.code === 'TASK_CONTINUITY_INVALID');
   await assert.rejects(() => imageResultWorkflow.imageResultToHtml({}, '', { taskState: corrupt }, {}),
     error => error?.code === 'TASK_CONTINUITY_INVALID');
-  assert.throws(() => routeService.compileLocalRoute({
-    operation: 'text_to_image',
-    relation: 'new',
-    arguments: { prompt: '生成一张猫图。' },
-    bindings: [],
-    constraints: [],
-  }, {
-    input: '生成一张猫图。',
-    taskShape: 'single',
-    goalMode: 'replace',
-    imageTaskState: corrupt,
-    semanticAuthority: 'route_intent.v3',
-  }), error => error?.code === 'TASK_CONTINUITY_INVALID');
-}
-
-function testDynamicRouteSchemaExposesAmendOnlyWhenTaskStateExists() {
-  const withoutState = routeService.buildRoutePayload({
-    model: 'route-model', input: '生成一张猫图。', attachments: [], context: {},
-  });
-  assert.deepStrictEqual(withoutState.text.format.schema.properties.goal_mode.enum, ['replace']);
-
-  const taskState = taskContinuity.transitionTaskContinuity({ goalMode: 'replace', goal: '生成一张猫图。' });
-  const withState = routeService.buildRoutePayload({
-    model: 'route-model',
-    input: '把背景改成蓝色。',
-    attachments: [],
-    context: { previous_execution: { task_state: taskState } },
-  });
-  assert.deepStrictEqual(withState.text.format.schema.properties.goal_mode.enum, ['replace', 'amend']);
-
-  assert.throws(() => routeService.buildRoutePayload({
-    model: 'route-model',
-    input: '继续修改。',
-    attachments: [],
-    context: { previous_execution: { task_state: { schema_version: 'task_continuity.v1', goal_mode: 'amend', segments: [] } } },
-  }), error => error?.code === 'TASK_CONTINUITY_INVALID');
 }
 
 module.exports = [
-  testSingleImageTaskStateSurvivesGenerationStorageRefreshAndNextRoute,
+  testTaskStateSurvivesGenerationStorageAndResultLineage,
   testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePreviousTask,
-  testReferenceGenerationStartsReplacementStateEvenWithPriorTaskState,
   testCorruptTaskStateFailsAtEveryPersistenceBoundary,
-  testDynamicRouteSchemaExposesAmendOnlyWhenTaskStateExists,
 ];

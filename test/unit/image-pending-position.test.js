@@ -9,7 +9,7 @@ const sessionPersistence = require('../../client/app/session-persistence');
 const messageRecords = require('../../client/app/message-records');
 const imageGenerationService = require('../../client/services/image-generation-service');
 const imageWorkflow = require('../../client/app/image-workflow');
-const routeService = require('../../client/services/route-service');
+const directImageRoute = require('../../client/core/direct-image-route');
 
 function createMessageNode(document, { id, role, index }) {
   const node = document.createElement('article');
@@ -196,7 +196,7 @@ function testImageWorkflowCreatesInitialWaitingNodeWithCanonicalResponseIndex() 
     followingImageJobs: new Set(),
     lastGeneratedImage: null,
   };
-  const route = routeService.createExplicitTextToImageRoute('draw the first answer');
+  const route = directImageRoute.createExplicitTextToImageRoute('draw the first answer');
   const addMessageOptions = [];
   const noop = () => {};
   const workflow = imageWorkflow.createImageWorkflow({

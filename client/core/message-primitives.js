@@ -113,8 +113,7 @@
     const presentation = record.presentation || {};
     const attachments = Array.isArray(presentation.attachments) ? presentation.attachments : [];
     const images = Array.isArray(presentation.images) ? presentation.images : [];
-    const hasClarification = !!(record.clarificationId || record.clarification_id || presentation.clarification);
-    return texts.length === 0 && !html && !reasoning && !attachments.length && !images.length && !hasClarification && !hasPersistedImageResult(record);
+    return texts.length === 0 && !html && !reasoning && !attachments.length && !images.length && !hasPersistedImageResult(record);
   }
 
   function appendAssistantText(value, output = []) {

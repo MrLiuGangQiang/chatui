@@ -5,6 +5,8 @@ const { createJobRoutes } = require('./routes/jobs');
 const { createUsageRoutes } = require('./routes/usage');
 const { createPresenceRoutes } = require('./routes/presence');
 const { createPluginRoutes } = require('./routes/plugins');
+const { createAuthRoutes } = require('./routes/auth');
+const { createAdminRoutes } = require('./routes/admin');
 const { createMcpRoutes } = require('./routes/mcp');
 const { performance } = require('perf_hooks');
 const { traceId } = require('../logging/logger');
@@ -28,6 +30,7 @@ function createRouter(deps) {
     proxyImage,
     imageJobs,
     chatJobs,
+    agentJobs,
     abortJob,
     disposeJob,
     publicJob,
@@ -37,6 +40,9 @@ function createRouter(deps) {
     registerChatStreamJob,
     startChatJob,
     getChatJob,
+    startAgentJob,
+    getAgentJob,
+    getAgentArtifact,
     imageBatchJobs,
     startImageBatchJob,
     getImageBatchJob,
@@ -50,6 +56,7 @@ function createRouter(deps) {
     feedbackSender,
     presence,
     pluginService,
+    accountService,
     // Logging
     accessLog,
     errorLog,
@@ -77,11 +84,12 @@ function createRouter(deps) {
     requestTrace,
   });
 
-  const { routeChatJobs, routeImageJobs, routeImageBatches } = createJobRoutes({
+  const { routeChatJobs, routeImageJobs, routeImageBatches, routeAgentJobs } = createJobRoutes({
     sendJson,
     sendMethodNotAllowed,
     imageJobs,
     chatJobs,
+    agentJobs,
     abortJob,
     disposeJob,
     publicJob,
@@ -90,6 +98,9 @@ function createRouter(deps) {
     getImageJob,
     startChatJob,
     getChatJob,
+    startAgentJob,
+    getAgentJob,
+    getAgentArtifact,
     imageBatchJobs,
     startImageBatchJob,
     getImageBatchJob,
@@ -110,6 +121,8 @@ function createRouter(deps) {
   });
 
   const { routePlugins } = createPluginRoutes({ pluginService, requestTrace });
+  const { routeAuth } = createAuthRoutes({ accountService, errorLog });
+  const { routeAdmin } = createAdminRoutes({ accountService, pluginService, errorLog });
 
   const { routeMcp } = createMcpRoutes({
     appVersion,
@@ -148,10 +161,13 @@ function createRouter(deps) {
     if (pathname === '/api/chat-jobs' || pathname.startsWith('/api/chat-jobs/')) return 'chat-job';
     if (pathname === '/api/image-jobs' || pathname.startsWith('/api/image-jobs/')) return 'image-job';
     if (pathname === '/api/image-batches' || pathname.startsWith('/api/image-batches/')) return 'image-batch';
+    if (pathname === '/api/agent-jobs' || pathname.startsWith('/api/agent-jobs/')) return 'agent-job';
     if (pathname === '/api/usage' || pathname.startsWith('/api/usage/')) return 'usage';
     if (pathname === '/api/mcp' || pathname.startsWith('/api/mcp/')) return 'mcp';
     if (pathname === '/api/presence' || pathname.startsWith('/api/presence/')) return 'presence';
     if (pathname === '/api/plugins' || pathname.startsWith('/api/plugins/')) return 'plugin';
+    if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) return 'auth';
+    if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) return 'admin';
     if (pathname.startsWith('/api/')) return 'proxy';
     if (pathname.startsWith('/_core/') || pathname === '/api/core') return 'core';
     return 'static';
@@ -180,13 +196,18 @@ function createRouter(deps) {
       req.pathname = pathname;
       routeTag = classifyRoute(pathname);
 
-      if (req.method !== 'OPTIONS' && routeTag !== 'mcp') requestPrincipal.attach(req, res);
+      const isAccountRoute = routeTag === 'auth' || routeTag === 'admin';
+      const isAdminPage = pathname === '/admin' || pathname === '/admin/' || pathname === '/admin.html';
+      if (req.method !== 'OPTIONS' && routeTag !== 'mcp' && !isAccountRoute && !isAdminPage) requestPrincipal.attach(req, res);
 
       if (req.method === 'OPTIONS') {
         routeTag = 'options';
+        if (isAccountRoute) {
+          return send(res, 204, '', { 'Cache-Control': 'no-store' });
+        }
         const optionsHeaders = {
           'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
+          'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS,PUT',
           'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-API-Key,Mcp-Protocol-Version,Mcp-Session-Id',
         };
         if (pathname === '/api/mcp' || pathname.startsWith('/api/mcp/')) optionsHeaders['Cache-Control'] = 'no-store';
@@ -209,8 +230,17 @@ function createRouter(deps) {
       if (pathname === '/api/image-batches' || pathname.startsWith('/api/image-batches/')) {
         return await routeImageBatches(req, res);
       }
+      if (routeAgentJobs && (pathname === '/api/agent-jobs' || pathname.startsWith('/api/agent-jobs/'))) {
+        return await routeAgentJobs(req, res);
+      }
       if (pathname === '/api/plugins' || pathname.startsWith('/api/plugins/')) {
         return await routePlugins(req, res);
+      }
+      if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
+        return await routeAuth(req, res);
+      }
+      if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
+        return await routeAdmin(req, res);
       }
       if (pathname === '/api/mcp' || pathname.startsWith('/api/mcp/')) {
         return await routeMcp(req, res);

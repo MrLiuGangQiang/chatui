@@ -1,0 +1,2301 @@
+'use strict';
+
+const assert = require('assert');
+const { JSDOM } = require('jsdom');
+const agentWorkflow = require('../../client/app/agent-workflow');
+const formatting = require('../../client/app/formatting');
+const reasoningWorkflow = require('../../client/app/reasoning-workflow');
+const imageResultReconciliation = require('../../client/app/image-result-reconciliation');
+const { buildAgentInput } = require('../../server/services/agent/responses-driver.service');
+
+function cloneList(list) {
+  return (Array.isArray(list) ? list : []).map(item => ({ ...item }));
+}
+
+function makeFixture(overrides = {}) {
+  const session = overrides.session || {
+    id: 'session-agent',
+    title: 'Agent test',
+    messages: [
+      { id: 'user-current', role: 'user', content: '请处理这个任务', rawText: '请处理这个任务', messageIndex: '0' },
+    ],
+    display: [],
+  };
+  const liveItem = overrides.liveItem || {
+    id: 'display-agent',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: '',
+  };
+  session.display ||= [];
+  if (liveItem && !session.display.includes(liveItem)) session.display.push(liveItem);
+  const node = overrides.node || {
+    dataset: {},
+    isConnected: true,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const state = overrides.state || {
+    activeSessionId: session.id,
+    sessions: [session],
+    messages: session.messages,
+    models: ['gpt-5', 'gpt-5-mini', 'agent-model'],
+    activeRuns: new Map(),
+    stoppedSessions: new Map(),
+    resumingJobs: new Set(),
+    followingAgentJobs: new Set(),
+    disposedSessionIds: new Set(),
+    pageUnloading: false,
+    autoMode: true,
+    mode: 'auto',
+    reasoningMode: false,
+    reasoningType: 'none',
+  };
+  const run = overrides.run || {
+    sessionId: session.id,
+    token: 'run-agent-test',
+    stopped: false,
+    abortController: new AbortController(),
+    jobIds: new Set(),
+  };
+  state.activeRuns ||= new Map();
+  state.activeRuns.set(session.id, run);
+
+  const calls = {
+    handoff: 0,
+    displayUpdates: [],
+    messageUpdates: [],
+    savedMessages: [],
+    persistedStorage: new Map(),
+    savedSnapshots: [],
+    settled: [],
+    finished: [],
+    traceHtml: [],
+    busy: [],
+    errors: [],
+    persistedImages: [],
+    disposedJobs: [],
+  };
+  let persistedImageCount = 0;
+
+  const deps = {
+    state,
+    getActiveRun: id => state.activeRuns.get(id) || null,
+    ensureActiveRun: id => {
+      let current = state.activeRuns.get(id);
+      if (!current) {
+        current = { sessionId: id, token: 'run-ensured', stopped: false, abortController: new AbortController(), jobIds: new Set() };
+        state.activeRuns.set(id, current);
+      }
+      return current;
+    },
+    addActiveRunJob: (id, kind, jobId) => state.activeRuns.get(id)?.jobIds.add(`${kind}:${jobId}`),
+    setSessionBusy: (id, value) => calls.busy.push([id, value]),
+    finishSessionTask: (id, options) => calls.finished.push([id, options]),
+    settleSessionTask: (id, options) => calls.settled.push([id, options]),
+    sessionHasCompletedAssistantForResponse: (targetSession, responseIndex) => (
+      (targetSession?.messages || []).some(message => message?.role === 'assistant' && String(message.responseIndex) === String(responseIndex))
+    ),
+    getConfig: () => ({
+      baseUrl: 'https://upstream.test/v1',
+      apiKey: 'test-api-key',
+      chatModel: 'gpt-5',
+      imageModel: 'gpt-image-1',
+      imageSize: '1024x1024',
+      imageStylePrompt: '水彩风格',
+    }),
+    getSessionChatModel: () => 'gpt-5',
+    getEffectiveImageStylePrompt: () => '水彩风格',
+    captureReasoningRequestSettings: () => ({ enabled: true, effort: 'high' }),
+    pluginWorkflow: {
+      ensureLoaded: async () => [],
+      selectedToolIds: () => [],
+    },
+    pluginService: { clientTokens: () => ({}) },
+    sessionStorage: { getItem: () => null },
+    prepareChatAttachments: async list => list,
+    imageSrcSize: async () => ({ width: 100, height: 80 }),
+    getLatestUploadedImageContext: () => null,
+    getPreviousImageAttachments: async () => [],
+    restoreImageAttachmentsFromContext: async () => [],
+    imageRefToDataUrl: async value => value,
+    imageResultToHtml: async () => ({ html: '', imageContext: null, metaText: '' }),
+    persistImageBlob: async (blob, filename, options) => {
+      persistedImageCount += 1;
+      calls.persistedImages.push({ blob, filename, options });
+      return {
+        persistedSrc: `indexeddb://agent-artifact-${persistedImageCount}`,
+        displaySrc: `blob:agent-artifact-${persistedImageCount}`,
+        mime: String(blob?.type || 'image/png'),
+      };
+    },
+    renderImageResultHtml: images => `<div class="generated-image-grid">${(Array.isArray(images) ? images : []).map((item, index) => `<img class="generated-thumb" src="${formatting.escapeHtml(item.displaySrc || '')}" data-persisted-src="${formatting.escapeHtml(item.src || '')}" data-image-index="${index + 1}" />`).join('')}</div>`,
+    normalizeImageContextForStorage: value => value,
+    renderMarkdown: value => `<p class="md">${formatting.escapeHtml(value)}</p>`,
+    findMessageNodeByDisplayItem: () => node,
+    shouldFollowScroll: () => false,
+    pendingFeedbackHtml: formatting.pendingFeedbackHtml,
+    intentReasoningHtml: formatting.intentReasoningHtml,
+    dismissIntentReasoningTrace: formatting.dismissIntentReasoningTrace,
+    isChatStatusText: formatting.isChatStatusText,
+    formatElapsed: formatting.formatElapsed,
+    clearPendingFeedback: () => {},
+    clearReasoning: () => {},
+    updateReasoning: () => {},
+    settleActiveOutput: () => {},
+    forceRenderCanonicalMessages: () => {},
+    updateMessage: (target, html, options) => {
+      calls.messageUpdates.push({ html, options });
+      target.dataset.outputStarted = '1';
+    },
+    updateMessageContentLight: (target, value, options) => {
+      calls.messageUpdates.push({ value, options });
+    },
+    updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+      item.role = role;
+      item.html = options.html ? content : '';
+      item.rawText = options.rawText ?? content;
+      item.pending = options.pending ? '1' : '';
+      if (options.jobId !== undefined) item.jobId = options.jobId;
+      if (/intent-reasoning-trace/.test(String(content))) calls.traceHtml.push(String(content));
+      calls.displayUpdates.push({ sessionId, content, options });
+    },
+    updateSessionDisplayItem: (sessionId, item, role, content, options = {}) => {
+      item.role = role;
+      item.html = options.html ? content : '';
+      item.rawText = options.rawText ?? content;
+      item.pending = options.pending ? '1' : '';
+      item.responseIndex = options.responseIndex ?? item.responseIndex;
+      if (options.jobId !== undefined) item.jobId = options.jobId;
+      if (options.messageId) item.messageId = options.messageId;
+      item.metaText = options.metaText || '';
+    },
+    appendSessionDisplayMessage: (sessionId, role, content, options = {}) => {
+      const item = { role, content, ...options };
+      session.display.push(item);
+      return item;
+    },
+    persistSessionDisplay: () => {},
+    saveSessionMessages: async (sessionId, messages) => {
+      calls.savedMessages.push({ sessionId, messages: cloneList(messages) });
+      session.messages = cloneList(messages);
+      if (sessionId === state.activeSessionId) state.messages = cloneList(messages);
+    },
+    cloneMessageList: cloneList,
+    sessionPersistence: {
+      createMessageTurnIdentity: ({ sessionId, submissionId, role, sequence }) => ({
+        id: `message:${sessionId}:${submissionId || sequence}:${role}`,
+        turnId: `turn:${sessionId}:${submissionId || sequence}`,
+      }),
+    },
+    showRunError: (sessionId, error) => calls.errors.push({ sessionId, error }),
+    toast: () => {},
+    isRunStopped: id => state.activeRuns.get(id)?.stopped === true,
+    playDoneSound: () => {},
+    parseResponseJson: async response => response.json(),
+    normalizeError: (_error, payload) => payload?.error?.message || '请求失败',
+    waitJobEvent: async () => { throw new Error('waitJobEvent fixture not configured'); },
+    startAgentJob: async ({ jobId }) => ({ id: jobId, status: 'running', data: { choices: [{ message: { content: '' } }] } }),
+    getAgentJob: async ({ jobId }) => ({ id: jobId, status: 'running', data: { choices: [{ message: { content: '' } }] } }),
+    getAgentArtifact: async () => ({ type: 'image/png', arrayBuffer: async () => new Uint8Array([1, 2, 3]) }),
+    disposeManagedJob: async (kind, jobId) => {
+      calls.disposedJobs.push([kind, jobId]);
+    },
+    saveAgentJob: (sessionId, snapshot) => {
+      calls.savedSnapshots.push(snapshot);
+      calls.persistedStorage.set(sessionId, snapshot);
+      return true;
+    },
+    loadAgentJob: sessionId => calls.persistedStorage.get(sessionId) || null,
+    clearAgentJob: (sessionId, jobId) => {
+      const stored = calls.persistedStorage.get(sessionId);
+      if (jobId && stored?.id !== jobId) return false;
+      calls.persistedStorage.delete(sessionId);
+      return true;
+    },
+    ...overrides.deps,
+  };
+
+  return { session, state, run, liveItem, node, deps, calls };
+}
+
+async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
+  const session = {
+    id: 'session-resources',
+    messages: [
+      { id: 'u1', role: 'user', content: '第一问', rawText: '第一问' },
+      { id: 'a1', role: 'assistant', content: '第一答', rawText: '第一答' },
+      { id: 'u2', role: 'user', content: '当前问题', rawText: '当前问题', messageIndex: '2' },
+    ],
+    display: [],
+  };
+  const fixture = makeFixture({
+    session,
+    deps: {
+      getConfig: () => ({
+        baseUrl: 'https://upstream.test/v1',
+        apiKey: 'test-api-key',
+        chatModel: 'gpt-5',
+        imageModel: 'gpt-image-1',
+        imageSize: '1024x1024',
+        imageStylePrompt: '水彩风格',
+        webSearchEnabled: true,
+      }),
+      getLatestUploadedImageContext: () => ({ attachments: [{ referenceId: 'history-1' }] }),
+      restoreImageAttachmentsFromContext: async () => [{
+        name: 'history.png', type: 'image/png', dataUrl: 'data:image/png;base64,CCC',
+      }],
+      pluginWorkflow: {
+        ensureLoaded: async () => [],
+        selectedToolIds: () => ['mcp-a:query_ticket', 'mcp-a:list_orders'],
+      },
+      pluginService: { clientTokens: () => ({ connectionA: 'user-secret-token' }) },
+    },
+  });
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '当前问题',
+    rawPromptText: '当前问题',
+    currentUserMessageIndex: 2,
+    attachments: [{ name: 'current.png', type: 'image/png', dataUrl: 'data:image/png;base64,AAA' }],
+    quotedAttachments: [{ name: 'quote.pdf', type: 'application/pdf', fileData: 'data:application/pdf;base64,BBB' }],
+    responseIndex: 3,
+  });
+
+  const { request } = prepared;
+  assert.strictEqual(request.schema_version, 'agent_run.v1');
+  assert.deepStrictEqual(request.model, { chat: 'gpt-5', image: 'gpt-image-1' });
+  assert.strictEqual(request.mode, 'auto');
+  assert.strictEqual(request.capabilities.webSearch, true);
+  assert.strictEqual(request.capabilities.images, true);
+  assert.deepStrictEqual(request.capabilities.mcp, {
+    enabled: true,
+    allowedToolIds: ['mcp-a:query_ticket', 'mcp-a:list_orders'],
+    clientTokens: { connectionA: 'user-secret-token' },
+  });
+  assert.strictEqual(request.options.reasoningEnabled, true);
+  assert.strictEqual(request.options.reasoningEffort, 'high');
+  assert.strictEqual(request.options.imageSize, '1024x1024');
+  assert.strictEqual(request.options.imageStylePrompt, '水彩风格');
+  assert.deepStrictEqual(request.messages.map(message => message.role), ['user', 'assistant', 'user']);
+  assert.strictEqual(request.messages.at(-1).content, '当前问题');
+  assert.deepStrictEqual(request.resources.map(resource => resource.source), ['current', 'quoted', 'context']);
+  for (const resource of request.resources) {
+    assert.match(resource.id, /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
+    assert.ok(resource.data || resource.text);
+  }
+
+  const emptySelection = agentWorkflow.createAgentWorkflow({
+    ...fixture.deps,
+    pluginWorkflow: {
+      ensureLoaded: async () => [],
+      selectedToolIds: () => [],
+    },
+  });
+  const emptyPrepared = await emptySelection.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '当前问题',
+    currentUserMessageIndex: 2,
+  });
+  assert.deepStrictEqual(emptyPrepared.request.capabilities.mcp, {
+    enabled: false,
+    allowedToolIds: [],
+    clientTokens: {},
+  }, 'an empty per-connection selection must disable MCP without a global toggle');
+}
+
+async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride() {
+  const fixture = makeFixture({
+    deps: {
+      getConfig: () => ({
+        baseUrl: 'https://upstream.test/v1',
+        apiKey: 'test-api-key',
+        chatModel: 'gpt-5',
+        agentModel: 'agent-model',
+        imageModel: 'gpt-image-1',
+      }),
+      getSessionChatModel: (sessionId, config) => {
+        const session = fixture.state.sessions.find(item => item.id === sessionId);
+        const selected = String(session?.chatModel || '').trim();
+        return selected && fixture.state.models.includes(selected) ? selected : config.chatModel;
+      },
+    },
+  });
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '处理请求',
+    currentUserMessageIndex: 0,
+  });
+  assert.strictEqual(prepared.agentModel, 'agent-model');
+  assert.deepStrictEqual(prepared.request.model, {
+    chat: 'gpt-5',
+    agent: 'agent-model',
+    image: 'gpt-image-1',
+  });
+
+  fixture.session.chatModel = 'gpt-5-mini';
+  const overridden = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '处理请求',
+    currentUserMessageIndex: 0,
+  });
+  assert.strictEqual(overridden.agentModel, 'gpt-5-mini', 'explicit session model must override global Agent model');
+  assert.deepStrictEqual(overridden.request.model, {
+    chat: 'gpt-5-mini',
+    agent: 'gpt-5-mini',
+    image: 'gpt-image-1',
+  });
+
+  const onlyAgent = makeFixture({
+    deps: {
+      getConfig: () => ({
+        baseUrl: 'https://upstream.test/v1',
+        apiKey: 'test-api-key',
+        chatModel: '',
+        agentModel: 'agent-model',
+      }),
+      getSessionChatModel: () => '',
+    },
+  });
+  const agentOnlyWorkflow = agentWorkflow.createAgentWorkflow(onlyAgent.deps);
+  const agentOnly = await agentOnlyWorkflow.buildAgentRequest({
+    sessionId: onlyAgent.session.id,
+    promptText: '处理请求',
+    currentUserMessageIndex: 0,
+  });
+  assert.deepStrictEqual(agentOnly.request.model, { agent: 'agent-model' });
+}
+
+async function testBuildAgentRequestKeepsMoreThanLegacyMcpLimits() {
+  const selectedToolIds = Array.from({ length: 2050 }, (_, index) => 'bulk:tool_' + String(index + 1).padStart(4, '0'));
+  const clientTokens = Object.fromEntries(Array.from({ length: 50 }, (_, index) => [
+    'mcp-svc_' + String(index + 1).padStart(2, '0'),
+    'token-' + (index + 1),
+  ]));
+  const fixture = makeFixture({
+    deps: {
+      pluginWorkflow: {
+        ensureLoaded: async () => [],
+        selectedToolIds: () => selectedToolIds,
+      },
+      pluginService: { clientTokens: () => clientTokens },
+    },
+  });
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '处理批量工具请求',
+    currentUserMessageIndex: 0,
+  });
+  const allowed = prepared.request.capabilities.mcp.allowedToolIds;
+  assert.strictEqual(prepared.request.capabilities.mcp.enabled, true);
+  assert.strictEqual(allowed.length, 2050, 'client and agent contract must not truncate selected tools at 2048');
+  assert.strictEqual(allowed[0], selectedToolIds[0]);
+  assert.strictEqual(allowed.at(-1), selectedToolIds.at(-1));
+  assert.strictEqual(Object.keys(prepared.request.capabilities.mcp.clientTokens).length, 50, 'agent contract must keep tokens for all configured MCP services');
+}
+
+async function testBuildAgentRequestNormalizesBearerClientTokens() {
+  const selectedToolIds = ['mcp-svc_01:query'];
+  const fixture = makeFixture({
+    deps: {
+      pluginWorkflow: {
+        ensureLoaded: async () => [],
+        selectedToolIds: () => selectedToolIds,
+      },
+      pluginService: { clientTokens: () => ({ 'mcp-svc_01': 'Bearer user-secret-token' }) },
+    },
+  });
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '查询待办',
+    currentUserMessageIndex: 0,
+  });
+  assert.deepStrictEqual(
+    prepared.request.capabilities.mcp.clientTokens,
+    { 'mcp-svc_01': 'user-secret-token' },
+    'agent request contract must strip a pasted Bearer prefix from client tokens',
+  );
+}
+
+function testBuildAgentMessagesTruncatesReplacementHistory() {
+  const messages = agentWorkflow.buildAgentMessages({
+    session: {
+      hasSystemPromptOverride: true,
+      systemPrompt: '系统规则',
+      messages: [
+        { role: 'user', content: '旧问题' },
+        { role: 'assistant', content: '旧回答' },
+        { role: 'user', content: '需要重答的问题' },
+        { role: 'assistant', content: '需要重答的回答' },
+      ],
+    },
+    promptText: '编辑后的单行备注正文',
+    replacementIndex: 2,
+    quotedMessage: { role: 'assistant', content: '被引用的内容' },
+    attachmentNotes: ['image.png：示例'],
+  }, { isChatStatusText: formatting.isChatStatusText });
+
+  assert.deepStrictEqual(messages.map(message => message.role), ['system', 'user', 'assistant', 'user']);
+  assert.strictEqual(messages[0].content, '系统规则');
+  assert.strictEqual(messages[1].content, '旧问题');
+  assert.strictEqual(messages[2].content, '旧回答');
+  assert.ok(messages[3].content.includes('编辑后的单行备注正文'));
+  assert.ok(messages[3].content.includes('引用消息'));
+  assert.ok(messages[3].content.includes('附件说明'));
+  assert.ok(!messages.some(message => message.content === '需要重答的问题'));
+  assert.ok(!messages.some(message => message.content === '需要重答的回答'));
+}
+
+async function testRunAgentStreamsTraceAndCommitsFinalText() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const fixture = makeFixture({ node });
+  fixture.deps.intentReasoningHtml = (trace, options) => {
+    const rendered = formatting.intentReasoningHtml(trace, options);
+    fixture.calls.traceHtml.push(String(rendered?.html || ''));
+    return rendered;
+  };
+  const traceRunning = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [
+      { id: 'stage-prepare', stage: 'prepare', status: 'completed', summary: '已理解需求' },
+      { id: 'select', stage: 'select_capability', status: 'running', summary: '选择能力：AuthineX', token: 'must-not-leak' },
+    ],
+    secretField: 'raw-secret',
+  };
+  const traceReady = {
+    ...traceRunning,
+    status: 'ready',
+    steps: [
+      ...traceRunning.steps.map(step => ({ ...step, status: 'completed' })),
+      { id: 'compose', stage: 'compose', status: 'completed', summary: '整理回答' },
+    ],
+  };
+  const finalJob = {
+    id: 'agentjob-stream-test',
+    status: 'done',
+    agentTrace: traceReady,
+    data: { choices: [{ message: { content: '最终回答' } }] },
+    metrics: { durationMs: 1200 },
+  };
+  let startPayload = null;
+  fixture.deps.startAgentJob = async options => {
+    startPayload = options;
+    return { id: options.jobId, status: 'running', agentTrace: traceRunning, data: { choices: [{ message: { content: '' } }] } };
+  };
+  fixture.deps.waitJobEvent = async options => {
+    assert.strictEqual(options.url, '/api/agent-jobs/agentjob-stream-test/events');
+    options.onUpdate({ id: 'agentjob-stream-test', status: 'running', agentTrace: traceRunning, data: { choices: [{ message: { content: '' } }] } });
+    options.onUpdate({ id: 'agentjob-stream-test', status: 'running', agentTrace: traceRunning, data: { choices: [{ message: { content: '临时文本' } }] } });
+    options.onUpdate({ id: 'agentjob-stream-test', status: 'running', agentTrace: traceRunning, data: { choices: [{ message: { content: '' } }] } });
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-stream-test',
+    submissionId: 'submit-stream',
+    promptText: '请处理这个任务',
+    rawPromptText: '请处理这个任务',
+    attachments: [],
+    quotedAttachments: [],
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+    userMessageId: 'user-current',
+    turnId: 'turn-1',
+    onDurableHandoff: () => { fixture.calls.handoff += 1; },
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.jobId, 'agentjob-stream-test');
+  assert.strictEqual(result.finalText, finalJob.data.choices[0].message.content);
+  assert.strictEqual(startPayload.request.messages.at(-1).content, '请处理这个任务');
+  assert.strictEqual(fixture.calls.handoff, 1);
+  assert.ok(fixture.calls.traceHtml.length >= 1, 'agent trace must render into the existing reasoning surface');
+  assert.ok(fixture.calls.traceHtml.some(html => html.includes('intent-reasoning-trace')));
+  assert.ok(fixture.calls.traceHtml.some(html => html.includes('>选择能力<') && html.includes('>AuthineX<')));
+  assert.ok(!fixture.calls.traceHtml.join('\n').includes('must-not-leak'));
+  assert.ok(!fixture.calls.traceHtml.join('\n').includes('raw-secret'));
+  const finalDisplay = fixture.calls.displayUpdates.find(item => item.options.rawText === '最终回答');
+  assert.ok(finalDisplay, 'streamed final text should be rendered in the live item');
+  const saved = fixture.calls.savedMessages.at(-1).messages;
+  const assistant = saved.find(message => message.role === 'assistant');
+  assert.ok(assistant);
+  assert.strictEqual(assistant.agentText, '最终回答');
+  assert.strictEqual(assistant.content, '最终回答');
+  const finalMessageUpdate = [...fixture.calls.messageUpdates].reverse().find(item => item.options?.rawText === '最终回答');
+  assert.ok(finalMessageUpdate, 'final answer should reach the DOM update path');
+  assert.strictEqual(finalMessageUpdate.html, '最终回答',
+    'text-only completion must pass raw text into the owning Markdown renderer instead of pre-rendered HTML');
+  assert.notStrictEqual(finalMessageUpdate.options.html, true,
+    'text-only completion must not force an innerHTML replacement that bypasses the live stream renderer');
+  assert.notStrictEqual(finalMessageUpdate.options.skipSave, true, 'completed assistant messages must not remain in the pending action state');
+  assert.strictEqual(assistant.responseIndex, '1');
+  assert.strictEqual(fixture.liveItem.pending, '');
+  assert.strictEqual(fixture.liveItem.jobId, '');
+  assert.strictEqual(fixture.calls.persistedStorage.has(fixture.session.id), false);
+  assert.strictEqual(fixture.state.followingAgentJobs.size, 0);
+}
+
+async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({
+    node,
+    deps: {
+      textThrottleMs: 0,
+      updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+        item.role = role;
+        item.rawText = options.rawText ?? content;
+        item.pending = options.pending ? '1' : '';
+        if (options.deferDomUpdate) return;
+        if (options.html) contentNode.innerHTML = String(content || '');
+        else contentNode.textContent = String(content || '');
+      },
+      updateMessageContentLight: (target, value, options = {}) => {
+        if (options.streamKind === 'chat') target.dataset.streaming = '1';
+        contentNode.textContent = String(value || '');
+      },
+      updateMessage: (target, value, options = {}) => {
+        if (options.html) contentNode.innerHTML = String(value || '');
+        else contentNode.textContent = String(value || '');
+      },
+    },
+  });
+  const understandTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  const firstNarration = '我先查询一下。';
+  const secondNarration = '第 1 张单已查到。';
+  const firstToolTrace = {
+    ...understandTrace,
+    progressText: firstNarration,
+    steps: [
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      {
+        id: 'tool-call_1',
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'mcp',
+        label: '查询订单',
+        serverName: '订单服务',
+        toolName: 'query',
+        summary: '正在调用能力：查询订单',
+      },
+    ],
+  };
+  const firstToolCompletedTrace = {
+    ...firstToolTrace,
+    steps: firstToolTrace.steps.map(step => step.id === 'tool-call_1'
+      ? { ...step, status: 'completed', summary: '已完成能力调用：查询订单' }
+      : step),
+  };
+  const secondNarrationTrace = {
+    ...firstToolCompletedTrace,
+    progressText: firstNarration + '\n' + secondNarration,
+  };
+  const secondToolTrace = {
+    ...secondNarrationTrace,
+    steps: [
+      ...secondNarrationTrace.steps,
+      {
+        id: 'tool-call_2',
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'mcp',
+        label: '查询第二张单',
+        serverName: '订单服务',
+        toolName: 'query_next',
+        summary: '正在调用能力：查询第二张单',
+      },
+    ],
+  };
+  const secondToolCompletedTrace = {
+    ...secondToolTrace,
+    steps: secondToolTrace.steps.map(step => ({ ...step, status: 'completed' })),
+  };
+  const readyTrace = {
+    ...secondToolCompletedTrace,
+    status: 'ready',
+  };
+  const jobId = 'agentjob-trace-stream';
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: understandTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const snapshot = (trace, text, status = 'running') => ({
+      id: jobId,
+      status,
+      agentTrace: trace,
+      data: { choices: [{ message: { content: text } }] },
+    });
+    options.onUpdate(snapshot(understandTrace, ''));
+    assert.ok(contentNode.querySelector('.intent-waiting-surface'), 'the initial waiting panel belongs inside content before any output');
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'tool progress must not appear before any process output');
+
+    options.onUpdate(snapshot({ ...understandTrace, progressText: firstNarration }, ''));
+    assert.strictEqual(contentNode.textContent, '', 'process narration must not enter the message body');
+    assert.strictEqual(contentNode.querySelector('.pending-feedback,.intent-waiting-surface'), null, 'process output must hide the waiting panel');
+    let liveCard = bubble.querySelector('.agent-live-trace');
+    assert.ok(liveCard, 'process narration must render inside an execution card');
+    assert.ok(liveCard.querySelector('.agent-tool-progress'), 'the live execution card must not use the waiting-surface variant');
+    assert.ok(liveCard.textContent.includes(firstNarration), 'process narration must stay inside the execution card');
+    assert.ok([...bubble.children].indexOf(liveCard) < [...bubble.children].indexOf(contentNode), 'the execution card must appear above the answer body');
+
+    options.onUpdate(snapshot(firstToolTrace, ''));
+    liveCard = bubble.querySelector('.agent-live-trace');
+    assert.ok(liveCard, 'running tool metadata must keep the execution card visible');
+    assert.ok(liveCard.textContent.includes('查询订单'));
+    assert.ok(liveCard.textContent.includes(firstNarration));
+    assert.strictEqual(contentNode.textContent, '', 'tool progress must not put process narration into the message body');
+    assert.strictEqual(contentNode.querySelector('.intent-waiting-surface,.pending-feedback'), null, 'waiting surface must stay hidden once output started');
+
+    options.onUpdate(snapshot(firstToolCompletedTrace, ''));
+    assert.ok(bubble.querySelector('.agent-live-trace'), 'completed tool step must remain visible while the next model round runs');
+    assert.strictEqual(contentNode.textContent, '');
+
+    options.onUpdate(snapshot(secondNarrationTrace, ''));
+    liveCard = bubble.querySelector('.agent-live-trace');
+    assert.ok(liveCard.textContent.includes(secondNarration), 'a later model round must stream its narration into the same execution card');
+    assert.strictEqual(contentNode.textContent, '', 'second-round narration must not enter the message body');
+
+    options.onUpdate(snapshot(secondToolTrace, ''));
+    liveCard = bubble.querySelector('.agent-live-trace');
+    assert.ok(liveCard.textContent.includes('查询第二张单'));
+    assert.ok(liveCard.textContent.includes(firstNarration));
+    assert.ok(liveCard.textContent.includes(secondNarration));
+    assert.strictEqual(contentNode.textContent, '');
+
+    options.onUpdate(snapshot(secondToolCompletedTrace, '最终'));
+    assert.strictEqual(contentNode.textContent, '最终', 'final answer must stream into the message body');
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'the waiting/process card must hide as soon as final output starts');
+    assert.strictEqual(contentNode.querySelector('.intent-waiting-surface,.pending-feedback'), null);
+
+    options.onUpdate(snapshot(secondToolCompletedTrace, '最终回答。'));
+    assert.strictEqual(contentNode.textContent, '最终回答。', 'final answer must keep streaming after it starts');
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'the process card must not reappear during final streaming');
+
+    const lateToolTrace = {
+      ...secondToolCompletedTrace,
+      steps: [
+        ...secondToolCompletedTrace.steps,
+        {
+          id: 'tool-call_late',
+          stage: 'execute_capability',
+          status: 'running',
+          capability: 'mcp',
+          label: '刷新订单',
+          summary: '正在调用能力：刷新订单',
+        },
+      ],
+    };
+    options.onUpdate(snapshot(lateToolTrace, '最终回答。'));
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'a late tool trace must not resurrect the process card after answer text starts');
+
+    options.onUpdate(snapshot(lateToolTrace, ''));
+    assert.strictEqual(contentNode.querySelector('.intent-waiting-surface,.pending-feedback'), null, 'the waiting surface must not return when answer text clears');
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'a running tool must not resurrect the process card after answer text started');
+
+    options.onUpdate(snapshot(secondToolCompletedTrace, '最终回答。'));
+    assert.strictEqual(contentNode.textContent, '最终回答。', 'final answer must resume after an empty streaming projection');
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'the process card must stay hidden for the rest of the task');
+
+    const finalJob = {
+      ...snapshot(readyTrace, '最终回答。', 'done'),
+      metrics: { durationMs: 120 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId,
+    promptText: '查询订单',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+    userMessageId: 'user-current',
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.finalText, '最终回答。');
+  const savedAssistant = fixture.calls.savedMessages.at(-1).messages.find(message => message.role === 'assistant');
+  assert.strictEqual(savedAssistant.content, '最终回答。', 'canonical assistant content must contain only the final answer');
+  assert.strictEqual(savedAssistant.rawText, '最终回答。');
+  assert.strictEqual(savedAssistant.html, '<p class="md">最终回答。</p>', 'completed messages must keep only the final answer');
+  assert.strictEqual(contentNode.querySelector('details.agent-process-summary'), null, 'the process card must not reappear after final output starts');
+  assert.strictEqual(contentNode.textContent.trim(), '最终回答。', 'final body must contain only the final answer');
+  assert.strictEqual(
+    bubble.querySelector('.agent-live-trace,.pending-feedback,.intent-reasoning-trace'),
+    null,
+    'finalization must keep every process surface hidden',
+  );
+}
+async function testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({
+    node,
+    deps: {
+      textThrottleMs: 0,
+      updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+        item.role = role;
+        item.rawText = options.rawText ?? content;
+        item.pending = options.pending ? '1' : '';
+        if (options.deferDomUpdate) return;
+        if (options.html) contentNode.innerHTML = String(content || '');
+        else contentNode.textContent = String(content || '');
+      },
+      updateMessageContentLight: (target, value) => {
+        target.dataset.streaming = '1';
+        contentNode.textContent = String(value || '');
+      },
+      updateMessage: (target, value, options = {}) => {
+        if (options.html) contentNode.innerHTML = String(value || '');
+        else contentNode.textContent = String(value || '');
+      },
+    },
+  });
+  const narration = '我来查这几张单子的创建人。';
+  const finalText = '这几张单子的创建人是张三。';
+  const understandTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  const progressTrace = {
+    ...understandTrace,
+    progressText: narration,
+  };
+  const selectTrace = {
+    ...progressTrace,
+    steps: [
+      { ...understandTrace.steps[0], status: 'completed', summary: '已完成理解' },
+      {
+        id: 'tool-select',
+        stage: 'select_capability',
+        status: 'running',
+        capability: 'mcp',
+        label: '选择 MCP 服务',
+        summary: '正在选择 MCP 服务',
+      },
+    ],
+  };
+  const readyTrace = {
+    ...selectTrace,
+    status: 'ready',
+    steps: [
+      ...selectTrace.steps.map(step => ({ ...step, status: 'completed' })),
+      {
+        id: 'tool-query',
+        stage: 'execute_capability',
+        status: 'completed',
+        capability: 'mcp',
+        label: '查询订单',
+        serverName: '订单服务',
+        toolName: 'query',
+        summary: '已完成能力调用：查询订单',
+      },
+    ],
+  };
+  const jobId = 'agentjob-mcp-selector';
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: understandTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const snapshot = (trace, text, status = 'running') => ({
+      id: jobId,
+      status,
+      agentTrace: trace,
+      data: { choices: [{ message: { content: text } }] },
+    });
+    options.onUpdate(snapshot(understandTrace, ''));
+    assert.ok(contentNode.querySelector('.intent-waiting-surface'), 'a fresh task may show the initial waiting card');
+
+    options.onUpdate(snapshot(progressTrace, ''));
+    assert.strictEqual(contentNode.textContent, '', 'narration must not enter the message body before the tool call is known');
+    assert.strictEqual(contentNode.querySelector('.pending-feedback,.intent-waiting-surface'), null, 'task output must hide the waiting card immediately');
+    assert.ok(bubble.querySelector('.agent-live-trace .agent-tool-progress')?.textContent.includes(narration), 'narration must render in the execution card');
+
+    options.onUpdate(snapshot(selectTrace, ''));
+    assert.strictEqual(contentNode.textContent, '', 'MCP server selection must keep narration out of the message body');
+    assert.strictEqual(contentNode.querySelector('.pending-feedback,.intent-waiting-surface'), null, 'waiting card must never reappear once output has started');
+    const selectionCard = bubble.querySelector('.agent-live-trace');
+    assert.ok(selectionCard, 'a running MCP selection must stay in the execution card above the body');
+    assert.ok(selectionCard.textContent.includes('选择 MCP 服务'));
+    assert.ok(selectionCard.textContent.includes(narration));
+
+    options.onUpdate(snapshot(progressTrace, '这几张'));
+    assert.strictEqual(contentNode.textContent, '这几张', 'final answer must stream into the body when it starts');
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'the waiting/process card must hide when final output starts');
+    assert.strictEqual(contentNode.querySelector('.intent-waiting-surface,.pending-feedback'), null);
+
+    options.onUpdate(snapshot({ ...progressTrace, steps: selectTrace.steps.map(step => ({ ...step, status: 'completed' })) }, '这几张'));
+    assert.strictEqual(contentNode.textContent, '这几张', 'a process trace update must not clear or replace streaming final text');
+    assert.strictEqual(contentNode.querySelector('.intent-waiting-surface,.pending-feedback'), null, 'waiting card must stay hidden during final streaming');
+
+    const finalJob = {
+      ...snapshot(readyTrace, finalText, 'done'),
+      metrics: { durationMs: 120 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId,
+    promptText: '查一下这几张单子的创建人',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+    userMessageId: 'user-current',
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.finalText, finalText);
+  const savedAssistant = fixture.calls.savedMessages.at(-1).messages.find(message => message.role === 'assistant');
+  assert.strictEqual(savedAssistant.content, finalText, 'canonical assistant content must not retain process narration');
+  assert.strictEqual(savedAssistant.html, `<p class="md">${finalText}</p>`, 'completed messages must keep only the final answer');
+  assert.strictEqual(contentNode.querySelector('details.agent-process-summary'), null, 'the process card must not reappear after final output starts');
+  assert.strictEqual(contentNode.textContent.trim(), finalText, 'final message body must not begin with process narration');
+  assert.strictEqual(bubble.querySelector('.agent-live-trace,.pending-feedback,.intent-reasoning-trace'), null, 'final message must not contain a process card');
+}
+
+async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({ node });
+  const state = fixture.state;
+  state.reasoningMode = true;
+  const reasoning = reasoningWorkflow.createReasoningWorkflow({
+    state,
+    document: dom.window.document,
+    renderMarkdown: value => '<p>' + formatting.escapeHtml(String(value || '')) + '</p>',
+    bindInlineCopyButtons: () => {},
+    commitStreamingOutput: () => true,
+    scrollToActiveOutput: () => {},
+  });
+  fixture.deps.textThrottleMs = 0;
+  fixture.deps.updateReasoning = reasoning.updateReasoning;
+  fixture.deps.clearPendingFeedback = target => {
+    target.querySelectorAll?.('.pending-feedback').forEach(element => element.remove());
+    target.querySelector?.('.intent-reasoning-trace')?.remove();
+  };
+  fixture.deps.updateLiveDisplay = (sessionId, item, role, content, options = {}) => {
+    item.role = role;
+    item.rawText = options.rawText ?? content;
+    item.pending = options.pending ? '1' : '';
+    fixture.calls.displayUpdates.push({ sessionId, content, options });
+    if (!options.pending) return;
+    if (options.html) contentNode.innerHTML = String(content || '');
+    else {
+      node.dataset.streaming = '1';
+      node.dataset.sessionId = sessionId;
+      contentNode.textContent = String(options.rawText ?? content ?? '');
+    }
+  };
+  fixture.deps.updateMessageContentLight = (target, value, options = {}) => {
+    fixture.calls.messageUpdates.push({ value, options });
+    if (options.streamKind === 'chat') target.dataset.streaming = '1';
+    contentNode.textContent = String(value || '');
+  };
+  fixture.deps.updateMessage = (target, value, options = {}) => {
+    fixture.calls.messageUpdates.push({ html: value, options });
+    if (options.html) contentNode.innerHTML = String(value || '');
+    else contentNode.textContent = String(value || '');
+    target.dataset.outputStarted = '1';
+  };
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  const snapshot = (message, trace = runningTrace) => ({
+    id: 'agentjob-reasoning-stream',
+    status: 'running',
+    agentTrace: trace,
+    data: { choices: [{ message }] },
+  });
+  const observed = {};
+  fixture.deps.startAgentJob = async options => snapshot({ content: '', reasoning_content: '' });
+  fixture.deps.waitJobEvent = async options => {
+    options.onUpdate(snapshot({ content: '', reasoning_content: '先分析问题' }));
+    observed.afterReasoning = {
+      panel: node.querySelector('.reasoning-panel'),
+      trace: node.querySelector('.intent-reasoning-trace'),
+      pending: node.querySelector('.pending-feedback'),
+      collapsed: node.querySelector('.reasoning-panel')?.dataset?.collapsed || '',
+    };
+    options.onUpdate(snapshot({ content: '开始回答', reasoning_content: '先分析问题' }));
+    const panelAfterText = node.querySelector('.reasoning-panel');
+    observed.afterText = {
+      panel: panelAfterText,
+      samePanel: panelAfterText === observed.afterReasoning.panel,
+      done: panelAfterText?.classList?.contains('reasoning-done') === true,
+      collapsed: panelAfterText?.dataset?.collapsed || '',
+    };
+    const finalJob = {
+      ...snapshot({ content: '最终回答', reasoning_content: '先分析问题' }, { ...runningTrace, status: 'ready', steps: [] }),
+      status: 'done',
+      metrics: { durationMs: 120 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-reasoning-stream',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.ok(observed.afterReasoning.panel, 'the first reasoning delta must render the thinking panel while the job is still running');
+  assert.strictEqual(observed.afterReasoning.collapsed, '0', 'live reasoning must remain expanded while reasoning streams');
+  assert.strictEqual(observed.afterReasoning.trace, null, 'the first reasoning delta must dismiss the initial waiting trace');
+  assert.strictEqual(observed.afterReasoning.pending, null, 'the first reasoning delta must clear pending feedback');
+  assert.strictEqual(observed.afterText.samePanel, true, 'the reasoning panel node must survive answer streaming');
+  assert.strictEqual(observed.afterText.done, true, 'reasoning must be marked done when the answer starts');
+  assert.strictEqual(observed.afterText.collapsed, '1', 'completed reasoning must collapse before the answer finishes');
+  assert.strictEqual(node.querySelector('.reasoning-panel'), observed.afterReasoning.panel,
+    'finalization must reuse the completed reasoning panel instead of re-inserting it');
+  assert.strictEqual(node.querySelector('.reasoning-panel')?.dataset?.collapsed, '1',
+    'completion must not reopen or re-collapse the reasoning panel');
+  assert.strictEqual(bubble.querySelector('.intent-reasoning-trace'), null);
+}
+
+async function testAgentLiveImageHostSurvivesTextStreamingAndCompletion() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({ node });
+  let resolveLiveRendered;
+  const liveRendered = new Promise(resolve => { resolveLiveRendered = resolve; });
+  let artifactFetches = 0;
+  fixture.deps.textThrottleMs = 0;
+  fixture.deps.getAgentArtifact = async () => {
+    artifactFetches += 1;
+    return { type: 'image/png', size: 3, arrayBuffer: async () => new Uint8Array([1, 2, 3]) };
+  };
+  const liveImageHtml = images => '<div class="generated-image-grid">' + images.map(item => '<img class="generated-thumb" src="' + formatting.escapeHtml(item.displaySrc || '') + '" data-persisted-src="' + formatting.escapeHtml(item.src || '') + '" />').join('') + '</div>';
+  fixture.deps.renderImageResultHtml = images => {
+    const html = liveImageHtml(Array.isArray(images) ? images : []);
+    if (Array.isArray(images) && images.length) resolveLiveRendered?.();
+    return html;
+  };
+  fixture.deps.imageResultToHtml = async result => ({
+    html: liveImageHtml(result.images),
+    imageContext: {
+      mode: 'image',
+      attachments: result.images.map((item, index) => ({ imageId: 'img_' + (index + 1), src: item.src })),
+    },
+    metaText: '',
+  });
+  const updateTextWithoutReplacingMedia = (value, pending) => {
+    if (pending) node.dataset.streaming = '1';
+    let textHost = contentNode.querySelector(':scope > .agent-test-text');
+    if (!textHost) {
+      textHost = dom.window.document.createElement('div');
+      textHost.className = 'agent-test-text';
+      const boundary = contentNode.querySelector(':scope > [data-markdown-stream-boundary]');
+      contentNode.insertBefore(textHost, boundary);
+    }
+    textHost.textContent = String(value || '');
+  };
+  fixture.deps.updateLiveDisplay = (sessionId, item, role, content, options = {}) => {
+    item.role = role;
+    item.rawText = options.rawText ?? content;
+    item.pending = options.pending ? '1' : '';
+    fixture.calls.displayUpdates.push({ sessionId, content, options });
+    if (!options.pending || options.deferDomUpdate) return;
+    if (options.html) contentNode.innerHTML = String(content || '');
+    else updateTextWithoutReplacingMedia(options.rawText ?? content, true);
+  };
+  fixture.deps.updateMessageContentLight = (target, value, options = {}) => {
+    fixture.calls.messageUpdates.push({ value, options });
+    updateTextWithoutReplacingMedia(value, true);
+  };
+  fixture.deps.updateMessage = (target, value, options = {}) => {
+    fixture.calls.messageUpdates.push({ html: value, options });
+    if (options.html) contentNode.innerHTML = String(value || '');
+    else {
+      [...contentNode.childNodes].forEach(child => {
+        if (!child.matches?.('[data-markdown-stream-boundary]')) child.remove();
+      });
+      const paragraph = dom.window.document.createElement('p');
+      paragraph.textContent = String(value || '');
+      contentNode.insertBefore(paragraph, contentNode.querySelector(':scope > [data-markdown-stream-boundary]'));
+    }
+    target.dataset.outputStarted = '1';
+  };
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'tool-1', stage: 'execute_capability', status: 'running', summary: '正在生成图片' }],
+  };
+  const runningJob = {
+    id: 'agentjob-image-stream-stable',
+    status: 'running',
+    agentTrace: runningTrace,
+    data: {
+      choices: [{ message: { content: '' } }],
+      artifacts: [{ id: 'art_img_1', filename: 'live.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 }],
+    },
+  };
+  const observed = {};
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: runningTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    assert.ok(
+      node.querySelector('.intent-reasoning-trace,.pending-feedback'),
+      'the waiting surface may be shown before the first image is delivered',
+    );
+    options.onUpdate(runningJob);
+    await liveRendered;
+    observed.imageAfterDelivery = contentNode.querySelector('img.generated-thumb');
+    assert.ok(observed.imageAfterDelivery, 'the delivered image must render immediately');
+    observed.progressAfterDelivery = node.querySelector('.agent-live-trace');
+    assert.ok(
+      observed.progressAfterDelivery,
+      'the live progress card must stay visible while the image task is still running',
+    );
+    assert.notStrictEqual(fixture.liveItem.outputStarted, true,
+      'delivering an intermediate image must not mark the final answer as started');
+    options.onUpdate(runningJob);
+    assert.strictEqual(node.querySelector('.agent-live-trace'), observed.progressAfterDelivery,
+      'later tool progress must update the existing card instead of removing it after an image arrives');
+    options.onUpdate({
+      ...runningJob,
+      data: {
+        ...runningJob.data,
+        choices: [{ message: { content: '图片说明' } }],
+      },
+    });
+    observed.progressAfterText = node.querySelector('.agent-live-trace');
+    assert.strictEqual(observed.progressAfterText, null,
+      'the progress card must hide as soon as final answer text starts');
+    options.onUpdate({
+      ...runningJob,
+      data: {
+        ...runningJob.data,
+        choices: [{ message: { content: '图片说明' } }],
+      },
+    });
+    assert.strictEqual(node.querySelector('.agent-live-trace'), null,
+      'late tool progress must not resurrect the card after final answer text started');
+    observed.imageAfterText = contentNode.querySelector('img.generated-thumb');
+    const finalJob = {
+      ...runningJob,
+      status: 'done',
+      agentTrace: { ...runningTrace, status: 'ready', steps: [] },
+      data: {
+        choices: [{ message: { content: '图片说明' } }],
+        artifacts: runningJob.data.artifacts,
+      },
+      metrics: { durationMs: 1200 },
+    };
+    options.onUpdate(finalJob);
+    observed.imageAfterFinalUpdate = contentNode.querySelector('img.generated-thumb');
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-image-stream-stable',
+    promptText: '画一只猫',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(artifactFetches, 1);
+  assert.strictEqual(observed.imageAfterText, observed.imageAfterDelivery,
+    'streaming answer text must update beside the live image without replacing the image node');
+  assert.strictEqual(contentNode.querySelector('img.generated-thumb'), observed.imageAfterDelivery,
+    'finalization must preserve the already delivered image DOM node');
+  assert.ok(contentNode.textContent.includes('图片说明'), 'final answer text must appear with the preserved image');
+}
+
+async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextStarts() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({ node });
+  fixture.deps.textThrottleMs = 0;
+  const firstArtifact = { id: 'art_batch_1', filename: 'batch-1.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 };
+  const secondArtifact = { id: 'art_batch_2', filename: 'batch-2.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 };
+  let resolveFirstRendered;
+  let resolveSecondRendered;
+  const firstRendered = new Promise(resolve => { resolveFirstRendered = resolve; });
+  const secondRendered = new Promise(resolve => { resolveSecondRendered = resolve; });
+  const renderBase = fixture.deps.renderImageResultHtml;
+  fixture.deps.renderImageResultHtml = images => {
+    const html = renderBase(images);
+    if (images.length === 1) resolveFirstRendered?.();
+    if (images.length >= 2) resolveSecondRendered?.();
+    return html;
+  };
+  const trace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在生成图片',
+    steps: [{
+      id: 'tool-image',
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'image',
+      label: '生成图片',
+      summary: '正在生成图片',
+    }],
+  };
+  const baseJob = {
+    id: 'agentjob-image-batch-progress',
+    status: 'running',
+    agentTrace: trace,
+    data: { choices: [{ message: { content: '' } }], artifacts: [] },
+  };
+  const observed = {};
+  fixture.deps.startAgentJob = async options => ({ ...baseJob, id: options.jobId });
+  fixture.deps.waitJobEvent = async options => {
+    options.onUpdate({ ...baseJob, data: { ...baseJob.data, artifacts: [firstArtifact] } });
+    await firstRendered;
+    observed.cardAfterFirst = bubble.querySelector('.agent-live-trace');
+    observed.imageAfterFirst = contentNode.querySelector('img.generated-thumb');
+    assert.ok(observed.cardAfterFirst?.querySelector('.agent-tool-progress'),
+      'progress card must remain visible after the first image arrives');
+    assert.ok(observed.imageAfterFirst, 'first image must render immediately');
+    assert.notStrictEqual(fixture.liveItem.outputStarted, true);
+
+    options.onUpdate({
+      ...baseJob,
+      agentTrace: { ...trace, progressText: '第 1 张已完成，继续生成下一张' },
+      data: { ...baseJob.data, artifacts: [firstArtifact, secondArtifact] },
+    });
+    await secondRendered;
+    observed.cardAfterSecond = bubble.querySelector('.agent-live-trace');
+    observed.imagesAfterSecond = [...contentNode.querySelectorAll('img.generated-thumb')];
+    assert.strictEqual(observed.cardAfterSecond, observed.cardAfterFirst,
+      'the existing progress card must be updated in place while more images arrive');
+    assert.strictEqual(observed.imagesAfterSecond.length, 2, 'both delivered images must remain visible');
+    assert.strictEqual(observed.imagesAfterSecond[0], observed.imageAfterFirst,
+      'delivering a second image must not replace the first image node');
+
+    options.onUpdate({
+      ...baseJob,
+      agentTrace: { ...trace, steps: [{ ...trace.steps[0], summary: '继续生成第 2 张图片' }] },
+      data: { ...baseJob.data, artifacts: [firstArtifact, secondArtifact] },
+    });
+    assert.ok(bubble.querySelector('.agent-live-trace'),
+      'a later running trace must keep the progress card visible while images are still in flight');
+
+    options.onUpdate({
+      ...baseJob,
+      data: { ...baseJob.data, choices: [{ message: { content: '两张图片已生成。' } }] },
+    });
+    observed.cardAfterText = bubble.querySelector('.agent-live-trace');
+    assert.strictEqual(observed.cardAfterText, null,
+      'real final-answer text must hide the progress card immediately');
+
+    const finalJob = {
+      ...baseJob,
+      status: 'done',
+      agentTrace: { ...trace, status: 'ready', steps: trace.steps.map(step => ({ ...step, status: 'completed' })) },
+      data: {
+        choices: [{ message: { content: '两张图片已生成。' } }],
+        artifacts: [firstArtifact, secondArtifact],
+      },
+      metrics: { durationMs: 1500 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-image-batch-progress',
+    promptText: '生成两张图片',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.images, 2);
+  assert.strictEqual(observed.cardAfterText, null);
+}
+
+async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const artifacts = [
+    { id: 'art_resume_progress_1', filename: 'resume-1.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+    { id: 'art_resume_progress_2', filename: 'resume-2.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+  ];
+  const liveItem = {
+    id: 'display-resume-progress',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: 'agentjob-resume-progress',
+    outputStarted: false,
+  };
+  const session = {
+    id: 'session-resume-progress',
+    messages: [{ id: 'user-resume-progress', role: 'user', content: '生成两张图片', rawText: '生成两张图片', messageIndex: '0' }],
+    display: [liveItem],
+  };
+  const fixture = makeFixture({ session, liveItem, node });
+  fixture.calls.persistedStorage.set(session.id, {
+    id: liveItem.jobId,
+    kind: 'agent',
+    prompt: '生成两张图片',
+    startedAt: Date.now() - 1500,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    submissionId: 'submit-resume-progress',
+    artifacts,
+    images: artifacts.map((artifact, index) => ({
+      artifactId: artifact.id,
+      src: 'indexeddb://resume-progress-' + (index + 1),
+      filename: artifact.filename,
+      name: artifact.filename,
+      type: artifact.mime,
+      mime: artifact.mime,
+      kind: artifact.kind,
+      ordinal: index + 1,
+      width: artifact.width,
+      height: artifact.height,
+      updatedAt: 1000 + index,
+    })),
+  });
+  fixture.state.activeRuns.clear();
+  let resolveImageRendered;
+  const imageRendered = new Promise(resolve => { resolveImageRendered = resolve; });
+  const renderBase = fixture.deps.renderImageResultHtml;
+  fixture.deps.renderImageResultHtml = images => {
+    const html = renderBase(images);
+    if (images.length === 2) resolveImageRendered?.();
+    return html;
+  };
+  fixture.deps.textThrottleMs = 0;
+  let releaseJob;
+  const jobGate = new Promise(resolve => { releaseJob = resolve; });
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在生成图片',
+    steps: [{
+      id: 'tool-resume-image',
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'image',
+      label: '生成图片',
+      summary: '正在生成图片',
+    }],
+  };
+  const runningJob = {
+    id: liveItem.jobId,
+    status: 'running',
+    agentTrace: runningTrace,
+    data: { choices: [{ message: { content: '' } }], artifacts },
+  };
+  fixture.deps.getAgentJob = async () => {
+    await jobGate;
+    return runningJob;
+  };
+  fixture.deps.waitJobEvent = async options => {
+    const finalJob = {
+      ...runningJob,
+      status: 'done',
+      agentTrace: { ...runningTrace, status: 'ready', steps: runningTrace.steps.map(step => ({ ...step, status: 'completed' })) },
+      data: { choices: [{ message: { content: '' } }], artifacts },
+      metrics: { durationMs: 1200 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const resumePromise = workflow.resumeAgentJob(session.id);
+  await imageRendered;
+  await new Promise(resolve => setImmediate(resolve));
+  const observed = {
+    imagesBeforeServer: contentNode.querySelectorAll('img.generated-thumb').length,
+    cardBeforeServer: bubble.querySelector('.agent-live-trace'),
+    outputStarted: fixture.liveItem.outputStarted,
+    datasetOutputStarted: node.dataset.outputStarted,
+  };
+  assert.strictEqual(observed.imagesBeforeServer, 2, 'restored snapshot images must render immediately');
+  assert.ok(observed.cardBeforeServer?.querySelector('.agent-tool-progress'),
+    'restored running image tasks must keep a visible progress card');
+  assert.notStrictEqual(observed.outputStarted, true);
+  assert.notStrictEqual(observed.datasetOutputStarted, '1');
+
+  releaseJob();
+  const result = await resumePromise;
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.images, 2);
+}
+
+async function testAgentWorkflowNeverResurrectsLiveTraceAfterTextStarts() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({
+    node,
+    deps: {
+      textThrottleMs: 0,
+      scrollIntentReasoningToCurrent: () => true,
+      updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+        item.role = role;
+        item.rawText = options.rawText ?? content;
+        item.pending = options.pending ? '1' : '';
+        if (options.html) contentNode.innerHTML = String(content || '');
+        else contentNode.textContent = String(content || '');
+      },
+      updateMessageContentLight: (target, value) => {
+        contentNode.textContent = String(value || '');
+      },
+      updateMessage: (target, value, options = {}) => {
+        if (options.html) contentNode.innerHTML = String(value || '');
+        else contentNode.textContent = String(value || '');
+      },
+    },
+  });
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  const toolTrace = {
+    ...runningTrace,
+    steps: [
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      {
+        id: 'tool-call_fail',
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'mcp',
+        label: '查询订单',
+        summary: '正在调用能力：查询订单',
+      },
+    ],
+  };
+  const jobId = 'agentjob-trace-fail';
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: runningTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const snapshot = (trace, content, status = 'running') => ({
+      id: jobId,
+      status,
+      agentTrace: trace,
+      data: { choices: [{ message: { content } }] },
+    });
+    options.onUpdate(snapshot(runningTrace, ''));
+    options.onUpdate(snapshot(toolTrace, '处理中'));
+    assert.strictEqual(
+      contentNode.querySelector('.intent-waiting-surface,.pending-feedback'),
+      null,
+      'running tool metadata must not keep the waiting panel inside text that has already started',
+    );
+    assert.strictEqual(
+      bubble.querySelector('.agent-live-trace'),
+      null,
+      'a running tool after streamed text must not resurrect the execution card',
+    );
+    const failed = {
+      ...snapshot({ ...toolTrace, status: 'failed' }, '处理中', 'error'),
+      error: { message: '模型服务暂时不可用，请稍后重试。' },
+    };
+    options.onUpdate(failed);
+    return failed;
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+
+  await assert.rejects(
+    workflow.runAgent({
+      sessionId: fixture.session.id,
+      jobId,
+      promptText: '查询订单',
+      responseIndex: 1,
+      liveItem: fixture.liveItem,
+      assistantNode: node,
+      userMessageId: 'user-current',
+    }),
+    error => error?.terminalJob === true,
+  );
+  assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'terminal failure must clear the live trace host');
+}
+
+async function testRunAgentScrollsLongWaitingTraceToCurrentStep() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const fixture = makeFixture({ node });
+  fixture.deps.intentReasoningHtml = (trace, options) => {
+    const rendered = formatting.intentReasoningHtml(trace, options);
+    fixture.calls.traceHtml.push(String(rendered?.html || ''));
+    return rendered;
+  };
+  const scrollCalls = [];
+  fixture.deps.scrollIntentReasoningToCurrent = node => {
+    scrollCalls.push(node);
+    return true;
+  };
+  const steps = Array.from({ length: 7 }, (_, index) => ({
+    id: 'scroll-step-' + index,
+    stage: index === 6 ? 'execute_capability' : 'understand',
+    status: index === 6 ? 'running' : 'completed',
+    capability: index === 6 ? 'mcp' : '',
+    serverName: index === 6 ? 'AuthineX 工单' : '',
+    label: index === 6 ? '查询工单' : '',
+    toolName: index === 6 ? 'query' : '',
+    summary: index === 6 ? '正在调用能力：查询工单' : '已完成理解',
+  }));
+  const runningTrace = { schema_version: 'agent_trace.v1', status: 'running', title: '正在处理你的请求', steps };
+  const readyTrace = { ...runningTrace, status: 'ready', steps: steps.map(step => ({ ...step, status: 'completed' })) };
+  const finalJob = {
+    id: 'agentjob-scroll-test',
+    status: 'done',
+    agentTrace: readyTrace,
+    data: { choices: [{ message: { content: '处理完成' } }] },
+    metrics: { durationMs: 800 },
+  };
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: runningTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const liveHost = node.querySelector('.agent-live-trace');
+    assert.ok(liveHost, 'the tool trace must render into the execution card host');
+    assert.ok(fixture.calls.traceHtml.some(html => html.includes('is-scrollable')));
+    assert.ok(fixture.calls.traceHtml.some(html => html.includes('MCP · AuthineX 工单 · 工具：query')));
+    assert.ok(scrollCalls.length >= 1, 'every waiting trace render must ask the scroll helper to reveal the current step');
+    assert.ok(scrollCalls.every(target => target === node || target === liveHost));
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-scroll-test',
+    promptText: '查询工单',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+    userMessageId: 'user-current',
+  });
+
+
+}
+
+async function testFinalizeArtifactCombinesAgentTextAndImage() {
+  const fixture = makeFixture();
+  let imageInput = null;
+  fixture.deps.imageResultToHtml = async (result, elapsedText, options) => {
+    imageInput = { result, elapsedText, options };
+    return {
+      html: '<figure class="generated-image"><img src="indexeddb://img-1"></figure>',
+      imageContext: { mode: 'image', images: [{ src: 'indexeddb://img-1' }] },
+      metaText: `RT ${elapsedText}`,
+    };
+  };
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    data: { choices: [{ message: { content: '' } }] },
+    agentTrace: agentWorkflow.createInitialTrace(),
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const finalJob = {
+      id: 'agentjob-image-test',
+      status: 'done',
+      agentTrace: { status: 'ready', title: '正在处理你的请求', steps: [{ id: 'compose', stage: 'compose', status: 'completed', summary: '整理回答' }] },
+      data: {
+        choices: [{ message: { content: '图片已经生成。' } }],
+        artifacts: [{ id: 'artifact-1', filename: 'result.png', mime: 'image/png', kind: 'image', width: 512, height: 512 }],
+      },
+      metrics: { durationMs: 1500 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-image-test',
+    submissionId: 'submit-image',
+    promptText: '生成一张图',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+    onDurableHandoff: () => {},
+  });
+
+  assert.strictEqual(result.images, 1);
+  assert.ok(imageInput);
+  assert.strictEqual(imageInput.result.images[0].src, 'indexeddb://agent-artifact-1');
+  assert.strictEqual(imageInput.result.images[0].persistedSrc, 'indexeddb://agent-artifact-1');
+  assert.ok(fixture.calls.displayUpdates.some(item => String(item.content || '').includes('generated-image-grid')), 'image must be rendered live as soon as it is delivered');
+  assert.ok(fixture.calls.savedSnapshots.some(snapshot => snapshot?.images?.length === 1), 'delivered image identity must be persisted before the job completes');
+  const assistant = fixture.calls.savedMessages.at(-1).messages.find(message => message.role === 'assistant');
+  assert.strictEqual(assistant.agentText, '图片已经生成。');
+  const finalMessageUpdate = [...fixture.calls.messageUpdates].reverse().find(item => item.options?.rawText === '图片已经生成。');
+  assert.ok(finalMessageUpdate, 'final image answer should reach the DOM update path');
+  assert.notStrictEqual(finalMessageUpdate.options.skipSave, true, 'completed image text messages must enable message actions');
+  assert.ok(assistant.html.includes('<p class="md">图片已经生成。</p>'));
+  assert.ok(assistant.html.includes('<figure class="generated-image">'));
+  assert.ok(assistant.imageContext.includes('indexeddb://img-1'));
+  assert.ok(!assistant.html.includes('base64'));
+  assert.ok(!JSON.stringify(result.snapshot.agentTrace).includes('data:image/'));
+  assert.strictEqual(fixture.calls.persistedImages.length, 1, 'a live image must be persisted exactly once');
+  assert.deepStrictEqual(
+    fixture.calls.disposedJobs,
+    [['agent', 'agentjob-image-test']],
+    'the consumed server Agent job must be disposed immediately after local commit',
+  );
+}
+
+async function testAgentDisplaysGeneratedImageBeforeJobCompletes() {
+  const fixture = makeFixture();
+  let resolveLiveRendered = null;
+  const liveRendered = new Promise(resolve => { resolveLiveRendered = resolve; });
+  let artifactFetches = 0;
+  fixture.deps.getAgentArtifact = async () => {
+    artifactFetches += 1;
+    return { type: 'image/png', size: 3, arrayBuffer: async () => new Uint8Array([1, 2, 3]) };
+  };
+  fixture.deps.renderImageResultHtml = images => {
+    const html = `<div class="generated-image-grid">${(Array.isArray(images) ? images : []).map(item => `<img class="generated-thumb" src="${formatting.escapeHtml(item.displaySrc || '')}" data-persisted-src="${formatting.escapeHtml(item.src || '')}" />`).join('')}</div>`;
+    if (Array.isArray(images) && images.length) resolveLiveRendered?.();
+    return html;
+  };
+  fixture.deps.imageResultToHtml = async result => ({
+    html: `<div class="final-image">${result.images.map(item => `<img src="${item.src}" />`).join('')}</div>`,
+    imageContext: {
+      mode: 'image',
+      attachments: result.images.map((item, index) => ({ imageId: `img_${index + 1}`, src: item.src })),
+    },
+    metaText: '',
+  });
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'tool-1', stage: 'execute_capability', status: 'running', summary: '正在生成图片' }],
+  };
+  const runningJob = {
+    id: 'agentjob-live-image',
+    status: 'running',
+    agentTrace: runningTrace,
+    data: {
+      choices: [{ message: { content: '' } }],
+      artifacts: [{ id: 'art_img_1', filename: 'live.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 }],
+    },
+  };
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: runningTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    options.onUpdate(runningJob);
+    await liveRendered;
+    assert.ok(
+      fixture.calls.displayUpdates.some(item => String(item.content || '').includes('generated-image-grid')),
+      'generated image must be persisted and rendered while the job is still running',
+    );
+    assert.strictEqual(fixture.liveItem.pending, '1');
+    const finalJob = {
+      ...runningJob,
+      status: 'done',
+      agentTrace: { ...runningTrace, status: 'ready', steps: [] },
+      data: {
+        choices: [{ message: { content: '图片已经生成。' } }],
+        artifacts: runningJob.data.artifacts,
+      },
+      metrics: { durationMs: 1200 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-live-image',
+    promptText: '画一只猫',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+
+  assert.strictEqual(artifactFetches, 1);
+  assert.strictEqual(result.images, 1);
+  assert.strictEqual(fixture.calls.persistedImages.length, 1, 'the live Blob must not be downloaded or persisted twice');
+  const assistant = fixture.calls.savedMessages.at(-1).messages.find(message => message.role === 'assistant');
+  assert.ok(assistant.imageContext.includes('indexeddb://agent-artifact-1'));
+  assert.deepStrictEqual(
+    fixture.calls.disposedJobs,
+    [['agent', 'agentjob-live-image']],
+    'terminal finalization must dispose the consumed Agent job',
+  );
+}
+
+async function testResumeAgentJobFinalizesWithoutRestarting() {
+  const session = {
+    id: 'session-resume',
+    messages: [{ id: 'user-resume', role: 'user', content: '请继续', rawText: '请继续', messageIndex: '0' }],
+    display: [{ id: 'display-resume', role: 'assistant', rawText: '正在处理你的请求', pending: '1', responseIndex: '1', jobId: 'agentjob-resume-test' }],
+  };
+  const fixture = makeFixture({ session });
+  fixture.calls.persistedStorage.set(session.id, {
+    id: 'agentjob-resume-test',
+    kind: 'agent',
+    prompt: '请继续',
+    startedAt: Date.now() - 1000,
+    displayItemId: 'display-resume',
+    responseIndex: 1,
+    submissionId: 'submit-resume',
+    userMessageId: 'user-resume',
+    turnId: 'turn-resume',
+  });
+  fixture.state.activeRuns.clear();
+  let startCalls = 0;
+  let getCalls = 0;
+  fixture.deps.startAgentJob = async () => { startCalls += 1; throw new Error('resume must not restart'); };
+  fixture.deps.getAgentJob = async () => {
+    getCalls += 1;
+    return {
+      id: 'agentjob-resume-test',
+      status: 'done',
+      agentTrace: { status: 'ready', title: '正在处理你的请求', steps: [{ id: 'compose', stage: 'compose', status: 'completed', summary: '整理回答' }] },
+      data: { choices: [{ message: { content: '恢复后的回答' } }] },
+      metrics: { durationMs: 800 },
+    };
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.resumeAgentJob(session.id);
+
+  assert.strictEqual(result.finalText, '恢复后的回答');
+  assert.strictEqual(startCalls, 0);
+  assert.strictEqual(getCalls, 1);
+  const settled = fixture.calls.settled.at(-1);
+  assert.ok(settled);
+  assert.strictEqual(settled[1].outcome, 'completed');
+  assert.strictEqual(settled[1].jobKind, 'agent');
+  assert.strictEqual(settled[1].jobId, 'agentjob-resume-test');
+  assert.strictEqual(fixture.calls.persistedStorage.has(session.id), false);
+  assert.strictEqual(fixture.state.followingAgentJobs.size, 0);
+  assert.deepStrictEqual(fixture.calls.disposedJobs, [['agent', 'agentjob-resume-test']]);
+  const assistant = fixture.calls.savedMessages.at(-1).messages.find(message => message.role === 'assistant');
+  assert.strictEqual(assistant.agentText, '恢复后的回答');
+
+  fixture.calls.persistedStorage.set(session.id, {
+    id: 'agentjob-resume-test',
+    kind: 'agent',
+    prompt: '请继续',
+    displayItemId: 'display-resume',
+    responseIndex: 1,
+  });
+  fixture.state.followingAgentJobs.add('agentjob-resume-test');
+  const duplicate = await workflow.resumeAgentJob(session.id);
+  assert.strictEqual(duplicate, false);
+  assert.strictEqual(getCalls, 1, 'a live follower must not open a duplicate recovery stream');
+}
+
+async function testResumeAgentJobPreservesStreamedOutput() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const liveItem = {
+    id: 'display-resume-streamed',
+    role: 'assistant',
+    rawText: 'streamed partial answer',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: 'agentjob-resume-streamed',
+  };
+  const session = {
+    id: 'session-resume-streamed',
+    messages: [{ id: 'user-resume-streamed', role: 'user', content: 'continue', rawText: 'continue', messageIndex: '0' }],
+    display: [liveItem],
+  };
+  const fixture = makeFixture({
+    session,
+    liveItem,
+    node,
+    deps: {
+      textThrottleMs: 0,
+      updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+        item.role = role;
+        item.rawText = options.rawText ?? content;
+        item.pending = options.pending ? '1' : '';
+        if (options.deferDomUpdate) return;
+        if (options.html) contentNode.innerHTML = String(content || '');
+        else contentNode.textContent = String(options.rawText ?? content ?? '');
+      },
+    },
+  });
+  contentNode.textContent = 'streamed partial answer';
+  fixture.calls.persistedStorage.set(session.id, {
+    id: liveItem.jobId,
+    kind: 'agent',
+    prompt: 'continue',
+    startedAt: Date.now() - 500,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    submissionId: 'submit-resume-streamed',
+  });
+  fixture.state.activeRuns.clear();
+  let startCalls = 0;
+  fixture.deps.startAgentJob = async () => { startCalls += 1; throw new Error('resume must not restart'); };
+  fixture.deps.getAgentJob = async () => ({
+    id: liveItem.jobId,
+    status: 'running',
+    agentTrace: {
+      status: 'running',
+      title: 'working',
+      steps: [{ id: 'running', stage: 'compose', status: 'running', summary: 'working' }],
+    },
+    data: { choices: [{ message: { content: 'streamed partial answer' } }] },
+  });
+  const observed = {};
+  fixture.deps.waitJobEvent = async options => {
+    observed.rawText = liveItem.rawText;
+    observed.outputStarted = liveItem.outputStarted;
+    observed.waiting = bubble.querySelector('.intent-reasoning-trace,.pending-feedback,.agent-live-trace');
+    observed.visibleText = contentNode.textContent;
+    const finalJob = {
+      id: liveItem.jobId,
+      status: 'done',
+      agentTrace: { status: 'ready', title: 'done', steps: [] },
+      data: { choices: [{ message: { content: 'completed answer' } }] },
+      metrics: { durationMs: 100 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.resumeAgentJob(session.id);
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(startCalls, 0);
+  assert.strictEqual(observed.rawText, 'streamed partial answer',
+    'recovery must preserve text that already streamed instead of replacing it with a waiting state');
+  assert.strictEqual(observed.outputStarted, true,
+    'recovery must retain the output-started state for an already visible answer');
+  assert.strictEqual(observed.waiting, null,
+    'recovery must not reinsert a waiting panel once output is visible');
+  assert.strictEqual(observed.visibleText, 'streamed partial answer');
+}
+
+async function testRunAgentTerminalFailureDisposesConsumedServerJob() {
+  const fixture = makeFixture();
+  fixture.deps.startAgentJob = async ({ jobId }) => ({
+    id: jobId,
+    status: 'running',
+    data: { choices: [{ message: { content: '' } }] },
+    agentTrace: agentWorkflow.createInitialTrace(),
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const failed = {
+      id: 'agentjob-terminal-fail',
+      status: 'error',
+      error: { message: '模型服务暂时不可用，请稍后重试。' },
+      data: { choices: [{ message: { content: '' } }] },
+    };
+    options.onUpdate(failed);
+    return failed;
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+
+  await assert.rejects(
+    workflow.runAgent({
+      sessionId: fixture.session.id,
+      jobId: 'agentjob-terminal-fail',
+      promptText: '普通问题',
+      responseIndex: 1,
+      liveItem: fixture.liveItem,
+      assistantNode: fixture.node,
+    }),
+    error => error?.terminalJob === true,
+  );
+  assert.deepStrictEqual(
+    fixture.calls.disposedJobs,
+    [['agent', 'agentjob-terminal-fail']],
+    'a terminal Agent failure must release the server job instead of leaving it for TTL cleanup',
+  );
+}
+
+function testTraceProjectionStripsSensitiveFields() {
+  const html = agentWorkflow.traceToHtml({
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{
+      stage: 'execute_capability',
+      status: 'running',
+      summary: '正在调用能力：查询工单',
+      token: 'ahx_secret_token_value',
+      url: 'https://secret.example.test/mcp',
+      rawArgs: { ticket: 'secret-argument' },
+      rawResult: 'secret-tool-output',
+    }],
+    extra: 'secret-extra',
+  }, { intentReasoningHtml: formatting.intentReasoningHtml });
+
+  assert.ok(html.includes('intent-reasoning-trace'));
+  assert.ok(html.includes('查询工单'));
+  assert.ok(!html.includes('正在调用能力：'));
+  assert.ok(!html.includes('ahx_secret_token_value'));
+  assert.ok(!html.includes('secret.example.test'));
+  assert.ok(!html.includes('secret-argument'));
+  assert.ok(!html.includes('secret-tool-output'));
+  assert.ok(!html.includes('secret-extra'));
+}
+
+function testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData() {
+  const trace = {
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{
+      id: 'tool-1',
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'mcp',
+      label: '查询工单',
+      serverName: 'AuthineX 工单',
+      toolName: 'query',
+      summary: '正在调用能力：查询工单',
+      token: 'ahx_secret_token_value',
+      rawArgs: { ticket: 'secret-argument' },
+    }],
+  };
+  const html = agentWorkflow.traceToHtml(trace, { intentReasoningHtml: formatting.intentReasoningHtml });
+  assert.ok(html.includes('正在调用 MCP 工具'));
+  assert.ok(html.includes('MCP · AuthineX 工单 · 工具：query'));
+  assert.ok(html.includes('>查询工单<'));
+  assert.ok(!html.includes('MCP：AuthineX 工单'));
+  assert.ok(!html.includes('正在调用能力：查询工单'));
+  assert.ok(html.includes('进行中'));
+  assert.ok(html.includes('MCP'));
+  assert.ok(!html.includes('ahx_secret_token_value'));
+  assert.ok(!html.includes('secret-argument'));
+  assert.strictEqual(agentWorkflow.traceDisplayTitle(trace), '正在调用 MCP 工具');
+  assert.strictEqual(agentWorkflow.traceDisplayTitle({ ...trace, status: 'ready' }), '已完成处理');
+  assert.strictEqual(agentWorkflow.traceDisplayTitle({ ...trace, status: 'failed' }), '处理未完成');
+  assert.strictEqual(agentWorkflow.traceDisplayTitle({ ...trace, status: 'cancelled' }), '任务已停止');
+  const summaryHtml = agentWorkflow.traceToHtml(
+    { ...trace, status: 'ready', steps: trace.steps.map(step => ({ ...step, status: 'completed' })) },
+    { intentReasoningHtml: formatting.intentReasoningHtml },
+    { collapsed: true, variant: 'summary' },
+  );
+  assert.ok(summaryHtml.includes('agent-process-summary'));
+  assert.ok(!/<details[^>]*\bopen\b/.test(summaryHtml), 'completed process summaries must start collapsed');
+  assert.ok(summaryHtml.includes('已完成处理'));
+}
+
+
+async function testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUploads() {
+  const imageDataUrl = index => 'data:image/png;base64,iVBORw0KGgo' + Buffer.from('image-' + index).toString('base64');
+  const generated = Array.from({ length: 5 }, (_, index) => ({
+    attachmentId: 'att_generated_' + (index + 1),
+    imageId: 'img_imgref_generated5_' + (index + 1),
+    referenceId: 'imgref_generated5',
+    sourceIndex: index + 1,
+    name: 'dog-' + (index + 1) + '.png',
+    type: 'image/png',
+    dataUrl: imageDataUrl('generated-' + (index + 1)),
+    updatedAt: 2000,
+  }));
+  const uploaded = Array.from({ length: 4 }, (_, index) => ({
+    attachmentId: 'att_uploaded_' + (index + 1),
+    referenceId: 'imgref_uploaded4',
+    sourceIndex: index + 1,
+    name: 'old-' + (index + 1) + '.png',
+    type: 'image/png',
+    dataUrl: imageDataUrl('uploaded-' + (index + 1)),
+    src: imageDataUrl('uploaded-' + (index + 1)),
+    updatedAt: 1000,
+  }));
+  const fixture = makeFixture({
+    deps: {
+      getPreviousImageAttachments: async () => generated,
+      getLatestUploadedImageContext: () => ({
+        updatedAt: 1000,
+        referenceId: 'imgref_uploaded4',
+        attachments: uploaded.map(item => ({ ...item, src: item.dataUrl })),
+      }),
+      restoreImageAttachmentsFromContext: async () => uploaded,
+    },
+  });
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '第二张图的背景给我详细描述一下',
+    rawPromptText: '第二张图的背景给我详细描述一下',
+    currentUserMessageIndex: 0,
+  });
+  const { request } = prepared;
+
+  assert.strictEqual(request.resources.length, 9, 'all 5 fresh generated images and 4 old uploads must remain in the bounded context');
+  assert.deepStrictEqual(request.resources.map(item => item.source), new Array(9).fill('context'));
+  const generatedResources = request.resources.slice(0, 5);
+  assert.deepStrictEqual(
+    generatedResources.map(item => item.sourceIndex),
+    [1, 2, 3, 4, 5],
+    'fresh generated images must keep their batch indexes and rank before older uploads',
+  );
+  assert.ok(generatedResources.every(item => item.referenceId === 'imgref_generated5'));
+  assert.ok(generatedResources.every(item => item.mime === 'image/png'));
+  assert.deepStrictEqual(
+    generatedResources.map(item => item.name),
+    ['dog-1.png', 'dog-2.png', 'dog-3.png', 'dog-4.png', 'dog-5.png'],
+  );
+  const uploadedResources = request.resources.slice(5);
+  assert.ok(uploadedResources.every(item => item.referenceId === 'imgref_uploaded4'));
+
+  const input = buildAgentInput(request);
+  const lastUser = input.filter(message => message.role === 'user').at(-1);
+  assert.ok(Array.isArray(lastUser.content), 'context images must be injected as multimodal input evidence');
+  const imageParts = lastUser.content.filter(part => part.type === 'input_image');
+  assert.strictEqual(imageParts.length, 9);
+  assert.deepStrictEqual(
+    imageParts.slice(0, 5).map(part => part.image_url),
+    generated.map(item => item.dataUrl),
+    'the first 5 visual evidence parts must be the generated batch in order',
+  );
+  const evidenceText = lastUser.content
+    .filter(part => part.type === 'input_text')
+    .map(part => part.text)
+    .join('\n');
+  assert.ok(evidenceText.includes('第 2 张'));
+  assert.ok(evidenceText.includes('imgref_generated5'));
+  assert.ok(evidenceText.includes('不构成生图/改图指令'));
+  assert.strictEqual(request.mode, 'auto', 'a visual follow-up must not become an automatic image generation/edit instruction');
+}
+
+async function testRunAgentFinalizesAllDeliveredImagesAfterJobDisappears() {
+  const fixture = makeFixture();
+  const artifacts = [
+    { id: 'art_cat_1', filename: 'cat-1.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+    { id: 'art_cat_2', filename: 'cat-2.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+  ];
+  let resolveAllRendered;
+  const allRendered = new Promise(resolve => { resolveAllRendered = resolve; });
+  const baseUpdateLiveDisplay = fixture.deps.updateLiveDisplay;
+  fixture.deps.updateLiveDisplay = (sessionId, item, role, content, options = {}) => {
+    baseUpdateLiveDisplay(sessionId, item, role, content, options);
+    const rendered = (String(content || '').match(/class="generated-thumb"/g) || []).length;
+    if (role === 'assistant' && rendered >= artifacts.length) resolveAllRendered();
+  };
+  fixture.deps.imageResultToHtml = async result => ({
+    html: '<div class="final-image-grid">' + result.images.map(item => '<img class="final-thumb" src="' + formatting.escapeHtml(item.src) + '" />').join('') + '</div>',
+    imageContext: {
+      schema_version: 'image_result.v1',
+      resultId: 'imgres-agent-restart',
+      attachments: result.images.map((item, index) => ({ imageId: 'img_' + (index + 1), src: item.src, ordinal: index + 1 })),
+    },
+    metaText: 'RT 1.2s',
+  });
+  const runningJob = {
+    id: 'agentjob-restart-images',
+    status: 'running',
+    agentTrace: agentWorkflow.createInitialTrace(),
+    data: { choices: [{ message: { content: '' } }], artifacts },
+  };
+  fixture.deps.startAgentJob = async ({ jobId }) => ({ ...runningJob, id: jobId });
+  fixture.deps.waitJobEvent = async options => {
+    options.onUpdate(runningJob);
+    await allRendered;
+    const error = new Error('任务不存在或服务已重启，请重新发送');
+    error.statusCode = 404;
+    throw error;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-restart-images',
+    promptText: '画两只猫给我两张图',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.images, 2);
+  assert.strictEqual(fixture.calls.persistedImages.length, 2, 'each delivered image must be persisted exactly once');
+  assert.ok(
+    fixture.calls.savedSnapshots.some(snapshot => snapshot?.artifacts?.length === 2 && snapshot?.images?.length === 2),
+    'the recovery snapshot must carry the expected artifacts alongside fully delivered images',
+  );
+  const assistant = fixture.session.messages.find(message => message.role === 'assistant');
+  assert.ok(assistant, 'fully delivered images must be committed as a canonical assistant result');
+  const imageContext = JSON.parse(assistant.imageContext);
+  assert.strictEqual(imageContext.schema_version, 'image_result.v1');
+  assert.strictEqual(imageContext.attachments.length, 2);
+  assert.ok(imageContext.attachments.every(item => String(item.src).startsWith('indexeddb://')));
+  assert.ok(assistant.html.includes('final-image-grid'));
+  assert.ok(!assistant.html.includes('任务不存在'));
+  assert.strictEqual(fixture.liveItem.role, 'assistant');
+  assert.strictEqual(fixture.liveItem.pending, '');
+  assert.ok(!fixture.calls.displayUpdates.some(item => /任务不存在|服务已重启/.test(JSON.stringify(item))));
+  assert.strictEqual(fixture.calls.persistedStorage.has(fixture.session.id), false);
+  assert.deepStrictEqual(fixture.calls.disposedJobs, [['agent', 'agentjob-restart-images']]);
+}
+
+async function testResumeAgentJobFinalizesAllDeliveredImagesWhenServerJobIsMissing() {
+  const artifacts = [
+    { id: 'art_resume_cat_1', filename: 'resume-cat-1.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+    { id: 'art_resume_cat_2', filename: 'resume-cat-2.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+  ];
+  const liveItem = {
+    id: 'display-resume-cats',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: 'agentjob-resume-cats',
+    outputStarted: true,
+  };
+  const session = {
+    id: 'session-resume-cats',
+    messages: [{ id: 'user-resume-cats', role: 'user', content: '画两只猫给我两张图', rawText: '画两只猫给我两张图', messageIndex: '0' }],
+    display: [liveItem],
+  };
+  const fixture = makeFixture({ session, liveItem });
+  fixture.calls.persistedStorage.set(session.id, {
+    id: 'agentjob-resume-cats',
+    kind: 'agent',
+    prompt: '画两只猫给我两张图',
+    startedAt: Date.now() - 1200,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    submissionId: 'submit-resume-cats',
+    userMessageId: 'user-resume-cats',
+    turnId: 'turn-resume-cats',
+    artifacts,
+    images: artifacts.map((artifact, index) => ({
+      artifactId: artifact.id,
+      src: 'indexeddb://resume-cat-' + (index + 1),
+      filename: artifact.filename,
+      name: artifact.filename,
+      type: artifact.mime,
+      mime: artifact.mime,
+      kind: artifact.kind,
+      ordinal: index + 1,
+      width: artifact.width,
+      height: artifact.height,
+      updatedAt: 1000 + index,
+    })),
+  });
+  fixture.state.activeRuns.clear();
+  let getCalls = 0;
+  fixture.deps.getAgentJob = async () => {
+    getCalls += 1;
+    const error = new Error('任务不存在或服务已重启，请重新发送');
+    error.statusCode = 404;
+    throw error;
+  };
+  fixture.deps.waitJobEvent = async () => { throw new Error('a missing job must not enter the live waiter'); };
+  fixture.deps.imageResultToHtml = async result => ({
+    html: '<div class="final-image-grid">' + result.images.map(item => '<img src="' + formatting.escapeHtml(item.src) + '" />').join('') + '</div>',
+    imageContext: {
+      schema_version: 'image_result.v1',
+      resultId: 'imgres-resume-cats',
+      attachments: result.images.map((item, index) => ({ imageId: 'img_' + (index + 1), src: item.src, ordinal: index + 1 })),
+    },
+    metaText: 'RT 1.0s',
+  });
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.resumeAgentJob(session.id);
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.images, 2);
+  assert.strictEqual(getCalls, 1);
+  assert.strictEqual(fixture.calls.errors.length, 0, 'missing-job recovery must not display an error over delivered images');
+  const assistant = fixture.session.messages.find(message => message.role === 'assistant');
+  assert.ok(assistant, 'resumed delivered images must be committed as a canonical assistant result');
+  assert.strictEqual(JSON.parse(assistant.imageContext).attachments.length, 2);
+  assert.strictEqual(fixture.liveItem.pending, '');
+  assert.strictEqual(fixture.calls.settled.at(-1)?.[1]?.outcome, 'completed');
+  assert.strictEqual(fixture.calls.persistedStorage.has(session.id), false);
+  assert.deepStrictEqual(fixture.calls.disposedJobs, [['agent', 'agentjob-resume-cats']]);
+}
+
+async function testRunAgentPreservesDeliveredImagesWhenRestartedJobWasIncomplete() {
+  const fixture = makeFixture();
+  const artifacts = [
+    { id: 'art_partial_1', filename: 'partial-1.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+    { id: 'art_partial_2', filename: 'partial-2.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 },
+  ];
+  let resolveFirstRendered;
+  const firstRendered = new Promise(resolve => { resolveFirstRendered = resolve; });
+  let resolveSecondAttempted;
+  const secondAttempted = new Promise(resolve => { resolveSecondAttempted = resolve; });
+  const baseUpdateLiveDisplay = fixture.deps.updateLiveDisplay;
+  fixture.deps.updateLiveDisplay = (sessionId, item, role, content, options = {}) => {
+    baseUpdateLiveDisplay(sessionId, item, role, content, options);
+    if (role === 'assistant' && /class="generated-thumb"/.test(String(content || ''))) resolveFirstRendered();
+  };
+  fixture.deps.getAgentArtifact = async ({ artifactId }) => {
+    if (artifactId === 'art_partial_2') {
+      resolveSecondAttempted();
+      const error = new Error('图片结果不存在');
+      error.statusCode = 404;
+      throw error;
+    }
+    return { type: 'image/png', size: 3, arrayBuffer: async () => new Uint8Array([1, 2, 3]) };
+  };
+  fixture.deps.imageResultToHtml = async result => ({
+    html: '<div class="final-image-grid">' + result.images.map(item => '<img src="' + formatting.escapeHtml(item.src) + '" />').join('') + '</div>',
+    imageContext: {
+      schema_version: 'image_result.v1',
+      resultId: 'imgres-partial-cats',
+      attachments: result.images.map((item, index) => ({ imageId: 'img_' + (index + 1), src: item.src, ordinal: index + 1 })),
+    },
+    metaText: 'RT 1.0s',
+  });
+  const runningJob = {
+    id: 'agentjob-partial-cats',
+    status: 'running',
+    agentTrace: agentWorkflow.createInitialTrace(),
+    data: { choices: [{ message: { content: '' } }], artifacts },
+  };
+  fixture.deps.startAgentJob = async ({ jobId }) => ({ ...runningJob, id: jobId });
+  fixture.deps.waitJobEvent = async options => {
+    options.onUpdate(runningJob);
+    await Promise.all([firstRendered, secondAttempted]);
+    const error = new Error('任务不存在或服务已重启，请重新发送');
+    error.statusCode = 404;
+    throw error;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  await assert.rejects(
+    workflow.runAgent({
+      sessionId: fixture.session.id,
+      jobId: 'agentjob-partial-cats',
+      promptText: '画两只猫给我两张图',
+      responseIndex: 1,
+      liveItem: fixture.liveItem,
+      assistantNode: fixture.node,
+    }),
+    error => /任务不存在或服务已重启/.test(String(error?.message || '')),
+  );
+
+  const assistant = fixture.session.messages.find(message => message.role === 'assistant');
+  assert.ok(assistant, 'the delivered subset must survive as a canonical image result');
+  const imageContext = JSON.parse(assistant.imageContext);
+  assert.strictEqual(imageContext.attachments.length, 1);
+  assert.match(assistant.metaText, /已生成 1\/2 张图片/);
+  assert.match(assistant.metaText, /任务中断/);
+  assert.ok(!assistant.html.includes('任务不存在'));
+  assert.strictEqual(fixture.liveItem.role, 'assistant');
+  assert.strictEqual(fixture.liveItem.pending, '');
+  assert.ok(!fixture.liveItem.rawText.includes('任务不存在'));
+  assert.strictEqual(
+    imageResultReconciliation.hasSuccessfulImageResult({
+      session: fixture.session,
+      item: fixture.liveItem,
+      job: { id: 'agentjob-partial-cats', displayItemId: fixture.liveItem.id, responseIndex: 1 },
+      responseIndex: 1,
+    }),
+    true,
+    'a committed partial image result must prevent a later missing-job error from overwriting the images',
+  );
+  assert.strictEqual(fixture.calls.persistedStorage.has(fixture.session.id), false);
+}
+
+module.exports = [
+  testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
+  testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride,
+  testBuildAgentRequestKeepsMoreThanLegacyMcpLimits,
+  testBuildAgentRequestNormalizesBearerClientTokens,
+  testBuildAgentMessagesTruncatesReplacementHistory,
+  testRunAgentStreamsTraceAndCommitsFinalText,
+  testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer,
+  testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface,
+  testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion,
+  testAgentLiveImageHostSurvivesTextStreamingAndCompletion,
+  testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextStarts,
+  testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning,
+  testAgentWorkflowNeverResurrectsLiveTraceAfterTextStarts,
+  testRunAgentScrollsLongWaitingTraceToCurrentStep,
+  testFinalizeArtifactCombinesAgentTextAndImage,
+  testAgentDisplaysGeneratedImageBeforeJobCompletes,
+  testResumeAgentJobFinalizesWithoutRestarting,
+  testResumeAgentJobPreservesStreamedOutput,
+  testRunAgentTerminalFailureDisposesConsumedServerJob,
+  testRunAgentFinalizesAllDeliveredImagesAfterJobDisappears,
+  testResumeAgentJobFinalizesAllDeliveredImagesWhenServerJobIsMissing,
+  testRunAgentPreservesDeliveredImagesWhenRestartedJobWasIncomplete,
+  testTraceProjectionStripsSensitiveFields,
+  testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData,
+  testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUploads,
+];

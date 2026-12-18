@@ -7,7 +7,6 @@ const path = require('path');
 const packageJson = require('../../package.json');
 const { readVersion } = require('../../scripts/version-source');
 const {
-  REQUIRED_DOCUMENTATION_FILES,
   REQUIRED_RUNTIME_FILES,
   REQUIRED_SCRIPTS,
   REQUIRED_STATIC_FILES,
@@ -41,7 +40,7 @@ function createProjectFixture() {
   }, null, 2)}\n`);
   writeFixtureFile(root, 'Dockerfile', 'COPY server.js ./server.js\n');
   writeFixtureFile(root, 'server/http/static.js', "const PUBLIC_PREFIXES = ['/client/'];\n");
-  for (const file of [...REQUIRED_STATIC_FILES, ...REQUIRED_RUNTIME_FILES, ...REQUIRED_DOCUMENTATION_FILES]) {
+  for (const file of [...REQUIRED_STATIC_FILES, ...REQUIRED_RUNTIME_FILES]) {
     writeFixtureFile(root, file, `${file}\n`);
   }
   return { root, fixturePackage };
@@ -65,7 +64,6 @@ function testProjectToolingChecksStaticAndPackageContracts() {
   assert.strictEqual(result.version, packageJson.version);
   assert.strictEqual(result.staticFiles, 4);
   assert.strictEqual(result.runtimeFiles, 1);
-  assert.strictEqual(result.documentationFiles, 2);
   assert.strictEqual(packageJson.scripts['check:syntax'], 'node scripts/check-syntax.js');
 }
 
@@ -104,7 +102,7 @@ function testProjectCheckRejectsVersionMirrorDrift() {
   }
 }
 
-function testProjectCheckRequiresRegularStaticRuntimeAndDocumentationFiles() {
+function testProjectCheckRequiresRegularStaticAndRuntimeFiles() {
   const { root } = createProjectFixture();
   try {
     fs.rmSync(path.join(root, 'server.js'));
@@ -129,13 +127,6 @@ function testProjectCheckRequiresRegularStaticRuntimeAndDocumentationFiles() {
     );
     fs.rmSync(path.join(root, 'index.html'), { recursive: true });
     writeFixtureFile(root, 'index.html', '<!doctype html>\n');
-
-    fs.rmSync(path.join(root, 'docs/development.md'));
-    fs.mkdirSync(path.join(root, 'docs/development.md'));
-    assert.throws(
-      () => checkProject({ root }),
-      /required documentation file must be a regular file: docs\/development\.md/
-    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -275,7 +266,7 @@ module.exports = [
   testProjectToolingChecksStaticAndPackageContracts,
   testProjectCheckRejectsInvalidPrivateAndScriptContracts,
   testProjectCheckRejectsVersionMirrorDrift,
-  testProjectCheckRequiresRegularStaticRuntimeAndDocumentationFiles,
+  testProjectCheckRequiresRegularStaticAndRuntimeFiles,
   testArchitectureCheckFreezesLegacyGrowth,
   testReleaseVerificationRequiresMatchingSemverTag,
   testSyntaxCheckRecursivelyIncludesControlledSourcesAndExcludesGeneratedDirectories,

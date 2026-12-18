@@ -31,16 +31,17 @@
     const imageModels = uniqueModels.filter(model => isModelAllowedFor(model, 'image'));
     const option = model => modelOptionHtml(model, { modelMeta, escapeHtml });
     const chatSelect = getElement('chatModel');
-    const routeSelect = getElement('routeModel');
+    const agentSelect = getElement('agentModel');
     const imageSelect = getElement('imageModel');
     const placeholder = '<option value="">请选择模型</option>';
+    const agentPlaceholder = '<option value="">跟随聊天模型</option>';
     if (chatSelect) chatSelect.innerHTML = placeholder + chatModels.map(option).join('');
-    if (routeSelect) routeSelect.innerHTML = '<option value="">跟随聊天模型</option>' + chatModels.map(option).join('');
+    if (agentSelect) agentSelect.innerHTML = agentPlaceholder + chatModels.map(option).join('');
     if (imageSelect) imageSelect.innerHTML = placeholder + imageModels.map(option).join('');
     setSelectValue(chatSelect, values.chatModel || '', updateCustomSelect);
-    setSelectValue(routeSelect, values.routeModel || '', updateCustomSelect);
+    setSelectValue(agentSelect, values.agentModel || '', updateCustomSelect);
     setSelectValue(imageSelect, values.imageModel || '', updateCustomSelect);
-    [chatSelect, routeSelect, imageSelect].forEach(select => select && refreshCustomSelectOptions(select));
+    [chatSelect, agentSelect, imageSelect].forEach(select => select && refreshCustomSelectOptions(select));
     return { chatModels, imageModels };
   }
 
@@ -56,12 +57,16 @@
     const renderSessionModelArea = deps.renderSessionModelArea || (() => {});
     const saveConfig = deps.saveConfig || (() => {});
 
-    function renderOptions(chatModel = getElement('chatModel')?.value || '', imageModel = getElement('imageModel')?.value || '', routeModel = getElement('routeModel')?.value || '') {
+    function renderOptions(
+      chatModel = getElement('chatModel')?.value || '',
+      imageModel = getElement('imageModel')?.value || '',
+      agentModel = getElement('agentModel')?.value || '',
+    ) {
       const state = getState();
       return renderModelOptions({
         models: state.models || [],
         modelMeta: state.modelMeta || {},
-        values: { chatModel, imageModel, routeModel },
+        values: { chatModel, imageModel, agentModel },
         getElement,
         isModelAllowedFor,
         escapeHtml,
@@ -82,7 +87,7 @@
         const state = getState();
         state.models = models;
         state.modelMeta = meta;
-        renderOptions(getElement('chatModel')?.value || '', getElement('imageModel')?.value || '', getElement('routeModel')?.value || '');
+        renderOptions(getElement('chatModel')?.value || '', getElement('imageModel')?.value || '', getElement('agentModel')?.value || '');
         renderSessionModelArea();
         saveConfig(true);
         const unknown = models.filter(model => state.modelMeta?.[model]?.unrecognized).length;

@@ -221,23 +221,15 @@ async function testOpenAiProxyUpstreamRequestSendsChatuiUserAgent() {
   assert.strictEqual(res.status, 200);
 }
 
-function testPluginHttpAndMcpRequestsSendChatuiUserAgent() {
-  process.env.CHATUI_TEST_PLUGIN_UA_KEY = 'plugin-secret';
+async function testPluginMcpRequestsSendChatuiUserAgent() {
   const config = {
-    schema_version: 'chatui_plugins.v1',
-    plugins: [{
-      id: 'weather',
-      type: 'http',
-      label: '天气',
-      enabled: true,
-      baseUrl: 'https://api.example.com',
-      auth: { type: 'bearer', env: 'CHATUI_TEST_PLUGIN_UA_KEY' },
-      tools: [{
-        name: 'get_weather', description: '查询城市天气', method: 'GET', path: '/v1/weather/{city}',
-        risk: 'read', requiresApproval: false,
-        inputSchema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'], additionalProperties: false },
-      }],
-    }],
+    mcpServers: {
+      authinex: {
+        type: 'http',
+        url: 'https://mcp.example.com/authinex',
+        headers: { Authorization: 'Bearer plugin-secret' },
+      },
+    },
   };
   const seen = [];
   const service = createPluginService({
@@ -245,20 +237,33 @@ function testPluginHttpAndMcpRequestsSendChatuiUserAgent() {
     assertUrl: async () => true,
     fetchImpl: async (_url, init) => {
       seen.push(init.headers);
-      return new Response(JSON.stringify({ city: '上海' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      const body = JSON.parse(init.body);
+      if (body.method === 'initialize') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'session-1' },
+        });
+      }
+      if (body.method === 'tools/list') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'search_kb', description: '搜索', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {}, additionalProperties: false } }] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (body.method === 'tools/call') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'ok' }] } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('', { status: 202 });
     },
   });
-  return service.callTool('weather:get_weather', { city: '上海' })
-    .then(() => {
-      delete process.env.CHATUI_TEST_PLUGIN_UA_KEY;
-      assert.strictEqual(seen.length, 1);
-      assert.strictEqual(userAgentOf(seen[0]), CHATUI_USER_AGENT, 'plugin HTTP tools must identify ChatUI upstream');
-      assert.strictEqual(seen[0].Authorization, 'Bearer plugin-secret');
-    })
-    .catch(error => {
-      delete process.env.CHATUI_TEST_PLUGIN_UA_KEY;
-      throw error;
-    });
+  await service.publicPluginsForDisplay();
+  await service.callTool('authinex:search_kb', {});
+  assert.ok(seen.length >= 5);
+  assert.ok(seen.every(headers => userAgentOf(headers) === CHATUI_USER_AGENT), 'plugin MCP requests must identify ChatUI upstream');
+  assert.ok(seen.every(headers => headers.Authorization === 'Bearer plugin-secret'));
 }
 
 async function testSupportServicesSendChatuiUserAgent() {
@@ -316,6 +321,6 @@ module.exports = [
   testManagedChatJobUpstreamRequestSendsChatuiUserAgent,
   testManagedImageJobUpstreamRequestSendsChatuiUserAgent,
   testOpenAiProxyUpstreamRequestSendsChatuiUserAgent,
-  testPluginHttpAndMcpRequestsSendChatuiUserAgent,
+  testPluginMcpRequestsSendChatuiUserAgent,
   testSupportServicesSendChatuiUserAgent,
 ];

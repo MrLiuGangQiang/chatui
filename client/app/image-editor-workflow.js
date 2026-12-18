@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 (function initChatUIAppImageEditorWorkflow(root) {
   'use strict';
 
@@ -19,9 +19,12 @@
       saveSessionMessages,
       escapeHtml,
     } = deps;
-    const routeUtils = deps.routeUtils
-      || root?.ChatUIRouteService
-      || (typeof require === 'function' ? require('../services/route-service') : {});
+    const runtimeGuard = typeof deps.ensureRuntimeCurrent === 'function'
+      ? deps.ensureRuntimeCurrent
+      : async () => true;
+    const directImageRoute = deps.directImageRoute
+      || root?.[Symbol.for('chatui.module-registry.v1')]?.get('directImageRoute')
+      || (typeof require === 'function' ? require('../core/direct-image-route') : {});
     const taskState = root?.ChatUICore?.taskState
       || (typeof require === 'function' ? require('../core/task-state') : {});
     const taskEvents = taskState.TASK_EVENTS || {};
@@ -43,8 +46,8 @@
     }
 
     // The chat transcript must show the edit the user asked for, exactly like
-    // every other turn. Image edits bypass intent routing, so this workflow
-    // owns the user-facing message instead of relying on submit to create it.
+    // every other turn. Image edits use the direct execution contract, so this
+    // workflow owns the user-facing message instead of relying on submit.
     function editLabelForEdit(edit = {}) {
       const explicit = String(edit.label || '').trim();
       if (explicit) return explicit;
@@ -137,11 +140,11 @@
       });
     }
 
-    // The image editor produces a deterministic edit_image request. It never
-    // goes through intent routing: the user already chose the operation, the
-    // target image and (for erase) the mask, so the platform only has to
-    // compile the same dispatch_contract.v1 the router would have produced.
+    // The image editor produces a deterministic edit_image request. The user
+    // already chose the operation, target image and mask, so it compiles the
+    // dispatch_contract.v1 directly.
     async function applyImageEdit({ sessionId, imageBlob, filename = 'image.png', edit = null } = {}) {
+      if (!(await runtimeGuard())) return false;
       const targetSessionId = String(sessionId || state?.activeSessionId || '');
       if (!targetSessionId) throw new Error('\u672a\u627e\u5230\u4f1a\u8bdd\uff0c\u65e0\u6cd5\u5e94\u7528\u7f16\u8f91');
       if (!imageBlob) throw new Error('\u56fe\u7247\u6570\u636e\u7f3a\u5931\uff0c\u65e0\u6cd5\u7f16\u8f91');
@@ -198,14 +201,6 @@
       const prompt = String(edit.prompt || '').trim();
       if (!prompt) throw new Error('\u7f3a\u5c11\u7f16\u8f91\u6307\u4ee4');
 
-      const candidates = entries.map((entry, index) => ({
-        index: index + 1,
-        source: 'current',
-        target: 'uploaded',
-        image_id: entry.id,
-        resource_id: `res:image:${entry.id}`,
-        reference_id: '',
-      }));
       const bindings = [{
         key: 'r1',
         type: 'image',
@@ -228,22 +223,14 @@
       if (edit.background) overrides.background = edit.background;
       if (edit.output_format) overrides.output_format = edit.output_format;
 
-      const route = routeUtils.compileLocalRoute?.({
-        operation: 'edit_image',
-        relation: 'followup',
-        arguments: { prompt },
+      const route = directImageRoute.compileImageEditRoute?.({
+        prompt,
         bindings,
-        constraints: [],
-      }, {
-        input: prompt,
         attachments: entries,
         overrides,
-        context: { recent_messages: [], image_candidates: candidates, file_candidates: [] },
-        semanticAuthority: 'route_intent.v3',
-        skipLocalRouteGates: true,
       });
       if (!route?.dispatchContract) {
-        const error = new Error(route?.clarificationQuestion || '\u56fe\u7247\u7f16\u8f91\u8bf7\u6c42\u672a\u80fd\u5b89\u5168\u6267\u884c\uff0c\u8bf7\u8c03\u6574\u540e\u91cd\u8bd5');
+        const error = new Error(route?.errorMessage || '\u56fe\u7247\u7f16\u8f91\u8bf7\u6c42\u672a\u80fd\u5b89\u5168\u6267\u884c\uff0c\u8bf7\u8c03\u6574\u540e\u91cd\u8bd5');
         error.code = 'IMAGE_EDIT_ROUTE_NOT_READY';
         throw error;
       }

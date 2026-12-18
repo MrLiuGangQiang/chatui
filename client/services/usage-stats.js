@@ -142,11 +142,11 @@
     return { blob, filename: match?.[1] || `department-usage-${range}.xlsx` };
   }
 
-  async function submitFeedback(content, apiKey, chatModel, routeModel = '') {
+  async function submitFeedback(content, apiKey, chatModel) {
     const response = await fetch('/api/usage/feedback', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, api_key: apiKey || '', model: chatModel || '', route_model: routeModel || '' }),
+      body: JSON.stringify({ content, api_key: apiKey || '', model: chatModel || '' }),
     });
     const payload = await parseJson(response);
     if (!response.ok) {

@@ -589,36 +589,43 @@
       with (deps) {
         if (!node?.isConnected || state.userScrollLocked) return;
         cleanupActiveOutputSettler();
-        const maxFrames = Number.isFinite(options.frames) ? Math.max(1, options.frames) : 56;
-        let frame = 0;
         let frameId = 0;
         let observer = null;
+        let disposed = false;
         const pin = () => {
           if (!node?.isConnected || state.userScrollLocked) return false;
           if (node.dataset.sessionId && node.dataset.sessionId !== state.activeSessionId) return false;
           pinActiveOutputToAnchor(node, options);
           return true;
         };
-        const tick = () => {
-          frameId = 0;
-          if (frame++ >= maxFrames || !pin()) return cleanupActiveOutputSettler();
-          frameId = raf(tick);
+        const schedulePin = () => {
+          if (disposed || frameId) return;
+          frameId = raf(() => {
+            frameId = 0;
+            if (disposed) return;
+            if (!pin()) cleanupActiveOutputSettler();
+          });
         };
         activeOutputCleanup = () => {
+          if (disposed) return;
+          disposed = true;
           caf(frameId);
           frameId = 0;
           try { observer?.disconnect?.(); } catch {}
           observer = null;
           activeOutputCleanup = null;
         };
-        pin();
-        if ("ResizeObserver" in window) {
+        if (!pin()) return;
+        const win = getWindow();
+        const ResizeObserverCtor = win?.ResizeObserver
+          || root?.ResizeObserver
+          || (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
+        if (typeof ResizeObserverCtor === "function") {
           try {
-            observer = new ResizeObserver(() => pin());
+            observer = new ResizeObserverCtor(() => schedulePin());
             [node, ...node.querySelectorAll(".content,.reasoning-panel,.markdown-body,img,video,iframe,table,pre,.code-block,.mermaid,.mermaid-block,svg,canvas")].forEach(target => observer.observe(target));
           } catch {}
         }
-        frameId = raf(tick);
       }
     }
 

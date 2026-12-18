@@ -4,6 +4,7 @@ const { Readable } = require('stream');
 
 const { createOpenAiProxy } = require('../../server/proxy/openai');
 const { attachTestPrincipal } = require('../helpers/request-principal-fixture');
+const { makeDispatchContract } = require('../helpers/dispatch-contract-fixture');
 
 function createResponse() {
   const response = new EventEmitter();
@@ -49,12 +50,15 @@ async function testManagedProxyDecodesUtf8AcrossNetworkChunkBoundaries() {
     allowedProxyPaths: [/^\/chat\/completions$/],
   });
 
+  const prompt = 'hello';
   const body = JSON.stringify({
     baseUrl: 'http://127.0.0.1:18765/v1',
     method: 'POST',
     jobId: 'chatjob-utf8test',
-    requestPurpose: 'intent_recognition',
-    payload: { model: 'test-model', stream: true, messages: [] },
+    requestPurpose: 'final_execution',
+    dispatchContract: makeDispatchContract({ prompt }),
+    bindingEvidence: [],
+    payload: { model: 'test-model', stream: true, messages: [{ role: 'user', content: prompt }] },
   });
   const request = attachTestPrincipal(Readable.from([body]));
   request.url = '/api/chat/completions';

@@ -670,45 +670,6 @@ html[data-skin="ink"] .web-preview-dialog-actions .web-preview-download-btn { co
 html[data-skin="ink"] .web-preview-dialog-actions .web-preview-download-btn:hover:not(:disabled) { background: var(--skin-surface-soft) !important; }
 html[data-skin="ink"] .web-preview-dialog-actions .web-preview-download-btn:hover:not(:disabled) { color: var(--skin-text) !important; }
 html[data-skin="ink"] #webPreviewFrame { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .clarification-question { color: var(--skin-text) !important; }
-html[data-skin="ink"] .clarification-choice-heading { color: var(--skin-muted-strong) !important; }
-html[data-skin="ink"] .clarification-choice-progress { color: var(--skin-muted) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list .clarification-image-choice-select { border: 1px solid var(--skin-border) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list .clarification-image-choice-select { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list .clarification-image-choice-select { color: var(--skin-muted-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list .clarification-image-choice-select:hover { border-color: var(--skin-border-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list .clarification-image-choice-select:focus-visible { outline: 2px solid var(--skin-border-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-preview-button:focus-visible { outline: 2px solid var(--skin-border-strong) !important; }
-html[data-skin="ink"] .clarification-image-list .clarification-choice-number { border: 1px solid var(--skin-border) !important; }
-html[data-skin="ink"] .clarification-choice-media { border-bottom: 1px solid var(--skin-border) !important; }
-html[data-skin="ink"] .clarification-choice-placeholder { color: var(--skin-muted) !important; }
-html[data-skin="ink"] .clarification-image-list .clarification-choice-label { color: var(--skin-text) !important; }
-html[data-skin="ink"] .clarification-choice-meta { color: var(--skin-muted) !important; }
-html[data-skin="ink"] .clarification-choice-action { color: #52606d !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-preview-button { border: 1px solid var(--skin-border) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-preview-button { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-preview-button { color: var(--skin-muted-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-preview-button:hover { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-preview-button:hover { color: #52606d !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list .clarification-choice-button[aria-pressed="true"] { border-color: var(--skin-border-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list>.clarification-choice-card.is-selected .clarification-image-choice-select { border-color: var(--skin-border-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list .clarification-choice-button[aria-pressed="true"] { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-image-list>.clarification-choice-card.is-selected .clarification-image-choice-select { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .clarification-choice-hint { color: var(--skin-muted) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button { border: 1px solid var(--skin-border) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button { color: var(--skin-muted-strong) !important; }
-html[data-skin="ink"] .clarification-presentation[data-clarification-choice-options="1"] .clarification-choice-list .clarification-choice-number { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .clarification-presentation[data-clarification-choice-options="1"] .clarification-choice-list .clarification-choice-number { color: #52606d !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button:hover { border-color: var(--skin-border) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button:hover { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button:focus-visible { outline: 2px solid var(--skin-border-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button[aria-pressed="true"] { border-color: var(--skin-border-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list>.clarification-choice-card.is-selected .clarification-choice-button { border-color: var(--skin-border-strong) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button[aria-pressed="true"] { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list>.clarification-choice-card.is-selected .clarification-choice-button { background: var(--skin-surface) !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list .clarification-choice-button[aria-pressed="true"] { color: #52606d !important; }
-html[data-skin="ink"] .markdown-body .clarification-choice-list>.clarification-choice-card.is-selected .clarification-choice-button { color: #52606d !important; }
 html[data-skin="ink"] .topbar-utility-button { border: 1px solid var(--skin-border) !important; }
 html[data-skin="ink"] .topbar-utility-button { background: var(--skin-surface) !important; }
 html[data-skin="ink"] .topbar-utility-button { color: #52606d !important; }
@@ -1394,9 +1355,7 @@ html[data-skin="ink"] .intent-reasoning-trace>summary { background: var(--skin-s
 html[data-skin="ink"] .intent-waiting-surface>summary { background: var(--skin-surface) !important; }
 html[data-skin="ink"] .intent-reasoning-title { color: #52606d !important; }
 html[data-skin="ink"] .intent-reasoning-steps { border-top: 1px solid var(--skin-border) !important; }
-html[data-skin="ink"] .intent-reasoning-marker { color: #52606d !important; }
-html[data-skin="ink"] .intent-reasoning-summary { color: var(--skin-muted-strong) !important; }
-html[data-skin="ink"] .intent-reasoning-decision { color: #52606d !important; }
+html[data-skin="ink"] .intent-reasoning-step-detail { color: var(--skin-muted-strong) !important; }
 @media (max-width:640px) {
 html[data-skin="ink"] .config-dialog .dialog-actions { background: var(--skin-surface) !important; }
 html[data-skin="ink"] .config-dialog .dialog-actions { border-top: 1px solid var(--skin-border-strong) !important; }
@@ -1742,11 +1701,8 @@ html[data-skin="ink"] .intent-reasoning-title {
 html[data-skin="ink"] .intent-reasoning-steps {
   border-top-color: var(--skin-border) !important;
 }
-html[data-skin="ink"] .intent-reasoning-summary {
+html[data-skin="ink"] .intent-reasoning-step-detail {
   color: var(--skin-muted-strong) !important;
-}
-html[data-skin="ink"] .intent-reasoning-decision {
-  color: var(--skin-accent) !important;
 }
 
 /* Dialogs, announcement and usage surfaces stay warm paper. */
@@ -2497,10 +2453,9 @@ html[data-skin="ink"] .msg-actions .icon-action-btn:focus-visible {
   box-shadow: 0 5px 13px rgba(164, 69, 47, .12) !important;
 }
 
-/* Intent trace: a translucent annotation strip, not a full-width opaque card. */
+/* Intent trace: a translucent annotation strip; inherit the base full width so it matches other skins. */
 html[data-skin="ink"] .intent-reasoning-trace,
 html[data-skin="ink"] .intent-waiting-surface {
-  width: min(100%, 720px) !important;
   margin: 0 !important;
   border: 1px solid rgba(205, 191, 165, .48) !important;
   border-radius: 12px !important;
@@ -2526,15 +2481,9 @@ html[data-skin="ink"] .intent-reasoning-steps {
   padding: 5px 10px 7px !important;
   border-top-color: rgba(205, 191, 165, .40) !important;
 }
-html[data-skin="ink"] .intent-reasoning-step {
-  padding: 3px 0 !important;
-}
-html[data-skin="ink"] .intent-reasoning-summary {
+html[data-skin="ink"] .intent-reasoning-step-detail {
   font-size: 12px !important;
   color: var(--skin-muted-strong) !important;
-}
-html[data-skin="ink"] .intent-reasoning-decision {
-  color: #8e5d31 !important;
 }
 /* ═══════════════════════════════════════════════════════════════
    Readable prose veil.
@@ -2820,9 +2769,6 @@ html[data-skin="ink"] .intent-waiting-surface {
 html[data-skin="ink"] .intent-reasoning-title {
   color: var(--skin-accent) !important;
 }
-html[data-skin="ink"] .intent-reasoning-decision {
-  color: #4b635b !important;
-}
 
 html[data-skin="ink"] ::selection {
   background: rgba(93, 119, 110, .18);
@@ -2896,7 +2842,8 @@ html[data-skin="ink"] .session-tab:hover {
 
 html[data-skin="ink"] .intent-reasoning-trace,
 html[data-skin="ink"] .intent-waiting-surface {
-  width: min(100%, 700px) !important;
+  --intent-reasoning-rail: rgba(74, 95, 86, .24);
+  --intent-reasoning-current-bg: rgba(255, 255, 255, .42);
   border: 1px solid rgba(184, 203, 192, .40) !important;
   border-radius: 12px !important;
   background: rgba(237, 243, 239, .58) !important;
@@ -2907,31 +2854,47 @@ html[data-skin="ink"] .intent-waiting-surface {
 }
 html[data-skin="ink"] .intent-reasoning-trace > summary,
 html[data-skin="ink"] .intent-waiting-surface > summary {
-  min-height: 30px !important;
-  padding: 4px 10px !important;
+  min-height: 36px !important;
+  padding: 5px 10px !important;
   background: transparent !important;
 }
 html[data-skin="ink"] .intent-reasoning-title {
-  font-family: Georgia, "Songti SC", "STSong", "Noto Serif SC", SimSun, serif !important;
-  font-size: 12px !important;
-  color: #4b635b !important;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+  color: #24332d !important;
 }
-html[data-skin="ink"] .intent-reasoning-steps {
-  padding: 4px 10px 6px !important;
-  border-top: 1px solid rgba(184, 203, 192, .34) !important;
-}
-html[data-skin="ink"] .intent-reasoning-step {
-  padding: 2px 0 !important;
-}
-html[data-skin="ink"] .intent-reasoning-marker,
-html[data-skin="ink"] .intent-reasoning-summary {
+html[data-skin="ink"] .intent-reasoning-icon {
   color: #4a544e !important;
 }
-html[data-skin="ink"] .intent-reasoning-decision {
-  color: #4b635b !important;
+html[data-skin="ink"] .intent-reasoning-progress {
+  background: rgba(74, 84, 78, .09) !important;
+  color: #4a544e !important;
 }
-html[data-skin="ink"] .intent-reasoning-marker.is-running .intent-reasoning-pulse {
-  background: var(--skin-accent, #5d776e) !important;
+html[data-skin="ink"] .intent-reasoning-steps {
+  padding: 3px 10px 6px !important;
+  border-top: 1px solid rgba(184, 203, 192, .34) !important;
+}
+html[data-skin="ink"] .intent-reasoning-step-title {
+  color: #24332d !important;
+}
+html[data-skin="ink"] .intent-reasoning-step-detail {
+  color: #62736b !important;
+}
+html[data-skin="ink"] .intent-reasoning-step-status.is-completed {
+  background: rgba(74, 108, 90, .12) !important;
+  color: #3b6553 !important;
+}
+html[data-skin="ink"] .intent-reasoning-step-status.is-running {
+  background: rgba(88, 107, 128, .12) !important;
+  color: #4b6177 !important;
+}
+html[data-skin="ink"] .intent-reasoning-step-status.is-failed {
+  background: rgba(139, 70, 63, .10) !important;
+  color: #8a463f !important;
+}
+html[data-skin="ink"] .intent-reasoning-step-divider {
+  background: rgba(74, 95, 86, .24) !important;
 }
 /* ═══════════════════════════════════════════════════════════════
    Streaming reasoning and sent-message geometry fixes.
@@ -3292,7 +3255,6 @@ html[data-skin="ink"] .usage-feedback-model-values code {
 
 html[data-skin="ink"] .message-meta,
 html[data-skin="ink"] .session-tab small,
-html[data-skin="ink"] .intent-reasoning-title,
 html[data-skin="ink"] .image-result-head,
 html[data-skin="ink"] .image-time,
 html[data-skin="ink"] .code-lang,

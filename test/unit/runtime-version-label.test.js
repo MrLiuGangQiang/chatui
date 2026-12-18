@@ -68,4 +68,50 @@ function testSetDisplayedVersionKeepsAnnouncementHeaderInSync() {
 }
 
 
-module.exports = [testVisibleVersionExcludesBuildIdentity, testRuntimeIdentityMismatchNavigatesToBuildAddressedEntryBeforeStartup, testSetDisplayedVersionKeepsAnnouncementHeaderInSync];
+async function testRuntimeFreshnessGuardReloadsMismatchedPageAndFailsOpenOnProbeError() {
+  const source = fs.readFileSync(path.join(__dirname, '../../client/app/runtime.js'), 'utf8');
+  const navigations = [];
+  const windowRef = {
+    location: { replace: value => navigations.push(value) },
+    ChatUIApp: {},
+  };
+  vm.runInNewContext(source, {
+    window: windowRef,
+    document: { querySelectorAll: () => [], getElementById: () => null },
+    setTimeout,
+    console,
+  }, { filename: 'client/app/runtime.js' });
+
+  let probes = 0;
+  const guard = windowRef.ChatUIApp.runtime.createRuntimeFreshnessGuard({
+    checkBuild: async () => {
+      probes += 1;
+      return windowRef.ChatUIApp.runtime.ensureCurrentRuntimeBuild({
+        entryIdentity: { version: '1.10.67', sourceRevision: 'sha256:old-build' },
+        locationRef: windowRef.location,
+        fetchImpl: async () => { throw new Error('runtime service should own identity request'); },
+        runtimeService: {
+          requestRuntimeIdentity: async () => ({
+            version: '1.10.68',
+            gitSha: 'new-sha',
+            sourceRevision: 'sha256:new-build',
+          }),
+        },
+      });
+    },
+  });
+
+  const [first, second] = await Promise.all([guard(), guard()]);
+  assert.strictEqual(first, false, 'a mismatched page must block dispatch while reloading');
+  assert.strictEqual(second, false, 'concurrent dispatch guards must receive the same reloading decision');
+  assert.strictEqual(probes, 1, 'concurrent dispatch checks must share one runtime probe');
+  assert.deepStrictEqual(navigations, ['/__chatui/sha256%3Anew-build']);
+
+  const failingGuard = windowRef.ChatUIApp.runtime.createRuntimeFreshnessGuard({
+    checkBuild: async () => { throw new Error('version endpoint unavailable'); },
+  });
+  assert.strictEqual(await failingGuard(), true, 'a failed version probe must preserve the existing fail-open dispatch path');
+}
+
+
+module.exports = [testVisibleVersionExcludesBuildIdentity, testRuntimeIdentityMismatchNavigatesToBuildAddressedEntryBeforeStartup, testSetDisplayedVersionKeepsAnnouncementHeaderInSync, testRuntimeFreshnessGuardReloadsMismatchedPageAndFailsOpenOnProbeError];

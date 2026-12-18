@@ -1,12 +1,11 @@
 'use strict';
 
-// Design doc v2.7 section 7.1: provider capability negotiation happens before
-// the server creates a Job. The capability registry is the intent-layer fact
-// source; the provider is the execution-layer fact source. When the provider
-// cannot serve the planned operation/roles/arguments and the registry declares
-// an equivalent_alternative, this validator reports the alternative (the
-// confirmation-style replacement must re-run the Intent Gate, never a local
-// field swap). Without an alternative, it fails closed as unsupported.
+// Provider capability negotiation happens before the server creates a Job.
+// The capability registry and the provider are both execution-layer fact
+// sources. When the provider cannot serve the planned operation/roles/arguments
+// and the registry declares an equivalent_alternative, this validator reports
+// the alternative; callers must recompile the execution contract rather than
+// swapping fields locally. Without an alternative, it fails closed.
 
 const capabilityRegistry = require('../../shared/capability-registry');
 

@@ -254,11 +254,22 @@ function testUpstreamErrorDiagnosticsAreSafeAndActionable() {
     job: { payload: { messages: [{ content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,very-secret' } }] }] } },
   });
   assert.deepStrictEqual(summary, {
-    target: 'https://api.example.com/v1/chat/completions',
+    target: '/v1/chat/completions?[redacted]',
     method: 'POST',
     outboundBytes: Buffer.byteLength(body, 'utf8'),
     imageParts: 1,
   });
+}
+
+function testUpstreamRequestSummaryNeverLogsInternalHost() {
+  const summary = summarizeUpstreamRequest('http://127.0.0.1:18765/v1/chat/completions?api_key=secret', {
+    method: 'POST',
+    body: '{}',
+  });
+  assert.strictEqual(summary.target, '/v1/chat/completions?[redacted]');
+  assert.ok(!JSON.stringify(summary).includes('127.0.0.1'));
+  assert.ok(!JSON.stringify(summary).includes('18765'));
+  assert.ok(!JSON.stringify(summary).includes('secret'));
 }
 
 function testSendErrorKeepsLegacyContract() {
@@ -304,6 +315,7 @@ module.exports = [
   testImageProxyResponseLimitRejectsDeclaredAndStreamedOversizeBodies,
   testConnectionLookupRejectsMixedOrReboundPrivateAddresses,
   testUpstreamErrorDiagnosticsAreSafeAndActionable,
+  testUpstreamRequestSummaryNeverLogsInternalHost,
   testSendErrorKeepsLegacyContract,
   testAppErrorHelpersAreSendErrorCompatible,
 ];

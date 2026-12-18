@@ -6,7 +6,7 @@ const displayHistoryWorkflow = require('../../client/app/display-history-workflo
 const imageGenerationService = require('../../client/services/image-generation-service');
 const imageResultReconciliation = require('../../client/app/image-result-reconciliation');
 const imageWorkflow = require('../../client/app/image-workflow');
-const routeService = require('../../client/services/route-service');
+const directImageRoute = require('../../client/core/direct-image-route');
 const sessionPersistence = require('../../client/app/session-persistence');
 
 function durableImageContext(ref = 'indexeddb://generated-refresh-result') {
@@ -71,7 +71,7 @@ async function testImageCompletionCommitsIntoLatestCanonicalArrayAfterSessionRes
     if (options.imageContext !== undefined) item.imageContext = options.imageContext;
   }
 
-  const route = routeService.createExplicitTextToImageRoute('draw a blue lighthouse');
+  const route = directImageRoute.createExplicitTextToImageRoute('draw a blue lighthouse');
   const workflow = imageWorkflow.createImageWorkflow({
     state,
     window: {
@@ -226,7 +226,7 @@ async function testLiveNodeDetachedDuringCanonicalSaveFallsBackToCanonicalRender
     if (options.imageContext !== undefined) item.imageContext = options.imageContext;
   }
 
-  const route = routeService.createExplicitTextToImageRoute('draw a blue lighthouse');
+  const route = directImageRoute.createExplicitTextToImageRoute('draw a blue lighthouse');
   const workflow = imageWorkflow.createImageWorkflow({
     state,
     window: {

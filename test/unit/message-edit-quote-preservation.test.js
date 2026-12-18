@@ -132,7 +132,7 @@ function testEditQuoteRestorationIsWiredThroughSubmitAndSessionState() {
   assert.ok(app.includes('state.editingQuoteContext=String(e?.dataset?.quoteContext'), 'edit must capture the original quote');
   assert.ok(submit.includes('state.editingQuoteContext?parseContextValue(state.editingQuoteContext):null'),
     'submit must restore the original quote while editing');
-  assert.ok(submit.includes('state.editingIndex=null,state.editingNode=null,state.editingQuoteContext=""'),
+  assert.match(submit, /state\.editingIndex=null;\s*state\.editingNode=null;\s*state\.editingQuoteContext="";/,
     'submit must clear the captured edit quote when the edit completes');
   assert.ok(sessionUi.includes('state.editingQuoteContext = "";'), 'session switches must clear the captured edit quote');
 }

@@ -159,6 +159,9 @@ async function testMcpInitializeAndToolsListExposeCompleteUsageSurface() {
     'usage_submit_feedback',
   ]);
   const rankingTool = tools.find(tool => tool.name === 'usage_get_rankings');
+  const feedbackTool = tools.find(tool => tool.name === 'usage_submit_feedback');
+  assert.ok(feedbackTool.inputSchema.properties.chat_model);
+  assert.strictEqual(Object.hasOwn(feedbackTool.inputSchema.properties, 'route_model'), false, 'retired route_model feedback input must not be exposed');
   assert.deepStrictEqual(rankingTool.inputSchema.properties.range.enum, PERSONAL_RANGES);
   for (const name of ['usage_get_department_summary', 'usage_get_department_ranking', 'usage_get_department_users', 'usage_get_department_by_name', 'usage_export_department']) {
     const tool = tools.find(item => item.name === name);
@@ -412,7 +415,6 @@ async function testMcpFeedbackUsesSharedReviewBeforeDelivery() {
     problem_description: '点击发送后没有出现消息。',
     reproduction_description: '在输入框输入文字后点击发送。',
     expected_result: '消息应该立即出现在会话中。',
-    route_model: 'route-test',
   };
   const accepted = await invokeMcp({
     jsonrpc: '2.0', id: 40, method: 'tools/call',
@@ -424,7 +426,7 @@ async function testMcpFeedbackUsesSharedReviewBeforeDelivery() {
   assert.match(calls[0][1], /【问题描述】/);
   assert.match(calls[0][1], /【复现描述】/);
   assert.match(calls[0][1], /【期望结果】/);
-  assert.deepStrictEqual(calls[1][2], { username: '测试用户', routeModel: 'route-test', chatModel: 'gpt-test' });
+  assert.deepStrictEqual(calls[1][2], { username: '测试用户', chatModel: 'gpt-test' });
 
   const manualModelCalls = [];
   const manualModel = await invokeMcp({
@@ -448,7 +450,7 @@ async function testMcpFeedbackUsesSharedReviewBeforeDelivery() {
   });
   assert.strictEqual(JSON.parse(toolText(manualModel)).chat_model, 'manual-review-model');
   assert.deepStrictEqual(manualModelCalls[0][2], { apiKey: 'sk-user', model: 'manual-review-model' });
-  assert.deepStrictEqual(manualModelCalls[1][2], { username: '测试用户', routeModel: 'route-test', chatModel: 'manual-review-model' });
+  assert.deepStrictEqual(manualModelCalls[1][2], { username: '测试用户', chatModel: 'manual-review-model' });
 
   let rejectedSends = 0;
   const rejected = await invokeMcp({

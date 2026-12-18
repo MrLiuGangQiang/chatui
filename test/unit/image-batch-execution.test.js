@@ -113,23 +113,27 @@ function testImageWorkflowCarriesBatchCoordinationFlags() {
     'the single-image executor must no longer carry the browser-side batch fan-out branch');
 }
 
-function testSubmitWorkflowDelegatesBatchToServerEndpoint() {
+function testLegacyBatchWorkflowRemainsRecoverableWithoutSubmitDispatch() {
   const submitWorkflow = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
   const regenerateWorkflow = fs.readFileSync(path.join(__dirname, '../../client/app/regenerate-workflow.js'), 'utf8');
   const batchWorkflow = fs.readFileSync(path.join(__dirname, '../../client/app/image-batch-workflow.js'), 'utf8');
   const jobService = fs.readFileSync(path.join(__dirname, '../../client/services/job-service.js'), 'utf8');
   const composition = fs.readFileSync(path.join(__dirname, '../../client/services/composition.js'), 'utf8');
 
-  assert.ok(submitWorkflow.includes('await sendImageBatch(sessionId,{items:compiledBatch.items.map'),
-    'submit must delegate the whole compiled batch to the new server endpoint');
-  assert.ok(!submitWorkflow.includes('Promise.allSettled(batchChildren)'),
-    'submit must not fan out individual image jobs from the browser anymore');
-  assert.ok(submitWorkflow.includes('batchParent,responseIndex,userMessageId:userMessageIdentity?.id||"",turnId:userMessageIdentity?.turnId||"",clarificationReplay'),
-    'the shared parent card and clarification replay must pass into the server batch workflow');
+  assert.ok(!submitWorkflow.includes('sendImageBatch('),
+    'ordinary submit must no longer dispatch the retired image-planning batch path');
+  assert.ok(!submitWorkflow.includes('clarificationReplay'),
+    'ordinary submit must not retain legacy clarification replay state');
+  assert.ok(submitWorkflow.includes('jobKind:"agent"'),
+    'ordinary submit must hand off only an Agent job');
   assert.ok(regenerateWorkflow.includes('submitWorkflow.onSubmit({preventDefault(){}},{promptOverride:s})'),
-    'regenerate must reach the single server batch endpoint through the unified submit pipeline');
+    'regenerate must delegate ordinary work to the unified Agent submit pipeline');
   assert.ok(!regenerateWorkflow.includes('sendImageBatch('),
-    'regenerate must not call the batch endpoint independently anymore');
+    'regenerate must not call the batch endpoint independently');
+  assert.ok(batchWorkflow.includes('startImageBatchJob({'),
+    'the historical batch workflow remains available to resume existing server batch jobs');
+  assert.ok(batchWorkflow.includes('getImageBatchJob({'),
+    'existing batch jobs can still be polled after refresh');
   assert.ok(jobService.includes("url: '/api/image-batches'"), 'the client job service must expose the single batch endpoint');
   assert.ok(jobService.includes('async function getImageBatchJob'), 'the client must poll the parent batch job');
   assert.ok(jobService.includes('async function disposeImageBatchJob'), 'the client must dispose the completed server parent batch');
@@ -142,5 +146,5 @@ module.exports = [
   testExecutableImageBatchAcceptsGenerationAndMediaChildren,
   testSerialCommitQueueSerializesConcurrentResultCommits,
   testImageWorkflowCarriesBatchCoordinationFlags,
-  testSubmitWorkflowDelegatesBatchToServerEndpoint,
+  testLegacyBatchWorkflowRemainsRecoverableWithoutSubmitDispatch,
 ];

@@ -8,9 +8,8 @@
     if (!deps.state) throw new Error('state is required');
     const submitHelpers = root?.ChatUISubmitWorkflowHelpers
       || (typeof require === 'function' ? require('./submit-workflow.helpers') : {});
-    const routeUtils = root?.ChatUIRouteService
-      || root?.ChatUIServices?.route
-      || (typeof require === 'function' ? require('../services/route-service') : {});
+    const directImageRoute = root?.[Symbol.for('chatui.module-registry.v1')]?.get('directImageRoute')
+      || (typeof require === 'function' ? require('../core/direct-image-route') : {});
     const {
       state, isSessionBusy, findPreviousUserMessageNode, toast, ensureActiveRun,
       resetMessageActionStates, prepareRegeneratedResponse, getUserAttachmentContextFromNode,
@@ -21,6 +20,9 @@
       replaceSessionMessages, updateMessage,
     } = deps;
     const window = root;
+    const runtimeGuard = typeof deps.ensureRuntimeCurrent === 'function'
+      ? deps.ensureRuntimeCurrent
+      : async () => true;
     const taskEvents = deps.taskEvents || root?.ChatUICore?.taskState?.TASK_EVENTS || {};
     const jobLifecycle = deps.jobLifecycle || root?.ChatUIAppJobWorkflow || {};
     const replacementApi = deps.messageReplacement
@@ -41,20 +43,6 @@
         await new Promise(resolve => setTimeoutRef(resolve, stopWaitPollMs));
       }
       return !isSessionBusy(sessionId);
-    }
-
-    // A choice-less image/file slot is a missing-resource dead end, not an
-    // ambiguous user choice. Replaying it only redraws the same question;
-    // retry through submit so the current candidate catalog can resolve it.
-    function pendingClarificationNeedsResourceRetry(pending = null) {
-      const slots = Array.isArray(pending?.routeInfo?.clarificationSlots)
-        ? pending.routeInfo.clarificationSlots
-        : [];
-      return slots.some(slot => {
-        const type = String(slot?.type || '').trim();
-        const choices = Array.isArray(slot?.choices) ? slot.choices : [];
-        return (type === 'image' || type === 'file') && choices.length === 0;
-      });
     }
 
     function createRegenerateTask({ sessionId, run, readPending }) {
@@ -169,12 +157,13 @@
     }
 
     async function forceImageFromUserMessage(e){
+      if(!(await runtimeGuard()))return;
       if(isSessionBusy(state.activeSessionId))return;
       const t=((e?.__chatuiRawText??e?.dataset.rawText)||"").trim();
       if(!t)return void toast("找不到这条消息内容，无法强制生图");
       let turn=replacementApi.resolveUserMessageTurn?.(state.messages,e?.dataset?.messageIndex,{rawText:t})||null,s=turn?.userIndex;
       if(!Number.isInteger(s)||s<0)return void toast("找不到这条消息上下文，无法强制生图");
-      turn=replacementApi.ensureAssistantReplacementSlot?.(state.messages,turn,{responseIndex:String(turn.assistantIndex),replacing:!0})||turn;const n=turn.assistantIndex,a=state.activeSessionId,i=ensureActiveRun(a),o=e.nextElementSibling&&(e.nextElementSibling.classList?.contains("assistant")||e.nextElementSibling.classList?.contains("error"))?e.nextElementSibling:null,r=e.querySelector(".force-image-btn"),clarificationApi=root?.ChatUIServices?.clarification||root?.ChatUIClarificationService||{},replay=clarificationApi.normalizeClarificationReplay?.(state.messages?.[s]?.clarificationReplay)||clarificationApi.normalizeClarificationReplay?.(state.messages?.[n]?.clarificationReplay)||null,replayPrompt=replay?.resolvedInput||t;
+      turn=replacementApi.ensureAssistantReplacementSlot?.(state.messages,turn,{responseIndex:String(turn.assistantIndex),replacing:!0})||turn;const n=turn.assistantIndex,a=state.activeSessionId,i=ensureActiveRun(a),o=e.nextElementSibling&&(e.nextElementSibling.classList?.contains("assistant")||e.nextElementSibling.classList?.contains("error"))?e.nextElementSibling:null,r=e.querySelector(".force-image-btn"),replayPrompt=t;
       resetMessageActionStates(o||e);r&&(r.classList.add("refreshing"),r.disabled=!0);
       const l=prepareRegeneratedResponse(e,o,a,n,executionStatus.operationStatusText?.("text_to_image","prepare")||"正在准备图片生成参数"),startedAt=Date.now();
       const task=createRegenerateTask({sessionId:a,run:i,readPending:()=>({promptText:replayPrompt,rawPromptText:t,submitMode:"image",messageIndex:s,responseIndex:n,liveItemId:l.liveItem?.id||"",userDisplayItemId:e?.dataset?.displayItemId||e?.__displayItem?.id||"",imageContext:e?.dataset?.imageContext||e?.__displayItem?.imageContext||"",attachmentContext:e?.dataset?.attachmentContext||e?.__displayItem?.attachmentContext||"",requestBaseMessages:state.messages.slice(0,s),regenerate:!0,replaceAssistantIndex:n,startedAt})});
@@ -182,72 +171,30 @@
         task.accept({capture:!0});
         if(i.stopped||i.abortController?.signal?.aborted)return;
         task.captured();task.routing();
-        // 强制生图是显式用户覆盖：不做意图识别/路由判断，直接把当前内容作为
-        // text_to_image 提示词构造可执行路由。
-        const forcedImageRoute=typeof routeUtils.createExplicitTextToImageRoute==='function'
-          ? routeUtils.createExplicitTextToImageRoute(replayPrompt)
+        // 强制生图是显式用户覆盖：直接把当前内容编译为可执行的
+        // text_to_image 合同。
+        const forcedImageRoute=typeof directImageRoute.createExplicitTextToImageRoute==='function'
+          ? directImageRoute.createExplicitTextToImageRoute(replayPrompt)
           : null;
-        const routeInfo=forcedImageRoute;
-        if(routeUtils.isRouteDispatchable?.(routeInfo)!==!0
-            || routeInfo?.dispatchContract?.operation!=='text_to_image'){
+        if(directImageRoute.isRouteDispatchable?.(forcedImageRoute)!==!0
+            || forcedImageRoute?.dispatchContract?.operation!=='text_to_image'){
           const err=new Error("强制生图失败，请重试；如果仍失败，请重新描述图片内容。");
           err.code="FORCED_IMAGE_ROUTE_NOT_READY";
           throw err;
         }
-        if(warnMissingModel(routeInfo.mode,!0)){task.fail(new Error("missing image model"));return void l.node?.remove()}
+        if(warnMissingModel(forcedImageRoute.mode,!0)){task.fail(new Error("missing image model"));return void l.node?.remove()}
         const executionPools=submitHelpers.buildExecutionResourcePools({current:[],quoted:[],history:[],context:[]},{isImageFile,messages:state.messages||[]});
-        const executionMedia=submitHelpers.projectRouteExecutionMedia(routeInfo,executionPools);
-        const imagePrompt=String(routeInfo.contextualImagePrompt||replayPrompt).trim();
-        updateModeUi(routeInfo.mode,state.autoMode);
+        const executionMedia=submitHelpers.projectRouteExecutionMedia(forcedImageRoute,executionPools);
+        const imagePrompt=String(forcedImageRoute.contextualImagePrompt||replayPrompt).trim();
+        updateModeUi(forcedImageRoute.mode,state.autoMode);
         const jobId=task.prepareHandoff("image",makeClientImageJobId?.());
-        await sendImage(imagePrompt,{loadingNode:l.node,attachments:executionMedia.imageInputs,maskAttachments:executionMedia.masks,executionMedia,dispatchContract:routeInfo.dispatchContract,routePrompt:imagePrompt,originalPrompt:replayPrompt,resolvedGoal:routeInfo.resolvedImageGoal||imagePrompt,taskState:routeInfo.imageTaskState||null,clarificationReplay:replay,sessionId:a,userAlreadyAdded:!0,liveItem:l.liveItem,replaceAssistantIndex:n,submissionId:task.submissionId,clientJobId:jobId,onDurableHandoff:()=>task.commitHandoff(),onInterfaceCompleted:completion=>task.interfaceCompleted(completion)});
+        await sendImage(imagePrompt,{loadingNode:l.node,attachments:executionMedia.imageInputs,maskAttachments:executionMedia.masks,executionMedia,dispatchContract:forcedImageRoute.dispatchContract,routePrompt:imagePrompt,originalPrompt:replayPrompt,resolvedGoal:forcedImageRoute.resolvedImageGoal||imagePrompt,taskState:forcedImageRoute.imageTaskState||null,sessionId:a,userAlreadyAdded:!0,liveItem:l.liveItem,replaceAssistantIndex:n,submissionId:task.submissionId,clientJobId:jobId,onDurableHandoff:()=>task.commitHandoff(),onInterfaceCompleted:completion=>task.interfaceCompleted(completion)});
         task.complete()
       }catch(t){const failure=task.fail(t);failure.preserve||failure.terminalBeforeError||failure.cancelled||i.stopped||"AbortError"===t?.name||showRunError(a,t,l.liveItem,l.node)}finally{task.stopped(),resetActionButtonState(r),finishSessionTask(a,{run:i}),updateResumeStreamButton()}
     }
 
-    function replayPendingClarification(node,{sessionId,userText,assistantIndex}={}){
-      const clarificationApi=root?.ChatUIServices?.clarification||root?.ChatUIClarificationService;
-      const session=state.sessions?.find(item=>item?.id===sessionId);
-      const rawPending=session?.pendingClarification;
-      const pending=clarificationApi?.normalizePendingClarification?.(rawPending)||null;
-      if(session&&pending&&String(rawPending?.id||"")!==String(pending.id||"")){session.pendingClarification=pending;root?.saveSessionsMeta?.()}
-      const assistantMessage=Array.isArray(state.messages)?state.messages[assistantIndex]:null;
-      if(!clarificationApi?.matchesPendingClarificationMessage?.(pending,{message:assistantMessage,userText}))return!1;
-      const routeInfo=clarificationApi.pendingClarificationRouteInfo?.(pending);
-      if(!routeInfo)return!1;
-      const presentationApi=root?.ChatUIApp?.appContext?.getWorkflowModule?.("clarificationPresentation");
-      let quotedImageContext=null;
-      try{
-        const quote="string"===typeof pending.sourceQuoteContext?JSON.parse(pending.sourceQuoteContext):pending.sourceQuoteContext;
-        quotedImageContext=quote?.imageContext||quote?.image_context||null
-      }catch{}
-      const question=String(routeInfo.clarificationQuestion||pending.clarificationText||"请补充完成当前任务所需的信息后继续。").trim();
-      const presentation=presentationApi?.buildClarificationPresentation?.(routeInfo,{
-        messages:state.messages||[],lastGeneratedImage:session?.lastGeneratedImage||null,
-        currentImageContext:pending.sourceImageContext||null,quotedImageContext,
-      })||{html:""};
-      const clarificationHtml=String(presentation.html||""),displayContent=clarificationHtml||question,clarificationId=String(pending.id||"");
-      resetMessageActionStates(node);
-      if(node?.isConnected){
-        if(typeof root?.updateMessage==="function")root.updateMessage(node,displayContent,{html:!!clarificationHtml,rawText:question,responseIndex:assistantIndex});
-        else if(node.querySelector?.(".content"))node.querySelector(".content").textContent=question;
-        clarificationId&&(node.dataset.clarificationId=clarificationId)
-      }
-      const assistant={...assistantMessage,role:"assistant",content:question,rawText:question,responseIndex:assistantIndex,...clarificationHtml?{html:clarificationHtml}:{},...clarificationId?{clarificationId}:{}};
-      if(Array.isArray(state.messages))state.messages[assistantIndex]=assistant;
-      if(session){
-        session.pendingClarification=pending;
-        session.messages=Array.isArray(state.messages)?state.messages.slice():session.messages||[];
-        const liveItem=node?.__displayItem||((session.display||[]).find(item=>item?.id&&item.id===node?.dataset?.displayItemId)||null);
-        if(liveItem){liveItem.role="assistant";liveItem.content=displayContent;liveItem.rawText=question;liveItem.html=clarificationHtml;liveItem.pending=!1;liveItem.responseIndex=String(assistantIndex);clarificationId&&(liveItem.clarificationId=clarificationId)}
-        if(typeof replaceSessionMessages==="function")replaceSessionMessages(sessionId,session.messages,{display:session.display||[],pendingClarification:pending,lastGeneratedImage:session.lastGeneratedImage||null});
-        else {root?.persistSessionDisplay?.(sessionId);root?.saveSessionMessages?.(sessionId,session.messages)}
-        root?.saveSessionsMeta?.()
-      }
-      return!0
-    }
-
     async function regenerateAssistantMessage(e){
+      if(!(await runtimeGuard()))return;
       const activeSessionId=state.activeSessionId;
       if(isSessionBusy(activeSessionId)){
         const phase=state.taskStates?.get?.(activeSessionId)?.phase||"";
@@ -259,27 +206,16 @@
       }
       const t=findPreviousUserMessageNode(e),s=((t?.__chatuiRawText??t?.dataset.rawText)||"").trim();
       if(!s)return void toast("找不到上一条提示词，无法重新生成");
-      let turn=replacementApi.resolveUserMessageTurn?.(state.messages,t?.dataset?.messageIndex,{rawText:s})||null,n=turn?.userIndex;if(!Number.isInteger(n)||n<0)return void toast("找不到这条消息上下文，无法重新生成");
-      const a=turn.assistantIndex,l=state.activeSessionId,session=state.sessions?.find(item=>item?.id===l),clarificationApi=root?.ChatUIServices?.clarification||root?.ChatUIClarificationService||{};
-      const pendingClarification=clarificationApi.normalizePendingClarification?.(session?.pendingClarification)||null;
-      const replayPending=!!clarificationApi.matchesPendingClarificationMessage?.(pendingClarification,{message:state.messages?.[a],userText:s});
-      const retryMissingResource=replayPending&&pendingClarificationNeedsResourceRetry(pendingClarification);
-      if(replayPending&&!retryMissingResource){
-        const replayStatus=executionStatus.routeStageText?.("reading_context")||"正在读取当前对话上下文",replayHtml=typeof deps.pendingFeedbackHtml==="function"?deps.pendingFeedbackHtml(replayStatus):replayStatus;
-        resetMessageActionStates(e);
-        if(e?.dataset){delete e.dataset.imageContext;delete e.dataset.attachmentContext;delete e.dataset.jobId}
-        updateMessage?.(e,replayHtml,{html:!0,rawText:replayStatus,skipSave:!0,noScroll:!0,responseIndex:a,preserveLiveMedia:!1});
-        await replayPendingClarification(e,{sessionId:l,userText:s,assistantIndex:a});return
-      }
+      const turn=replacementApi.resolveUserMessageTurn?.(state.messages,t?.dataset?.messageIndex,{rawText:s})||null,n=turn?.userIndex;
+      if(!Number.isInteger(n)||n<0)return void toast("找不到这条消息上下文，无法重新生成");
       const submitWorkflow=getSubmitWorkflow();
       if(typeof submitWorkflow?.onSubmit!=="function"){
         const failure=new Error("统一提交工作流不可用，请刷新页面后重试");
         failure.code="REGENERATE_SUBMIT_WORKFLOW_UNAVAILABLE";
         throw failure
       }
-      // Regeneration is the edit/resend pipeline with the original text. Prepare the
-      // same editing state editUserMessage prepares, then let submitWorkflow.runSubmit
-      // own preflight, routing, resource pools, dispatch, replacement, and task lifecycle.
+      // Regeneration is the edit/resend pipeline with the original text. Let the
+      // single Agent submit workflow own preflight, attachments, replacement, and task lifecycle.
       state.editingNode?.classList.remove("editing");
       state.editingIndex=n;
       state.editingNode=t;

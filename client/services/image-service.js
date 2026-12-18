@@ -52,25 +52,83 @@ function imageBase64FromItem(rawItem = {}) {
   return nestedImageValue(rawItem, ['b64_json', 'image_base64', 'base64', 'data']);
 }
 
-function imageMimeType(rawItem = {}) {
-  const explicit = nestedImageValue(rawItem, ['mime_type', 'mimeType', 'media_type', 'content_type', 'contentType', 'type']);
-  return /^image\/[a-z0-9.+-]+$/i.test(explicit) ? explicit.toLowerCase() : 'image/png';
+const IMAGE_MIME_PATTERN = /^image\/[a-z0-9][a-z0-9.+-]*$/i;
+
+function normalizeImageMime(value = '') {
+  const mime = String(value || '').split(';')[0].trim().toLowerCase().replace(/^image\/jpg$/, 'image/jpeg');
+  return IMAGE_MIME_PATTERN.test(mime) ? mime : '';
 }
 
-function imageDataUrlFromBase64(value, mimeType = 'image/png') {
+function imageMimeFromDataUrl(value = '') {
+  const match = /^data:([^;,]+)(?:;[^,]*)?,/i.exec(String(value || '').trim());
+  return match ? normalizeImageMime(match[1]) : '';
+}
+
+function decodeBase64Prefix(value = '', maxBytes = 16) {
+  const compact = String(value || '').replace(/\s+/g, '');
+  if (!compact || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact) || compact.length % 4 === 1) return new Uint8Array();
+  const prefixLength = Math.min(compact.length, Math.ceil(maxBytes / 3) * 4);
+  const prefix = compact.slice(0, prefixLength);
+  try {
+    if (typeof Buffer !== 'undefined') {
+      return new Uint8Array(Buffer.from(prefix, 'base64')).subarray(0, maxBytes);
+    }
+    if (typeof atob === 'function') {
+      const binary = atob(prefix);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      return bytes.subarray(0, maxBytes);
+    }
+  } catch {}
+  return new Uint8Array();
+}
+
+function imageMimeFromBase64(value = '') {
+  const raw = String(value || '').trim();
+  if (/^data:/i.test(raw)) return imageMimeFromDataUrl(raw);
+  const bytes = decodeBase64Prefix(raw, 16);
+  if (bytes.length >= 8
+    && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+    && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 12
+    && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return 'image/webp';
+  }
+  if (bytes.length >= 6) {
+    const header = String.fromCharCode(...bytes.subarray(0, 6));
+    if (header === 'GIF87a' || header === 'GIF89a') return 'image/gif';
+  }
+  return '';
+}
+
+function imageMimeType(rawItem = {}) {
+  return normalizeImageMime(nestedImageValue(rawItem, ['mime_type', 'mimeType', 'media_type', 'content_type', 'contentType', 'type']));
+}
+
+function imageDataUrlFromBase64(value, mimeType = '') {
   const encoded = stringValue(value);
   if (!encoded) return '';
   if (/^data:image\//i.test(encoded)) return encoded;
-  return `data:${mimeType};base64,${encoded}`;
+  const mime = normalizeImageMime(mimeType) || imageMimeFromBase64(encoded);
+  if (!mime) return '';
+  return `data:${mime};base64,${encoded.replace(/\s+/g, '')}`;
 }
 
 function imageItemToResult(item) {
-  const rawItem = typeof item === 'string' ? { url: item } : item || {};
+  const rawItem = typeof item === 'string'
+    ? (/^(?:https?:\/\/|data:)/i.test(item) ? { url: item } : { b64_json: item })
+    : item || {};
   const url = imageUrlFromItem(rawItem);
   const b64 = imageBase64FromItem(rawItem);
-  const src = url || imageDataUrlFromBase64(b64, imageMimeType(rawItem));
+  const explicitMime = imageMimeType(rawItem);
+  const src = url || imageDataUrlFromBase64(b64, explicitMime);
+  const mime = explicitMime || imageMimeFromDataUrl(src);
   const revisedPrompt = String(rawItem.revised_prompt || rawItem.revisedPrompt || rawItem.prompt || '').trim();
-  return src ? { src, url, b64, raw: url || '[base64 image]', revisedPrompt } : null;
+  return src ? { src, url, b64, raw: url || '[base64 image]', revisedPrompt, ...(mime ? { mime } : {}) } : null;
 }
 
 function extractImageResult(result) {
@@ -94,6 +152,7 @@ function extractImageResult(result) {
     src: first.src,
     url: first.url,
     b64: first.b64,
+    mime: first.mime || '',
     raw: items.map(item => item.raw).join('\n'),
     images: items,
   };
@@ -117,12 +176,14 @@ async function imageFileToJobPayload(attachment, readFileAsDataURL) {
   if (!String(dataUrl || '').startsWith('data:')) return null;
   const data = String(dataUrl || '').split(',')[1] || '';
   if (!data) return null;
+  const mime = normalizeImageMime(attachment?.type || file?.type || imageMimeFromDataUrl(dataUrl));
+  if (!mime) return null;
   const binding = routeBindingTransportFields(attachment);
   const routeId = String(attachment.routeId || attachment.imageId || attachment.image_id || attachment.id || '').trim();
   const routeReferenceId = String(attachment.routeReferenceId || attachment.referenceId || attachment.reference_id || '').trim();
   return {
-    name: attachment.name || file?.name || 'image.png',
-    type: attachment.type || file?.type || String(dataUrl).match(/^data:([^;,]+)/)?.[1] || 'image/png',
+    name: attachment.name || file?.name || 'image',
+    type: mime,
     data,
     ...binding,
     ...(routeId ? { routeId } : {}),

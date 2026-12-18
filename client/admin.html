@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>ChatUI 管理后台</title>
+  <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
+  <link rel="shortcut icon" href="/favicon.svg?v=2" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles/admin.css?v=1.0.0-admin-mcp-console-16-compact-editor-head" />
+</head>
+<body class="admin-page admin-mode-auth">
+  <div class="admin-shell">
+    <aside class="admin-sidebar" aria-label="管理后台导航">
+      <a class="admin-brand" href="/admin" aria-label="ChatUI 管理后台">
+        <span class="admin-brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M9 3h6v3a2 2 0 0 0 2 2h2v5h-3a2 2 0 0 0-2 2v1H8v-1a2 2 0 0 0-2-2H3V8h2a2 2 0 0 0 2-2V3Z"/><path d="M10 21v-3M14 21v-3"/></svg>
+        </span>
+        <span class="admin-brand-copy"><strong>ChatUI</strong><span>管理后台</span></span>
+      </a>
+      <nav class="admin-nav" aria-label="系统配置">
+        <span class="admin-nav-label">系统配置</span>
+        <a class="admin-nav-item is-active" href="/admin" aria-current="page" aria-label="MCP 服务" title="MCP 服务">
+          <svg class="admin-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span>MCP 服务</span>
+        </a>
+      </nav>
+      <div class="admin-sidebar-footer">
+        <div class="admin-sidebar-account">
+          <div id="adminSidebarUser" class="admin-sidebar-user" hidden>
+            <span id="adminSidebarAvatar" class="admin-sidebar-avatar" aria-hidden="true">A</span>
+            <span class="admin-sidebar-user-copy">
+              <strong id="adminSidebarUsername">管理员</strong>
+              <small id="adminSidebarRole">管理员</small>
+            </span>
+          </div>
+          <button id="adminSidebarLogout" class="admin-sidebar-logout" type="button" hidden aria-label="退出登录" title="退出登录">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4"/><path d="m15 8 4 4-4 4"/><path d="M8 12h11"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+    <div id="adminPage" class="admin-frame">
+      <header class="admin-topbar">
+        <div class="admin-topbar-copy">
+          <span id="adminPageTitle" class="admin-topbar-root">管理后台</span>
+          <span class="admin-topbar-sep" aria-hidden="true">/</span>
+          <strong id="adminTopbarTitle" class="admin-topbar-title">MCP 服务</strong>
+        </div>
+        <div class="admin-topbar-actions">
+          <span class="admin-topbar-badge">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 2.9 8.1 7 10 4.1-1.9 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>管理员</span>
+          </span>
+          <span class="admin-topbar-divider" aria-hidden="true"></span>
+          <a class="admin-toplink" href="/">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5-7 7 7 7"/><path d="M5 12h14"/></svg>
+            <span>返回聊天</span>
+          </a>
+        </div>
+      </header>
+      <main class="admin-main">
+        <div class="admin-auth-brand">
+          <a class="admin-brand" href="/">
+            <span class="admin-brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M9 3h6v3a2 2 0 0 0 2 2h2v5h-3a2 2 0 0 0-2 2v1H8v-1a2 2 0 0 0-2-2H3V8h2a2 2 0 0 0 2-2V3Z"/><path d="M10 21v-3M14 21v-3"/></svg>
+            </span>
+            <span class="admin-brand-copy"><strong>ChatUI</strong><span>管理后台</span></span>
+          </a>
+          <p>系统管理控制台</p>
+        </div>
+        <div id="adminNotice" class="admin-notice" role="status" hidden></div>
+        <div id="adminBody" class="admin-body" aria-live="polite"></div>
+        <footer class="admin-footer">ChatUI 管理后台</footer>
+      </main>
+    </div>
+  </div>
+  <div id="adminToolDrawer" class="admin-drawer" hidden aria-hidden="true">
+    <div class="admin-drawer-backdrop" data-admin-drawer-close></div>
+    <aside class="admin-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="adminToolDrawerTitle">
+      <div id="adminToolDrawerContent" class="admin-drawer-content"></div>
+    </aside>
+  </div>
+  <script src="/client/runtime/module-registry.js?v=1.0.0"></script>
+  <script src="/shared/rich-text.js?v=1.0.0-admin-mcp-console-16-compact-editor-head"></script>
+  <script src="/client/services/admin-service.js?v=1.0.0-admin-mcp-console-16-compact-editor-head"></script>
+  <script src="/client/features/admin/workflow.js?v=1.0.0-admin-mcp-console-16-compact-editor-head"></script>
+</body>
+</html>

@@ -319,6 +319,87 @@ async function testRejectedRemoteAbortKeepsDurableJobForRetry() {
   assert.strictEqual(state.activeRuns.has('session-stop-failed'), false);
   assert.strictEqual(lifecycle.getTaskState('session-stop-failed').phase, taskState.TASK_PHASES.STOPPED);
 }
+
+async function testStopSessionTaskDisposesSuccessfulAbortsWithoutBlocking() {
+  let releaseAbort;
+  const abortGate = new Promise(resolve => { releaseAbort = resolve; });
+  let releaseDispose;
+  const disposeGate = new Promise(resolve => { releaseDispose = resolve; });
+  const run = {
+    token: 'run-stop-dispose',
+    stopped: false,
+    abortController: new AbortController(),
+    jobIds: new Set([
+      'image:imgjob-stop-dispose',
+      'agent:agentjob-stop-dispose',
+      'image_batch:imgbatch-stop-dispose',
+    ]),
+  };
+  const state = {
+    activeRuns: new Map([['session-stop-dispose', run]]),
+    stoppedSessions: new Map(),
+    resumingJobs: new Set(),
+    followingChatJobs: new Set(),
+    followingImageJobs: new Set(),
+    followingAgentJobs: new Set(),
+    taskStates: new Map(),
+  };
+  const calls = [];
+  let finalized = 0;
+  const lifecycle = taskLifecycle.createTaskLifecycle({
+    state,
+    taskState,
+    stopAbortWaitMs: 1000,
+    clearActiveRun: (sessionId, ownedRun) => {
+      if (state.activeRuns.get(sessionId) === ownedRun) state.activeRuns.delete(sessionId);
+    },
+    setSessionBusy: () => {},
+    stop: {
+      getActiveRun: sessionId => state.activeRuns.get(sessionId),
+      ensureActiveRun: () => run,
+      clearPendingSubmit: () => {},
+      abortManagedJob: (kind, jobId) => {
+        calls.push(['abort', kind, jobId]);
+        if (kind === 'agent') return abortGate;
+        if (kind === 'image_batch') return Promise.reject(new Error('abort failed'));
+        return Promise.resolve();
+      },
+      disposeManagedJob: (kind, jobId) => {
+        calls.push(['dispose', kind, jobId]);
+        return kind === 'image' ? disposeGate : Promise.resolve();
+      },
+      markStopping: () => {},
+      finalizeStopped: () => { finalized += 1; },
+    },
+  });
+
+  const events = taskState.TASK_EVENTS;
+  lifecycle.dispatchTaskEvent('session-stop-dispose', { type: events.TASK_ACCEPTED, submissionId: 'submit-stop-dispose' });
+  lifecycle.dispatchTaskEvent('session-stop-dispose', { type: events.ROUTING_STARTED, submissionId: 'submit-stop-dispose' });
+
+  const stopping = lifecycle.stopSessionTask('session-stop-dispose');
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.ok(calls.some(call => call[0] === 'dispose' && call[1] === 'image' && call[2] === 'imgjob-stop-dispose'),
+    'a successful image abort must immediately issue server job disposal');
+  assert.strictEqual(calls.some(call => call[0] === 'dispose' && call[1] === 'agent'), false,
+    'disposal must wait for the remote abort request to succeed');
+  assert.strictEqual(calls.some(call => call[0] === 'dispose' && call[1] === 'image_batch'), false,
+    'a failed abort must keep the durable job available for retry');
+
+  releaseAbort();
+  await stopping;
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.ok(calls.some(call => call[0] === 'dispose' && call[1] === 'agent' && call[2] === 'agentjob-stop-dispose'),
+    'a successful Agent abort must issue server job disposal');
+  assert.strictEqual(calls.some(call => call[0] === 'dispose' && call[1] === 'image_batch'), false,
+    'failed batch abort must not destroy the recoverable parent job');
+  assert.strictEqual(finalized, 1);
+  assert.strictEqual(lifecycle.getTaskState('session-stop-dispose').phase, taskState.TASK_PHASES.STOPPED);
+  releaseDispose();
+}
+
 async function testStopSessionTaskOwnsTheEntireStopBoundary() {
   const run = {
     token: 'run-a',
@@ -877,10 +958,10 @@ function testAllTaskCompletionPathsUseSharedLifecycleFinalizer() {
   const resume = fs.readFileSync(path.join(root, 'client/app/job-resume-workflow.js'), 'utf8');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
-  assert.ok(index.indexOf('task-lifecycle.js?v=1.2.5-interface-completion-projection') < index.indexOf('submit-workflow.js?v=1.5.13-intent-trace'),
+  assert.ok(index.indexOf('client/app/task-lifecycle.js') < index.indexOf('client/app/submit-workflow.js'),
     'the shared lifecycle must load before workflows that emit completion events');
-  assert.ok(submit.includes('finishSessionTask(sessionId,{run,stopSlowNotice:'),
-    'normal submit completion must use the shared lifecycle finalizer');
+  assert.ok(submit.includes('finishSessionTask(sessionId,{run})') && submit.includes('commitTerminalEvent(taskEvents.JOB_COMPLETED_COMMITTED'),
+    'normal submit completion must commit the Agent terminal event before the shared lifecycle finalizer');
   assert.ok(/taskOutcome\s*\?\s*settleSessionTask\(e,\s*\{\s*\.\.\.options/.test(resume)
     && /jobKind:\s*"image"/.test(resume) && /jobKind:\s*"chat"/.test(resume),
     'resumed image and chat terminal outcomes must settle canonical task state through one method');
@@ -900,6 +981,7 @@ module.exports = [
   testRecoveredCompletionSettlesCanonicalBusyProjection,
   testRecoveredCompletionUsesCanonicalIdentityButCleansActualFollowerJob,
   testStopSessionTaskReleasesLocallyWhenRemoteAbortNeverSettles,
+  testStopSessionTaskDisposesSuccessfulAbortsWithoutBlocking,
   testCompletionWithoutSubmissionCannotSettleAMismatchedCurrentJob,
   testRejectedRemoteAbortKeepsDurableJobForRetry,
   testStopSessionTaskOwnsTheEntireStopBoundary,

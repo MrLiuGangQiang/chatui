@@ -231,21 +231,6 @@ function testStoredDescriptionSurvivesAttachmentNormalizationForRouting() {
   assert.deepStrictEqual(stored.labels, ['一只橘色小猫']);
 }
 
-async function testTagDescriptionReachesRouteCandidateLabels() {
-  const directory = require('../../client/services/route-candidates').createRouteCandidateDirectory();
-  const candidate = { type: 'image', index: 1, source: 'history' };
-  const raw = {
-    name: 'image-1.png',
-    description: '一只橘色小猫',
-    labels: ['一只橘色小猫'],
-    semantic_text: '一只橘色小猫 | a cat | 一只橘色小猫',
-  };
-  const label = directory.routeCandidateLabel(candidate, raw);
-  assert.ok(label.includes('一只橘色小猫'), 'route candidate label must surface the tag description');
-  const selection = directory.routeCandidateSelectionText(candidate, raw);
-  assert.ok(selection.includes('一只橘色小猫'), 'route candidate selection text must surface the tag description');
-}
-
 async function testPreviousImageAttachmentsCarryTagAsLabel() {
   const workflow = imageContextWorkflow.createImageContextWorkflow({
     getState: () => ({
@@ -277,6 +262,130 @@ async function testPreviousImageAttachmentsCarryTagAsLabel() {
   assert.strictEqual(attachments[1].label, '一条金毛犬');
 }
 
+
+async function testPreviousImageAttachmentsPreserveGeneratedBatchReferenceId() {
+  const images = Array.from({ length: 5 }, (_, index) => ({
+    imageId: 'img_imgref_generated5_' + (index + 1),
+    src: 'indexeddb://generated-' + (index + 1),
+    filename: 'dog-' + (index + 1) + '.png',
+    updatedAt: 1234,
+  }));
+  const workflow = imageContextWorkflow.createImageContextWorkflow({
+    getState: () => ({
+      activeSessionId: 's1',
+      lastGeneratedImage: {
+        referenceId: 'imgref_generated5',
+        prompt: 'five dogs',
+        updatedAt: 1234,
+        images,
+      },
+      sessions: [{ id: 's1', lastGeneratedImage: null }],
+    }),
+    getActiveSession: () => ({}),
+    normalizeLastGeneratedImage: value => value,
+    findImageReferenceById: () => null,
+    makeImageReferenceId: imageReferences.makeImageReferenceId,
+    parseImageReferenceId: imageReferences.parseImageReferenceId,
+    makeImageItemId: imageReferences.makeImageItemId,
+    normalizeSelectedImageIds: imageReferences.normalizeSelectedImageIds,
+    normalizeImageSelection: imageReferences.normalizeImageSelection,
+    imageRefToFile: async (src, name) => ({ name, type: 'image/png', size: 10 }),
+  });
+  const attachments = await workflow.getPreviousImageAttachments('s1');
+  assert.strictEqual(attachments.length, 5);
+  assert.ok(
+    attachments.every(item => item.referenceId === 'imgref_generated5'),
+    'generated batch referenceId must not be rewritten to imgref_latest',
+  );
+  assert.deepStrictEqual(attachments.map(item => item.sourceIndex), [1, 2, 3, 4, 5]);
+  assert.ok(attachments.every(item => item.updatedAt === 1234));
+}
+
+function testGeneratedEditImageContextIsNotMisclassifiedAsUploaded() {
+  const uploaded = {
+    mode: 'edit_image',
+    target: 'uploaded',
+    referenceId: 'imgref_uploaded_2',
+    updatedAt: 100,
+    attachments: [{ src: 'indexeddb://uploaded-image', type: 'image/png', name: 'uploaded.png', sourceIndex: 1 }],
+  };
+  const generated = {
+    mode: 'edit_image',
+    target: 'previous',
+    referenceId: 'imgref_generated_batch',
+    updatedAt: 200,
+    attachments: [{ src: 'indexeddb://generated-image', type: 'image/png', name: 'generated.png', sourceIndex: 1 }],
+  };
+  const session = {
+    id: 's1',
+    display: [
+      { imageContext: JSON.stringify(uploaded) },
+      { imageContext: JSON.stringify(generated) },
+    ],
+    messages: [],
+  };
+  const workflow = imageContextWorkflow.createImageContextWorkflow({
+    getState: () => ({ activeSessionId: 's1', sessions: [session] }),
+    getActiveSession: () => session,
+    isImageFile: item => String(item.type || '').startsWith('image/'),
+    makeImageReferenceId: imageReferences.makeImageReferenceId,
+    parseImageReferenceId: imageReferences.parseImageReferenceId,
+    makeImageItemId: imageReferences.makeImageItemId,
+    normalizeSelectedImageIds: imageReferences.normalizeSelectedImageIds,
+    normalizeImageSelection: imageReferences.normalizeImageSelection,
+  });
+
+  const latestUploaded = workflow.getLatestUploadedImageContext('s1');
+  assert.strictEqual(latestUploaded?.attachments?.[0]?.src, 'indexeddb://uploaded-image',
+    'a generated edit_image result with target=previous must never be treated as an uploaded image');
+  assert.strictEqual(
+    workflow.getUploadedImageContext('s1', 'imgref_uploaded_999'),
+    null,
+    'an explicit missing uploaded reference must not silently fall back to a different upload',
+  );
+}
+
+function testUploadedImageLookupDoesNotCrossSessionFallback() {
+  const uploaded = {
+    mode: 'edit_image',
+    target: 'uploaded',
+    referenceId: 'imgref_uploaded_1',
+    updatedAt: 100,
+    attachments: [{ src: 'indexeddb://uploaded-image', type: 'image/png', name: 'uploaded.png', sourceIndex: 1 }],
+  };
+  const activeSession = {
+    id: 'active-session',
+    display: [{ imageContext: JSON.stringify(uploaded) }],
+    messages: [],
+  };
+  const workflow = imageContextWorkflow.createImageContextWorkflow({
+    getState: () => ({ activeSessionId: activeSession.id, sessions: [activeSession] }),
+    getActiveSession: () => activeSession,
+    isImageFile: item => String(item.type || '').startsWith('image/'),
+    makeImageReferenceId: imageReferences.makeImageReferenceId,
+    parseImageReferenceId: imageReferences.parseImageReferenceId,
+    makeImageItemId: imageReferences.makeImageItemId,
+    normalizeSelectedImageIds: imageReferences.normalizeSelectedImageIds,
+    normalizeImageSelection: imageReferences.normalizeImageSelection,
+  });
+
+  assert.strictEqual(
+    workflow.getLatestUploadedImageContext('missing-session'),
+    null,
+    'an explicit unknown session must not fall back to another session image context',
+  );
+  assert.strictEqual(
+    workflow.getUploadedImageContext('missing-session'),
+    null,
+    'an explicit unknown session must not fall back to the active session upload',
+  );
+  assert.strictEqual(
+    workflow.getLatestUploadedImageContext(activeSession.id)?.attachments?.[0]?.src,
+    'indexeddb://uploaded-image',
+    'the active session upload must remain readable',
+  );
+}
+
 module.exports = [
   testImageTagMessagesArePromptOnlyWithoutVision,
   testImageTagResponseParsesNumberedChineseLines,
@@ -289,6 +398,8 @@ module.exports = [
   testImageResultHtmlWithoutTagPassKeepsPromptDescription,
   testRestoredImageRenderingNeverShowsStoredDescription,
   testStoredDescriptionSurvivesAttachmentNormalizationForRouting,
-  testTagDescriptionReachesRouteCandidateLabels,
   testPreviousImageAttachmentsCarryTagAsLabel,
+  testPreviousImageAttachmentsPreserveGeneratedBatchReferenceId,
+  testGeneratedEditImageContextIsNotMisclassifiedAsUploaded,
+  testUploadedImageLookupDoesNotCrossSessionFallback,
 ];

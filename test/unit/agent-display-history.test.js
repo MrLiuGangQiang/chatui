@@ -1,0 +1,314 @@
+'use strict';
+
+const assert = require('assert');
+const displayHistory = require('../../client/app/display-history-workflow');
+const formatting = require('../../client/app/formatting');
+const messageRecords = require('../../client/app/message-records');
+const jobWorkflow = require('../../client/app/job-workflow');
+const sessionPersistence = require('../../client/app/session-persistence');
+
+function makeDisplayFixture({ item, node, activeAgentJob, pendingItems = null }) {
+  const session = {
+    id: 'session-agent-display',
+    messages: [{ id: 'user-1', role: 'user', content: '请处理', rawText: '请处理', messageIndex: '0' }],
+    display: item ? [item] : [],
+  };
+  const state = {
+    activeSessionId: session.id,
+    sessions: [session],
+    disposedSessionIds: new Set(),
+    reasoningMode: false,
+  };
+  const calls = { added: 0, updated: [], persisted: 0, cleared: [], scrolled: [] };
+  const nodeList = node ? [node] : [];
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state,
+    document: { getElementById: () => null },
+    $: id => id === 'messages' ? { querySelectorAll: selector => selector === '.message' ? nodeList : [] } : null,
+    getActiveSession: () => session,
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => activeAgentJob,
+    loadPendingSubmit: () => null,
+    isSessionBusy: () => true,
+    getActiveRun: () => ({ stopped: false }),
+    isImagePendingDisplayItem: () => false,
+    isChatStatusText: formatting.isChatStatusText,
+    sessionHasCompletedAssistantForResponse: () => false,
+    clearChatJob: id => calls.cleared.push(id),
+    compactDisplayItems: items => items,
+    persistSessionDisplay: () => { calls.persisted += 1; },
+    pendingFeedbackHtml: formatting.pendingFeedbackHtml,
+    scrollIntentReasoningToCurrent: target => {
+      calls.scrolled.push(target);
+      return true;
+    },
+    makeDisplayItemId: () => 'display-generated',
+    sanitizeStoredDisplayItem: value => value,
+    addDisplayItemNode: newItem => {
+      calls.added += 1;
+      const created = node || { dataset: {}, querySelectorAll: () => [] };
+      created.__displayItem = newItem;
+      if (!nodeList.includes(created)) nodeList.push(created);
+      return created;
+    },
+    insertMessageNodeAtDisplayPosition: () => {},
+    updateMessage: (target, html, options = {}) => {
+      calls.updated.push({ target, html, options });
+      target.dataset.rawText = options.rawText || '';
+    },
+    updateMessageContentLight: (target, value, options = {}) => {
+      calls.updated.push({ target, value, options });
+      target.dataset.rawText = options.rawText || '';
+    },
+    updateReasoning: () => {},
+    reconcileMessageActions: () => {},
+    readMessageMetaText: () => '',
+    addMessage: () => null,
+    messageRecords,
+    renderMarkdown: value => `<p class="agent-md">${formatting.escapeHtml(value)}</p>`,
+    renderUserMessageWithAttachments: value => value,
+    downloadAllImagesButtonHtml: '',
+    imageResultRenderer: images => `<figure class="generated">${images.map(image => `<img src="${image.src}">`).join('')}</figure>`,
+  });
+  return { session, state, calls, workflow };
+}
+
+function testAgentPendingProjectionUsesSafeStatusAndKeepsTrace() {
+  const traceHtml = '<details class="intent-reasoning-trace" open><summary>正在处理你的请求</summary></details>';
+  const item = {
+    id: 'display-agent',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: traceHtml,
+    pending: '1',
+    responseIndex: '1',
+    jobId: 'agentjob-display',
+    outputStarted: false,
+  };
+  const node = {
+    dataset: {
+      displayItemId: item.id,
+      jobId: item.jobId,
+      responseIndex: item.responseIndex,
+      rawText: item.rawText,
+    },
+    querySelectorAll: () => [],
+  };
+  const fixture = makeDisplayFixture({
+    item,
+    node,
+    activeAgentJob: {
+      id: 'agentjob-display',
+      displayItemId: item.id,
+      responseIndex: '1',
+      startedAt: Date.now() - 4000,
+    },
+  });
+
+  fixture.workflow.restorePendingDisplayItems(fixture.session, [item]);
+
+  assert.strictEqual(fixture.session.display.length, 1);
+  assert.strictEqual(item.jobId, 'agentjob-display');
+  assert.strictEqual(item.rawText, '正在处理你的请求');
+  assert.strictEqual(item.html, traceHtml);
+  assert.strictEqual(node.dataset.streamKind, 'chat');
+  assert.strictEqual(node.dataset.outputStarted, undefined);
+  assert.ok(!fixture.calls.updated.some(call => String(call.value || call.html || '').includes('已等待')));
+  assert.ok(fixture.calls.scrolled.includes(node), 'restored pending traces must reveal the current step');
+}
+
+function testAgentPendingProjectionStartsWithSafeWaitingStatus() {
+  const activeAgentJob = {
+    id: 'agentjob-new',
+    displayItemId: 'display-new',
+    responseIndex: '1',
+    startedAt: Date.now() - 3000,
+  };
+  const fixture = makeDisplayFixture({ item: null, node: null, activeAgentJob });
+
+  fixture.workflow.restorePendingDisplayItems(fixture.session, []);
+
+  assert.strictEqual(fixture.session.display.length, 1);
+  const projected = fixture.session.display[0];
+  assert.strictEqual(projected.jobId, 'agentjob-new');
+  assert.strictEqual(projected.rawText, '正在处理你的请求');
+  assert.match(String(projected.html), /pending-feedback/);
+  assert.ok(!String(projected.rawText).includes('已等待'));
+  assert.strictEqual(fixture.calls.added, 1);
+}
+
+function testAgentTextRendersBeforePersistedImageResult() {
+  const imageContext = JSON.stringify({
+    mode: 'image',
+    prompt: '生成一张产品图',
+    referenceId: 'imgref_from_agent',
+    images: [{ src: 'indexeddb://agent-image-1', filename: 'agent.png', referenceId: 'imgref_from_agent' }],
+  });
+  let rendered = null;
+  const session = { id: 'session-render', messages: [], display: [] };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], reasoningMode: false },
+    document: { getElementById: () => null },
+    $: () => ({ querySelectorAll: () => [] }),
+    getActiveSession: () => session,
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => null,
+    compactDisplayItems: items => items,
+    persistSessionDisplay: () => {},
+    pendingFeedbackHtml: formatting.pendingFeedbackHtml,
+    makeDisplayItemId: () => 'display-id',
+    messageRecords,
+    renderMarkdown: value => `<p class="agent-md">${formatting.escapeHtml(value)}</p>`,
+    imageResultRenderer: images => `<figure class="generated">${images.map(image => `<img src="${image.src}">`).join('')}</figure>`,
+    addMessage: (role, html, options) => {
+      rendered = { role, html, options };
+      return { dataset: {}, isConnected: false };
+    },
+    updateReasoning: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    displayItemHasRichMedia: item => /<(?:img|figure)/i.test(String(item?.html || item || '')),
+    renderUserMessageWithAttachments: value => value,
+    downloadAllImagesButtonHtml: '',
+    insertMessageNodeAtDisplayPosition: () => {},
+  });
+
+  const message = {
+    id: 'assistant-agent-image',
+    role: 'assistant',
+    agentText: '已根据要求生成图片。',
+    content: '已根据要求生成图片。',
+    rawText: '已根据要求生成图片。',
+    responseIndex: '1',
+    imageContext,
+    displayItemId: 'display-agent-image',
+  };
+  workflow.renderMessageFromCanonical(session, message, 1);
+
+  assert.ok(rendered);
+  assert.ok(rendered.html.includes('<p class="agent-md">已根据要求生成图片。</p>'));
+  assert.ok(rendered.html.includes('<figure class="generated"><img src="indexeddb://agent-image-1"></figure>'));
+  assert.ok(rendered.options.html);
+}
+
+function testAgentProcessSummaryIsStrippedFromPersistedAssistantHtml() {
+  let rendered = null;
+  const session = { id: 'session-process-summary', messages: [], display: [] };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], reasoningMode: false },
+    document: { getElementById: () => null },
+    $: () => ({ querySelectorAll: () => [] }),
+    getActiveSession: () => session,
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => null,
+    compactDisplayItems: items => items,
+    persistSessionDisplay: () => {},
+    pendingFeedbackHtml: formatting.pendingFeedbackHtml,
+    makeDisplayItemId: () => 'display-id',
+    messageRecords,
+    renderMarkdown: value => `<p class="agent-md">${formatting.escapeHtml(value)}</p>`,
+    imageResultRenderer: images => `<figure class="generated">${images.map(image => `<img src="${image.src}">`).join('')}</figure>`,
+    addMessage: (role, html, options) => {
+      rendered = { role, html, options };
+      return { dataset: {}, isConnected: false };
+    },
+    updateReasoning: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    displayItemHasRichMedia: item => /<(?:img|figure)/i.test(String(item?.html || item || '')),
+    renderUserMessageWithAttachments: value => value,
+    downloadAllImagesButtonHtml: '',
+    insertMessageNodeAtDisplayPosition: () => {},
+  });
+  const processSummary = '<details class="intent-reasoning-trace agent-process-summary is-terminal" data-intent-reasoning="true"><summary>已完成处理</summary><div class="intent-reasoning-steps"></div></details>';
+  const message = {
+    id: 'assistant-process-summary',
+    role: 'assistant',
+    content: '最终回答。',
+    rawText: '最终回答。',
+    html: `${processSummary}<p class="agent-md">最终回答。</p><figure class="generated"><img src="indexeddb://agent-existing"></figure>`,
+    responseIndex: '1',
+  };
+
+  workflow.renderMessageFromCanonical(session, message, 1);
+
+  assert.ok(rendered);
+  assert.strictEqual(rendered.options.html, true, 'rich media must still render from sanitized canonical HTML');
+  assert.ok(!rendered.html.includes('agent-process-summary'), 'legacy process summaries must not render from persisted HTML');
+  assert.ok(rendered.html.includes('最终回答。'));
+  assert.ok(rendered.html.includes('indexeddb://agent-existing'));
+  assert.strictEqual(rendered.options.rawText, '最终回答。', 'copy and raw text must stay limited to the final answer');
+}
+function testStoredAssistantMessageDropsLegacyAgentProcessSummary() {
+  const processSummary = '<details class="intent-reasoning-trace agent-process-summary is-terminal" data-intent-reasoning="true"><summary>已完成处理</summary><div class="intent-reasoning-steps"></div></details>';
+  const cleaned = sessionPersistence.sanitizeStoredMessage({
+    role: 'assistant',
+    content: '最终回答。',
+    rawText: '最终回答。',
+    html: `${processSummary}<p class="agent-md">最终回答。</p>`,
+    presentation: {
+      kind: 'text',
+      displayText: '最终回答。',
+      html: `${processSummary}<p class="agent-md">最终回答。</p>`,
+    },
+  });
+  assert.ok(!cleaned.html.includes('agent-process-summary'), 'stored message HTML must drop legacy process summaries');
+  assert.ok(cleaned.html.includes('最终回答。'));
+  assert.ok(!cleaned.presentation.html.includes('agent-process-summary'), 'stored presentation HTML must drop legacy process summaries');
+  assert.ok(cleaned.presentation.html.includes('最终回答。'));
+}
+function testAgentDisplayOnlyJobIdentitySupportsRecovery() {
+  const values = new Map();
+  const storage = {
+    getItem: key => values.has(key) ? values.get(key) : null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key),
+  };
+  const sessions = [{
+    id: 'session-recovery',
+    messages: [{ id: 'u1', role: 'user', content: '请继续', rawText: '请继续' }],
+    display: [{
+      id: 'display-agent-recovery',
+      role: 'assistant',
+      pending: '1',
+      jobId: 'agentjob-recovery',
+      responseIndex: '1',
+      submissionId: 'submit-recovery',
+      rawText: '正在处理你的请求',
+    }],
+  }];
+  const deps = {
+    storage,
+    sessions,
+    sessionAgentJobKey: id => 'agent:' + id,
+  };
+
+  const recovered = jobWorkflow.loadLatestAgentJob('session-recovery', deps);
+  assert.strictEqual(recovered.id, 'agentjob-recovery');
+  assert.strictEqual(recovered.kind, 'agent');
+  assert.strictEqual(recovered.displayItemId, 'display-agent-recovery');
+  assert.strictEqual(String(recovered.responseIndex), '1');
+  assert.strictEqual(recovered.submissionId, 'submit-recovery');
+
+  storage.setItem('agent:session-recovery', JSON.stringify({
+    id: 'agentjob-recovery',
+    kind: 'agent',
+    prompt: '请继续',
+    startedAt: 123,
+    responseIndex: 1,
+  }));
+  const merged = jobWorkflow.loadLatestAgentJob('session-recovery', deps);
+  assert.strictEqual(merged.prompt, '请继续');
+  assert.strictEqual(merged.displayItemId, 'display-agent-recovery');
+  assert.strictEqual(merged.submissionId, 'submit-recovery');
+}
+
+module.exports = [
+  testAgentDisplayOnlyJobIdentitySupportsRecovery,
+  testAgentPendingProjectionUsesSafeStatusAndKeepsTrace,
+  testAgentPendingProjectionStartsWithSafeWaitingStatus,
+  testAgentTextRendersBeforePersistedImageResult,
+  testAgentProcessSummaryIsStrippedFromPersistedAssistantHtml,
+  testStoredAssistantMessageDropsLegacyAgentProcessSummary,
+];

@@ -2,9 +2,7 @@ const fs = require('fs');
 const path = require('path');
 
 const RELEASE_FILE_PATTERN = /^v(\d+)\.(\d+)\.(\d+)\.md$/i;
-// Keep the v1.10.4 platform-overview baseline inside the served changelog:
-// each new release adds a file, and api-contract.test.js requires the baseline
-// to remain reachable (it fails when a new release pushes it past the cap).
+// Release notes are optional: when docs/releases is absent the API returns an empty list.
 const MAX_RELEASE_FILES = 200;
 const MAX_RELEASE_BYTES = 512 * 1024;
 

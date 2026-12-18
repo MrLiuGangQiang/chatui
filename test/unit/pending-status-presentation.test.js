@@ -3,10 +3,12 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { JSDOM } = require('jsdom');
 const executionStatus = require('../../client/app/execution-status');
 const formatting = require('../../client/app/formatting');
 
 const root = path.join(__dirname, '../..');
+const WAITING_ROW_HEIGHT = 36;
 
 function testPendingStatusRendersOneEscapedAtomicLine() {
   const html = formatting.pendingFeedbackHtml('<img src=x onerror=alert(1)>');
@@ -29,23 +31,6 @@ function testPendingStatusRendersOneEscapedAtomicLine() {
     'every task row must have its own trailing dot animation');
   assert.ok(multiline.includes('任务 1/2：正在生成') && multiline.includes('任务 2/2：等待开始'),
     'multi-task progress must preserve both task texts independently');
-  assert.ok(!html.includes('接收任务'));
-}
-
-function testMultiImagePlanningStatusIsNotOverwrittenByReasoningTrace() {
-  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const routeWorkflow = fs.readFileSync(path.join(root, 'client/app/route-intent-workflow.js'), 'utf8');
-  assert.ok(routeWorkflow.includes('planning_image_tasks'));
-  assert.ok(app.includes('onStage:l,onReasoningTrace:d'), 'reasoning trace updates must not overwrite the concrete route stage');
-  assert.strictEqual(executionStatus.routeStageText('planning_image_tasks'), '正在拆分多个图片任务');
-}
-
-function testHumanizeStatusTextHidesInternalIdentifiers() {
-  assert.strictEqual(executionStatus.humanizeStatusText('intent_critic'), '语义检查');
-  assert.strictEqual(executionStatus.humanizeStatusText('route_intent.v3'), '请求理解结果');
-  const html = formatting.pendingFeedbackHtml('intent_critic');
-  assert.ok(html.includes('语义检查'));
-  assert.ok(!html.includes('intent_critic'));
 }
 
 function testExecutionStatusUsesOperationSpecificLatestState() {
@@ -55,54 +40,428 @@ function testExecutionStatusUsesOperationSpecificLatestState() {
   assert.strictEqual(executionStatus.operationStatusText('multimodal_qa', 'execute'), '正在结合图片和文件分析');
   assert.strictEqual(executionStatus.operationStatusText('image_reference_gen', 'execute'), '正在基于参考图生成图片');
   assert.strictEqual(executionStatus.operationStatusText('edit_image', 'execute'), '正在修改图片');
-  assert.strictEqual(executionStatus.routeStageText('route_ready', { operation: 'file_qa' }), '正在准备文件内容');
+  assert.strictEqual(executionStatus.executionStageText('execution_ready', { operation: 'file_qa' }), '正在准备文件内容');
+  assert.strictEqual(executionStatus.executionStageText('reading_context'), '正在读取当前对话上下文');
   assert.ok(formatting.isChatStatusText('正在比较所选图片'));
   assert.ok(formatting.isChatStatusText('正在基于参考图生成图片… 已等待 12 秒'));
 }
 
-function testPendingStatusAssetsShipWithoutFixedExecutionMap() {
-  const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
-  const flatTheme = fs.readFileSync(path.join(root, 'styles/flat-theme.css'), 'utf8');
-  const submitWorkflow = fs.readFileSync(path.join(root, 'client/app/submit-workflow.js'), 'utf8');
-  const chatWorkflow = fs.readFileSync(path.join(root, 'client/app/chat-workflow.js'), 'utf8');
-  const imageWorkflow = fs.readFileSync(path.join(root, 'client/app/image-workflow.js'), 'utf8');
-  const regenerateWorkflow = fs.readFileSync(path.join(root, 'client/app/regenerate-workflow.js'), 'utf8');
-  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+function testHumanizeStatusTextHidesInternalIdentifiers() {
+  assert.strictEqual(executionStatus.humanizeStatusText('agent_prepare'), '准备上下文');
+  assert.strictEqual(executionStatus.humanizeStatusText('agent_run'), '任务处理');
+  const html = formatting.pendingFeedbackHtml('agent_prepare');
+  assert.ok(html.includes('准备上下文'));
+  assert.ok(!html.includes('agent_prepare'));
+}
 
-  assert.ok(!styles.includes('[data-execution-map]'));
-  assert.ok(!styles.includes('.pending-map-step'));
-  assert.ok(flatTheme.includes('.pending-text{'));
-  assert.ok(flatTheme.includes('text-overflow:ellipsis!important'));
-  assert.ok(flatTheme.includes('white-space:nowrap!important'));
-  assert.ok(flatTheme.includes('.pending-feedback-row{'));
-  assert.ok(flatTheme.includes('.pending-feedback-row .pending-text{'));
-  assert.ok(flatTheme.includes('flex-direction:column!important'));
-  assert.ok(flatTheme.includes('background:transparent!important'));
-  assert.ok(!submitWorkflow.includes('正在执行：路由预检'));
-  assert.ok(!chatWorkflow.includes('正在处理中 请稍后'));
-  assert.ok(!chatWorkflow.includes(String.raw`\u6b63\u5728\u5904\u7406\u4e2d \u8bf7\u7a0d\u540e`));
-  assert.ok(!imageWorkflow.includes('正在处理中 请稍后'));
-  assert.ok(!regenerateWorkflow.includes('正在处理中 请稍后'));
-  assert.ok(!regenerateWorkflow.includes('正在执行：路由预检'));
-  assert.ok(chatWorkflow.includes("operationStatusText?.(executionAuthorization.plan, 'execute')"));
-  assert.ok(imageWorkflow.includes("operationStatusText?.(executionContract, 'execute')"));
-  assert.ok(app.includes('onStage:l'), 'route events must update the current live status in place');
-  assert.ok(!app.includes('setTimeout(()=>l(ROUTE_SLOW_TEXT),10000)'), 'pending status must not be driven by a fixed timer fallback');
-  assert.ok(index.includes('styles.css?v=1.3.5-live-status'));
-  assert.ok(index.includes('flat-theme.css?v=2.2.15-action-lifecycle'));
-  assert.ok(index.includes('execution-status.js?v=1.0.1-stage-text'));
-  assert.ok(index.includes('formatting.js?v=1.2.72-intent-waiting-copy'));
-  assert.ok(index.includes('regenerate-workflow.js?v=1.2.9-intent-first'));
+function testLegacyIntentStatusesAreRemovedFromExecutionStatus() {
+  assert.strictEqual(executionStatus.routeStageText, undefined);
+  assert.strictEqual(executionStatus.emitRouteStage, undefined);
+  for (const retired of [
+    'understanding', 'compiling_shape', 'collecting_resources', 'recognizing_intent',
+    'validating_route', 'repairing_route', 'retrying_route_model', 'planning_multi_tasks',
+    'planning_image_tasks', 'materializing_image_instruction', 'preparing_clarification',
+  ]) {
+    assert.strictEqual(Object.hasOwn(executionStatus.EXECUTION_STAGE_TEXT, retired), false, `${retired} must not remain in execution status`);
+  }
+  for (const retired of ['intent_critic', 'route_repair', 'route_intent', 'route_intent.v3', 'intent_recognition', 'intent_understanding']) {
+    assert.strictEqual(Object.hasOwn(executionStatus.HUMAN_TEXT_MAP, retired), false, `${retired} must not remain in status humanization`);
+  }
+}
+
+function testAgentWaitingPanelRendersOneLineTimelineRows() {
+  const trace = {
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      {
+        id: 'tool-select', stage: 'select_capability', status: 'completed', capability: 'mcp',
+        label: '选择 MCP 服务', serverName: 'AuthineX 工单', toolName: 'mcp_select_server',
+        summary: '已选择能力：AuthineX 工单',
+      },
+      {
+        id: 'tool-query', stage: 'execute_capability', status: 'running', capability: 'mcp',
+        label: '查询工单', serverName: 'AuthineX 工单', toolName: 'query',
+        summary: '正在调用能力：查询工单',
+      },
+    ],
+  };
+  const dom = new JSDOM('<body>' + formatting.intentReasoningHtml(trace).html + '</body>');
+  try {
+    const document = dom.window.document;
+    const header = document.querySelector('.intent-reasoning-trace > summary');
+    const heading = header.querySelector('.intent-reasoning-heading');
+    const icon = heading.querySelector('.intent-reasoning-icon');
+    assert.ok(icon, 'header must render the thinking icon');
+    assert.strictEqual(icon.getAttribute('aria-hidden'), 'true');
+    assert.strictEqual(heading.querySelector('.intent-reasoning-title').textContent, '正在调用 MCP 工具');
+    assert.strictEqual(header.querySelector('.intent-reasoning-progress').textContent, '3 步');
+    for (const obsolete of [
+      '.intent-reasoning-current-detail', '.intent-reasoning-detail', '.intent-reasoning-summary',
+      '.intent-reasoning-status', '.intent-reasoning-capability', '.intent-reasoning-step-head',
+      '.intent-reasoning-step-body',
+    ]) {
+      assert.strictEqual(document.querySelector(obsolete), null, obsolete + ' must be removed');
+    }
+
+    const steps = [...document.querySelectorAll('.intent-reasoning-step')];
+    assert.strictEqual(steps.length, 3);
+    assert.ok(steps.every(step => step.children.length === 2));
+    assert.ok(steps.every(step => step.children[0].classList.contains('intent-reasoning-marker')));
+    assert.ok(steps.every(step => step.children[1].classList.contains('intent-reasoning-step-content')));
+
+    const understanding = steps[0];
+    assert.strictEqual(understanding.querySelector('.intent-reasoning-marker').textContent, '✓');
+    const understandingContent = understanding.querySelector('.intent-reasoning-step-content');
+    assert.strictEqual(understandingContent.children.length, 3,
+      'a stage without capability detail must render status + divider + title on one line');
+    assert.strictEqual(understandingContent.children[0].textContent, '已完成');
+    assert.ok(understandingContent.children[0].classList.contains('intent-reasoning-step-status'));
+    assert.ok(understandingContent.children[0].classList.contains('is-completed'));
+    assert.ok(understandingContent.children[1].classList.contains('intent-reasoning-step-divider'));
+    assert.strictEqual(understandingContent.children[2].textContent, '理解需求');
+    assert.strictEqual(understanding.querySelector('.intent-reasoning-step-detail'), null,
+      'stage copy must not duplicate 理解需求/已完成理解');
+    assert.strictEqual(understanding.getAttribute('aria-label'), '已完成：理解需求');
+
+    const selection = steps[1];
+    assert.strictEqual(selection.querySelector('.intent-reasoning-step-status').textContent, '已完成');
+    assert.strictEqual(selection.querySelector('.intent-reasoning-step-title').textContent, '选择 MCP 服务');
+    assert.strictEqual(selection.querySelector('.intent-reasoning-step-detail').textContent,
+      'MCP · AuthineX 工单 · 工具：mcp_select_server');
+
+    const current = steps[2];
+    assert.ok(current.classList.contains('is-current'));
+    assert.strictEqual(current.dataset.status, 'running');
+    assert.strictEqual(current.dataset.capability, 'mcp');
+    assert.ok(current.querySelector('.intent-reasoning-marker').classList.contains('is-running'));
+    assert.ok(current.querySelector('.intent-reasoning-pulse'));
+    assert.strictEqual(current.querySelector('.intent-reasoning-step-status').textContent, '进行中');
+    assert.ok(current.querySelector('.intent-reasoning-step-status').classList.contains('is-running'));
+    assert.strictEqual(current.querySelector('.intent-reasoning-step-title').textContent, '查询工单');
+    assert.strictEqual(current.querySelector('.intent-reasoning-step-detail').textContent,
+      'MCP · AuthineX 工单 · 工具：query');
+    assert.strictEqual(current.querySelector('.intent-reasoning-step-detail').getAttribute('title'),
+      'MCP · AuthineX 工单 · 工具：query');
+    assert.strictEqual(current.getAttribute('aria-label'),
+      '进行中：查询工单，MCP · AuthineX 工单 · 工具：query');
+    assert.strictEqual((current.textContent.match(/AuthineX 工单/g) || []).length, 1);
+    assert.strictEqual((current.textContent.match(/查询工单/g) || []).length, 1);
+    assert.strictEqual((current.textContent.match(/query/g) || []).length, 1);
+    assert.ok(!current.textContent.includes('正在调用能力'));
+    assert.ok(!current.textContent.includes('MCP：'));
+
+    const variants = [
+      [{ stage: 'execute_capability', status: 'running', capability: 'web_search', label: '联网搜索', toolName: 'web_search', summary: '正在联网搜索' }, '联网搜索', '工具：web_search'],
+      [{ stage: 'execute_capability', status: 'running', capability: 'image', label: '生成图片', toolName: 'image_generate', summary: '正在调用能力：生成图片' }, '生成图片', '图片 · 工具：image_generate'],
+      [{ stage: 'execute_capability', status: 'running', capability: 'image', label: '编辑图片', toolName: 'image_edit', summary: '正在调用能力：编辑图片' }, '编辑图片', '图片 · 工具：image_edit'],
+    ];
+    for (const [step, expectedTitle, expectedDetail] of variants) {
+      const variant = new JSDOM('<body>' + formatting.intentReasoningHtml({ status: 'running', steps: [step] }).html + '</body>');
+      try {
+        const row = variant.window.document.querySelector('.intent-reasoning-step');
+        assert.strictEqual(row.children.length, 2);
+        assert.strictEqual(row.querySelector('.intent-reasoning-step-status').textContent, '进行中');
+        assert.strictEqual(row.querySelector('.intent-reasoning-step-title').textContent, expectedTitle);
+        assert.strictEqual(row.querySelector('.intent-reasoning-step-detail').textContent, expectedDetail);
+      } finally {
+        variant.window.close();
+      }
+    }
+
+    const failedDom = new JSDOM('<body>' + formatting.intentReasoningHtml({
+      status: 'failed',
+      steps: [{
+        stage: 'execute_capability',
+        status: 'failed',
+        capability: 'mcp',
+        label: '删除记录',
+        serverName: 'CRM',
+        toolName: 'delete_record',
+        summary: '能力调用失败，已交回模型处理',
+      }],
+    }).html + '</body>');
+    try {
+      const failed = failedDom.window.document.querySelector('.intent-reasoning-step');
+      assert.ok(failed.classList.contains('is-failed'));
+      assert.strictEqual(failed.querySelector('.intent-reasoning-marker').textContent, '✕');
+      assert.strictEqual(failed.querySelector('.intent-reasoning-step-status').textContent, '未完成');
+      assert.ok(failed.querySelector('.intent-reasoning-step-status').classList.contains('is-failed'));
+      const failedDetail = failed.querySelector('.intent-reasoning-step-detail');
+      assert.strictEqual(
+        failedDetail.textContent,
+        '能力调用失败，已交回模型处理 · MCP · CRM · 工具：delete_record',
+        'failed tool rows must show the failure explanation ahead of tool metadata',
+      );
+      assert.strictEqual(
+        failedDetail.getAttribute('title'),
+        '能力调用失败，已交回模型处理 · MCP · CRM · 工具：delete_record',
+      );
+      assert.strictEqual(
+        failed.getAttribute('aria-label'),
+        '未完成：删除记录，能力调用失败，已交回模型处理 · MCP · CRM · 工具：delete_record',
+      );
+    } finally {
+      failedDom.window.close();
+    }
+
+    const fallback = new JSDOM('<body>' + formatting.intentReasoningHtml({
+      status: 'running', steps: [{ stage: 'execute_capability', status: 'running', summary: '正在调用能力：查询订单' }],
+    }).html + '</body>');
+    try {
+      assert.strictEqual(fallback.window.document.querySelector('.intent-reasoning-step-title').textContent, '调用能力');
+      assert.strictEqual(fallback.window.document.querySelector('.intent-reasoning-step-detail').textContent, '查询订单');
+    } finally {
+      fallback.window.close();
+    }
+
+    assert.match(formatting.intentReasoningHtml({ status: 'ready', steps: [] }).html, /已完成处理/);
+    assert.match(formatting.intentReasoningHtml({ status: 'failed', steps: [] }).html, /处理未完成/);
+    assert.match(formatting.intentReasoningHtml({ status: 'cancelled', steps: [] }).html, /任务已停止/);
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testAgentWaitingPanelScrollsAfterFiveRows() {
+  const makeSteps = count => Array.from({ length: count }, (_, index) => ({
+    id: 'step-' + index,
+    stage: index === count - 1 ? 'execute_capability' : 'understand',
+    status: index === count - 1 ? 'running' : 'completed',
+    capability: index === count - 1 ? 'mcp' : '',
+    serverName: index === count - 1 ? '知识库' : '',
+    label: index === count - 1 ? '检索文档' : '',
+    toolName: index === count - 1 ? 'search_docs' : '',
+    summary: index === count - 1 ? '正在调用能力：检索文档' : '已完成理解',
+  }));
+  const fiveDom = new JSDOM('<body>' + formatting.intentReasoningHtml({ status: 'running', steps: makeSteps(5) }).html + '</body>');
+  const fiveSteps = fiveDom.window.document.querySelector('.intent-reasoning-steps');
+  assert.strictEqual(fiveSteps.classList.contains('is-scrollable'), false);
+  assert.strictEqual(fiveSteps.hasAttribute('tabindex'), false);
+  assert.strictEqual(fiveDom.window.document.querySelectorAll('.intent-reasoning-step').length, 5);
+  fiveDom.window.close();
+
+  const sixDom = new JSDOM('<body>' + formatting.intentReasoningHtml({ status: 'running', steps: makeSteps(6) }).html + '</body>');
+  try {
+    const document = sixDom.window.document;
+    const trace = document.querySelector('.intent-reasoning-trace');
+    const steps = document.querySelector('.intent-reasoning-steps');
+    assert.strictEqual(trace.getAttribute('data-step-count'), '6');
+    assert.strictEqual(steps.classList.contains('is-scrollable'), true);
+    assert.strictEqual(steps.getAttribute('tabindex'), '0');
+    assert.match(steps.getAttribute('aria-label'), /共 6 项/);
+    assert.match(steps.getAttribute('aria-label'), /超过 5 项可滚动查看/);
+    assert.strictEqual(document.querySelectorAll('.intent-reasoning-step').length, 6);
+  } finally {
+    sixDom.window.close();
+  }
+
+  const css = fs.readFileSync(path.join(root, 'styles/calm-theme.css'), 'utf8');
+  const stepsRule = css.match(/\.intent-reasoning-steps\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(stepsRule, /max-height:calc\(var\(--intent-reasoning-row-height\) \* 5 \+ 12px\)/);
+  assert.match(stepsRule, /overflow-y:auto/);
+  assert.match(stepsRule, /padding:3px 10px 6px/);
+  assert.match(css, /--intent-reasoning-row-height:36px/);
+  assert.match(css, /--intent-reasoning-current-bg:color-mix\(in srgb, var\(--chatui-muted, #8a919d\) 6%, transparent\)/);
+  assert.match(css, /\.intent-reasoning-step\s*\{[^}]*min-height:var\(--intent-reasoning-row-height\)/);
+  assert.match(css, /\.intent-reasoning-step\s*\{[^}]*padding:2px 8px!important/);
+  assert.match(css, /\.intent-reasoning-step\.is-current\{background:var\(--intent-reasoning-current-bg\)\}/);
+  assert.ok(!css.includes('.intent-reasoning-step.is-failed.is-current'),
+    'the current row must stay neutral instead of showing a colored background');
+  assert.match(css, /@media \(max-width:640px\)\{\s*\.intent-reasoning-trace,\s*\.intent-waiting-surface\{--intent-reasoning-row-height:38px\}/);
+  assert.ok(!css.includes('.intent-reasoning-status.is-running'));
+  assert.ok(!css.includes('.intent-reasoning-capability'));
+  assert.ok(!css.includes('.intent-reasoning-current-detail'));
+  assert.ok(!css.includes('.intent-reasoning-step-head'));
+  assert.ok(!css.includes('.intent-reasoning-step-body'));
+  const stepRule = css.match(/\.intent-reasoning-step\{([^}]*)\}/)?.[1] || '';
+  assert.match(stepRule, /display:grid!important/);
+  assert.match(stepRule, /grid-template-columns:22px minmax\(0,1fr\)!important/);
+  assert.match(stepRule, /align-items:center!important/);
+  assert.match(stepRule, /column-gap:10px!important/);
+  assert.ok(css.includes('.intent-reasoning-step::before{top:0;bottom:50%}'));
+  assert.ok(css.includes('.intent-reasoning-step::after{top:50%;bottom:0}'));
+  assert.ok(css.includes('.intent-reasoning-step:first-child::before'));
+  assert.ok(css.includes('.intent-reasoning-step:last-child::after'));
+  assert.match(css, /@media \(max-width:420px\)\{\s*\.intent-reasoning-step-status,\s*\.intent-reasoning-step-divider\{display:none\}/,
+    'narrow phones must reserve the row width for the title and capability/tool detail');
+  const contentRule = css.match(/\.intent-reasoning-step-content\{([^}]*)\}/)?.[1] || '';
+  assert.match(contentRule, /display:flex!important/);
+  assert.match(contentRule, /flex-direction:row!important/);
+  assert.match(contentRule, /flex-wrap:nowrap!important/);
+  assert.match(contentRule, /align-items:center/);
+  assert.match(contentRule, /gap:8px/);
+  assert.match(css, /\.intent-reasoning-step-status\.is-completed\{/);
+  assert.match(css, /\.intent-reasoning-step-status\.is-running\{/);
+  assert.match(css, /\.intent-reasoning-step-status\.is-failed\{/);
+  assert.match(css, /\.intent-reasoning-step-divider\{/);
+  const titleRule = css.match(/\.intent-reasoning-step-title\{([^}]*)\}/)?.[1] || '';
+  assert.match(titleRule, /flex:0 0 auto/);
+  assert.match(titleRule, /max-width:100%/);
+  assert.match(titleRule, /white-space:nowrap/);
+  assert.match(titleRule, /overflow:hidden/);
+  assert.match(titleRule, /text-overflow:ellipsis/);
+  const detailRule = css.match(/\.intent-reasoning-step-detail\{([^}]*)\}/)?.[1] || '';
+  assert.match(detailRule, /text-align:right/);
+  assert.match(detailRule, /white-space:nowrap/);
+  assert.match(detailRule, /overflow:hidden/);
+  assert.match(detailRule, /text-overflow:ellipsis/);
+  const markerRule = css.match(/\.intent-reasoning-marker\{([^}]*)\}/)?.[1] || '';
+  assert.match(markerRule, /display:inline-flex/);
+  assert.match(markerRule, /width:22px!important/);
+  assert.match(markerRule, /height:22px/);
+  const runningMarkerRule = css.match(/\.intent-reasoning-marker\.is-running\{([^}]*)\}/)?.[1] || '';
+  assert.doesNotMatch(runningMarkerRule, /align-self:stretch/);
+}
+
+function createAutoScrollDom(markup) {
+  const dom = new JSDOM(markup);
+  const proto = dom.window.HTMLElement.prototype;
+  Object.defineProperty(proto, 'scrollHeight', {
+    configurable: true,
+    get() {
+      if (!this.classList?.contains('intent-reasoning-steps')) return 0;
+      if (!this.classList.contains('is-scrollable')) return 100;
+      return this.children.length * WAITING_ROW_HEIGHT;
+    },
+  });
+  Object.defineProperty(proto, 'clientHeight', {
+    configurable: true,
+    get() { return this.classList?.contains('intent-reasoning-steps') ? WAITING_ROW_HEIGHT * 5 + 12 : 0; },
+  });
+  Object.defineProperty(proto, 'offsetTop', {
+    configurable: true,
+    get() {
+      const step = this.closest?.('.intent-reasoning-step');
+      if (!step?.parentNode) return 0;
+      return Math.max(0, [...step.parentNode.children].indexOf(step)) * WAITING_ROW_HEIGHT;
+    },
+  });
+  Object.defineProperty(proto, 'offsetHeight', {
+    configurable: true,
+    get() { return this.classList?.contains('intent-reasoning-step') ? WAITING_ROW_HEIGHT : 0; },
+  });
+  return dom;
+}
+
+function testAgentWaitingPanelScrollsToCurrentStepOnAttach() {
+  const dom = createAutoScrollDom('<body><div class="message"><details class="intent-reasoning-trace" open><div class="intent-reasoning-steps"></div></details></div></body>');
+  try {
+    const steps = Array.from({ length: 7 }, (_, index) => ({
+      id: 'auto-step-' + index,
+      stage: index === 6 ? 'execute_capability' : 'understand',
+      status: index === 6 ? 'running' : 'completed',
+      capability: index === 6 ? 'mcp' : '',
+      serverName: index === 6 ? 'AuthineX 工单' : '',
+      label: index === 6 ? '查询工单' : '',
+      toolName: index === 6 ? 'query' : '',
+      summary: index === 6 ? '正在调用能力：查询工单' : '已完成理解',
+    }));
+    const message = dom.window.document.querySelector('.message');
+    assert.strictEqual(formatting.attachIntentReasoningTrace(message, { status: 'running', steps }), true);
+    const list = dom.window.document.querySelector('.intent-reasoning-steps');
+    assert.strictEqual(list.classList.contains('is-scrollable'), true);
+    assert.ok(list.scrollTop > 0, 'reattaching a long trace must reveal the current step');
+    assert.ok(list.scrollTop + list.clientHeight >= 6 * WAITING_ROW_HEIGHT + WAITING_ROW_HEIGHT,
+      'the current step must be inside the visible viewport');
+    const current = list.querySelector('.intent-reasoning-step.is-current');
+    assert.strictEqual(current.querySelector('.intent-reasoning-step-status').textContent, '进行中');
+    assert.strictEqual(current.querySelector('.intent-reasoning-step-title').textContent, '查询工单');
+    assert.strictEqual(current.querySelector('.intent-reasoning-step-detail').textContent,
+      'MCP · AuthineX 工单 · 工具：query');
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testAgentWaitingPanelAutoScrollSkipsShortLists() {
+  const dom = createAutoScrollDom('<body>' + formatting.intentReasoningHtml({
+    status: 'running',
+    steps: [
+      { stage: 'prepare', status: 'completed', summary: '准备上下文' },
+      { stage: 'understand', status: 'running', summary: '理解需求' },
+    ],
+  }).html + '</body>');
+  try {
+    const list = dom.window.document.querySelector('.intent-reasoning-steps');
+    list.scrollTop = 12;
+    assert.strictEqual(formatting.scrollIntentReasoningToCurrent(dom.window.document), false);
+    assert.strictEqual(list.scrollTop, 12, 'a short list must not be programmatically scrolled');
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testAgentWaitingPanelEscapesMcpIdentityAndToolText() {
+  const trace = {
+    status: 'running',
+    steps: [{
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'mcp',
+      label: '<b>查询&工单</b>',
+      serverName: '<img src=x onerror=alert(1)>',
+      toolName: '<script>alert(2)</script>',
+      summary: '<i>正在调用</i>',
+    }],
+  };
+  const dom = new JSDOM('<body>' + formatting.intentReasoningHtml(trace).html + '</body>');
+  try {
+    const document = dom.window.document;
+    assert.strictEqual(document.querySelector('img'), null);
+    assert.strictEqual(document.querySelector('script'), null);
+    assert.strictEqual(document.querySelector('b'), null);
+    assert.strictEqual(document.querySelector('i'), null);
+    assert.strictEqual(document.querySelector('.intent-reasoning-step-status').textContent, '进行中');
+    assert.strictEqual(document.querySelector('.intent-reasoning-step-title').textContent, '<b>查询&工单</b>');
+    assert.strictEqual(document.querySelector('.intent-reasoning-step-detail').textContent,
+      'MCP · <img src=x onerror=alert(1)> · 工具：<script>alert(2)</script>');
+    assert.strictEqual(document.querySelector('.intent-reasoning-summary'), null);
+    assert.strictEqual(document.querySelector('.intent-reasoning-detail'), null);
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testAgentWaitingStatusesAreClassifiedAsStatusCopy() {
+  for (const status of [
+    '正在选择 MCP 服务',
+    '正在调用 MCP 工具',
+    '正在联网搜索',
+    '正在整理回答',
+    '正在整理结果',
+    '正在处理下一步',
+    '已完成处理',
+    '处理未完成',
+    '任务已停止',
+  ]) {
+    assert.strictEqual(formatting.isChatStatusText(status), true, status + ' must remain a status projection');
+  }
+  assert.strictEqual(formatting.isChatStatusText('这是一段关于正在调用 MCP 工具的回答'), false,
+    'real assistant content must never be classified as waiting status');
+}
+
+function testAgentTraceDoesNotDependOnLegacyIntentWorkflow() {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const submitWorkflow = fs.readFileSync(path.join(root, 'client/app/submit-workflow.js'), 'utf8');
+  const formattingSource = fs.readFileSync(path.join(root, 'client/app/formatting.js'), 'utf8');
+  assert.ok(formattingSource.includes('intentReasoningHtml'), 'Agent waiting trace keeps its DOM/CSS surface');
+  assert.ok(submitWorkflow.includes('executionStatus.executionStageText?.("reading_context")'));
+  assert.ok(!app.includes('route-intent-workflow.js'));
+  assert.ok(!submitWorkflow.includes('getEffectiveRoute'));
 }
 
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
   testExecutionStatusUsesOperationSpecificLatestState,
-  testMultiImagePlanningStatusIsNotOverwrittenByReasoningTrace,
   testHumanizeStatusTextHidesInternalIdentifiers,
-  testPendingStatusAssetsShipWithoutFixedExecutionMap,
+  testLegacyIntentStatusesAreRemovedFromExecutionStatus,
+  testAgentTraceDoesNotDependOnLegacyIntentWorkflow,
+  testAgentWaitingPanelRendersOneLineTimelineRows,
+  testAgentWaitingPanelScrollsAfterFiveRows,
+  testAgentWaitingPanelScrollsToCurrentStepOnAttach,
+  testAgentWaitingPanelAutoScrollSkipsShortLists,
+  testAgentWaitingPanelEscapesMcpIdentityAndToolText,
+  testAgentWaitingStatusesAreClassifiedAsStatusCopy,
 ];
-
-
-

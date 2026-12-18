@@ -17,11 +17,9 @@ function normalizeModelName(value = '') {
   return String(value || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/`/g, '').trim().slice(0, 160);
 }
 
-function feedbackModelContext({ routeModel = '', chatModel = '' } = {}) {
+function feedbackModelContext({ chatModel = '' } = {}) {
   const chat = normalizeModelName(chatModel) || '未配置';
-  const configuredRoute = normalizeModelName(routeModel);
-  const route = configuredRoute || `${chat}（跟随聊天模型）`;
-  return `${FEEDBACK_MODEL_CONTEXT_HEADING}\n意图模型：${route}\n聊天模型：${chat}`;
+  return `${FEEDBACK_MODEL_CONTEXT_HEADING}\n聊天模型：${chat}`;
 }
 
 function feedbackWithModelContext(content, models = {}) {

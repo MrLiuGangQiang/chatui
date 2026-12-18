@@ -236,7 +236,7 @@ function testEnsureMessageActionsRestoresDroppedImageMessageActions() {
   }
 }
 
-function testMessageActionLifecycleCoversUserPendingTerminalErrorAndClarification() {
+function testMessageActionLifecycleCoversUserPendingAndTerminalError() {
   const fixture = createFixture();
   try {
     const user = fixture.workflow.addMessage('user', 'hello', { rawText: 'hello', skipSave: true });
@@ -257,11 +257,6 @@ function testMessageActionLifecycleCoversUserPendingTerminalErrorAndClarificatio
     assert.strictEqual(failed.dataset.actionsState, 'ready', 'an error response is terminal and must expose its actions');
     assert.deepStrictEqual([...failed.querySelectorAll('.quote-btn,.refresh-btn,.copy-btn,.download-answer-btn')].map(button => button.className.split(' ')[0]), ['quote-btn', 'refresh-btn', 'copy-btn', 'download-answer-btn'], 'an error response must expose every applicable action');
 
-    const clarification = fixture.workflow.addMessage('assistant', '请补充信息', { html: true, rawText: '请补充信息' });
-    clarification.dataset.clarificationId = 'clarification-1';
-    fixture.workflow.reconcileMessageActions(clarification, { state: 'pending' });
-    assert.strictEqual(clarification.dataset.actionsState, 'ready', 'clarification is a successful terminal response and must expose actions');
-    assert.deepStrictEqual([...clarification.querySelectorAll('.quote-btn,.refresh-btn,.copy-btn,.download-answer-btn')].map(button => button.className.split(' ')[0]), ['quote-btn', 'refresh-btn', 'copy-btn', 'download-answer-btn'], 'a clarification must expose every applicable action');
   } finally {
     fixture.dom.window.close();
   }
@@ -271,5 +266,5 @@ module.exports = [
   testEnsureMessageActionsRestoresDroppedImageMessageActions,
   testCompletedImageActionsReuseMessageCompletionLifecycle,
   testCompletedImageActionsDropTheLegacyInlineDownloadRow,
-  testMessageActionLifecycleCoversUserPendingTerminalErrorAndClarification,
+  testMessageActionLifecycleCoversUserPendingAndTerminalError,
 ];

@@ -4,13 +4,18 @@
   const messagePrimitives = root?.[Symbol.for('chatui.module-registry.v1')]?.get('messagePrimitives')
     || (typeof require === 'function' ? require('../core/message-primitives') : {});
   const { isDurableImageCompletionMessage, isBlankReplacementMessage } = messagePrimitives;
+  const formattingFallback = root?.ChatUIAppFormatting
+    || root?.ChatUIApp?.formatting
+    || (typeof require === 'function' ? require('./formatting') : {});
+  const sessionPersistenceFallback = root?.ChatUIAppSessionPersistence
+    || (typeof require === 'function' ? require('./session-persistence') : {});
 
   function createDisplayHistoryWorkflow(deps = {}) {
     if (!deps.state) throw new Error('state is required');
     const messageRecords = deps.messageRecords || root.ChatUIMessageRecords || {};
-    const clarificationPresentation = deps.clarificationPresentation
-      || root?.ChatUIApp?.appContext?.getWorkflowModule?.('clarificationPresentation')
-      || {};
+    const stripLegacyAgentSummary = deps.stripPersistedAgentProcessSummary
+      || sessionPersistenceFallback.stripPersistedAgentProcessSummary
+      || (html => String(html || ''));
     const sharedInsertMessageNodeAtDisplayPosition = root?.ChatUIAppDisplayItems?.insertMessageNodeAtDisplayPosition;
     const insertMessageNodeAtDisplayPosition = deps.insertMessageNodeAtDisplayPosition
       || (typeof sharedInsertMessageNodeAtDisplayPosition === 'function'
@@ -127,19 +132,24 @@
       }
     }
 
-    function pendingTaskProjectionOwner(pendingSubmit, activeImageJob, activeChatJob) {
+    function pendingTaskProjectionOwner(pendingSubmit, activeImageJob, activeChatJob, activeAgentJob) {
       if (pendingSubmit) {
-        const requestedKind = pendingSubmit.jobKind === 'image' ? 'image' : pendingSubmit.jobKind === 'chat' ? 'chat' : '';
+        const requestedKind = ['image', 'chat', 'agent'].includes(pendingSubmit.jobKind) ? pendingSubmit.jobKind : '';
         const requestedJobId = String(pendingSubmit.jobId || '');
         const matchingJob = requestedKind === 'image' && (!requestedJobId || String(activeImageJob?.id || '') === requestedJobId)
           ? activeImageJob
           : requestedKind === 'chat' && (!requestedJobId || String(activeChatJob?.id || '') === requestedJobId)
             ? activeChatJob
-            : null;
-        const inferredKind = requestedKind || (matchingJob ? (matchingJob === activeImageJob ? 'image' : 'chat') : ['image', 'edit_image'].includes(pendingSubmit.submitMode) ? 'image' : 'chat');
+            : requestedKind === 'agent' && (!requestedJobId || String(activeAgentJob?.id || '') === requestedJobId)
+              ? activeAgentJob
+              : null;
+        const inferredKind = requestedKind || (matchingJob
+          ? (matchingJob === activeImageJob ? 'image' : matchingJob === activeAgentJob ? 'agent' : 'chat')
+          : ['image', 'edit_image'].includes(pendingSubmit.submitMode) ? 'image' : 'chat');
         return { kind: inferredKind, pendingSubmit, job: matchingJob };
       }
       if (activeImageJob?.id) return { kind: 'image', pendingSubmit: null, job: activeImageJob };
+      if (activeAgentJob?.id) return { kind: 'agent', pendingSubmit: null, job: activeAgentJob };
       if (activeChatJob?.id) return { kind: 'chat', pendingSubmit: null, job: activeChatJob };
       return null;
     }
@@ -157,9 +167,14 @@
       if (pending) {
         if (pending.stage === 'accepted') return '\u6b63\u5728\u63a5\u6536\u4efb\u52a1';
         if (pending.stage === 'captured') return '\u6b63\u5728\u51c6\u5907\u6d88\u606f';
-        if (pending.stage === 'routing') return '\u6b63\u5728\u8bc6\u522b\u4efb\u52a1';
-        if (pending.stage === 'handoff') return owner.kind === 'image' ? '\u6b63\u5728\u542f\u52a8\u56fe\u7247\u4efb\u52a1' : '\u6b63\u5728\u8fde\u63a5\u6a21\u578b';
+        if (pending.stage === 'preparing') return '\u6b63\u5728\u51c6\u5907\u8bf7\u6c42';
+        if (pending.stage === 'handoff') {
+          if (owner.kind === 'image') return '\u6b63\u5728\u542f\u52a8\u56fe\u7247\u4efb\u52a1';
+          if (owner.kind === 'agent') return '\u6b63\u5728\u5904\u7406\u4f60\u7684\u8bf7\u6c42';
+          return '\u6b63\u5728\u8fde\u63a5\u6a21\u578b';
+        }
       }
+      if (owner?.kind === 'agent') return '\u6b63\u5728\u5904\u7406\u4f60\u7684\u8bf7\u6c42';
       if (owner?.kind === 'image') {
         const editing = job?.mode === 'edit_image' || job?.imageContext?.mode === 'edit_image';
         return `${editing ? '\u6b63\u5728\u4fee\u6539\u56fe\u7247' : '\u6b63\u5728\u751f\u6210\u56fe\u7247'} \u5df2\u7b49\u5f85 ${elapsed} \u79d2`;
@@ -196,8 +211,8 @@
       return changed;
     }
 
-    function ensurePendingTaskProjection(session, pendingItems, pendingSubmit, activeImageJob, activeChatJob) {
-      const owner = pendingTaskProjectionOwner(pendingSubmit, activeImageJob, activeChatJob);
+    function ensurePendingTaskProjection(session, pendingItems, pendingSubmit, activeImageJob, activeChatJob, activeAgentJob) {
+      const owner = pendingTaskProjectionOwner(pendingSubmit, activeImageJob, activeChatJob, activeAgentJob);
       if (!owner) return Array.isArray(pendingItems) ? pendingItems : [];
       session.display ||= [];
       const job = owner.job || {};
@@ -275,11 +290,12 @@
         if (!session) return;
         const activeImageJob = loadImageJob(session.id);
         const activeChatJob = loadLatestChatJob(session.id);
+        const activeAgentJob = typeof loadAgentJob === 'function' ? loadAgentJob(session.id) : null;
         const pendingSubmit = typeof loadPendingSubmit === 'function' ? loadPendingSubmit(session.id) : null;
-        pendingItems = ensurePendingTaskProjection(session, pendingItems, pendingSubmit, activeImageJob, activeChatJob);
+        pendingItems = ensurePendingTaskProjection(session, pendingItems, pendingSubmit, activeImageJob, activeChatJob, activeAgentJob);
         if (!pendingItems.length) return;
-        const activeJobIds = new Set([activeImageJob?.id, activeChatJob?.id].filter(Boolean));
-        const sessionActive = !!(isSessionBusy(session.id) || getActiveRun(session.id) || pendingSubmit);
+        const activeJobIds = new Set([activeImageJob?.id, activeChatJob?.id, activeAgentJob?.id].filter(Boolean));
+        const sessionActive = !!(isSessionBusy(session.id) || getActiveRun(session.id) || pendingSubmit || activeAgentJob?.id);
         const userCount = Array.isArray(session.messages) ? session.messages.filter(item => item?.role === 'user').length : 0;
         const assistantCount = Array.isArray(session.messages) ? session.messages.filter(item => item?.role === 'assistant' && !isChatStatusText(item.content || item.rawText || '')).length : 0;
         const hasCompletePair = userCount > 0 && assistantCount >= userCount;
@@ -322,10 +338,16 @@
           || (item.id && activeChatJob.displayItemId && String(item.id) === String(activeChatJob.displayItemId))
           || (item.responseIndex !== '' && item.responseIndex !== undefined && activeChatJob.responseIndex !== '' && activeChatJob.responseIndex !== undefined && String(item.responseIndex) === String(activeChatJob.responseIndex))
         );
+        const matchesActiveAgentJob = item => !!activeAgentJob?.id && (
+          String(item.jobId || '') === String(activeAgentJob.id)
+          || (item.id && activeAgentJob.displayItemId && String(item.id) === String(activeAgentJob.displayItemId))
+          || (item.responseIndex !== '' && item.responseIndex !== undefined && activeAgentJob.responseIndex !== '' && activeAgentJob.responseIndex !== undefined && String(item.responseIndex) === String(activeAgentJob.responseIndex))
+        );
         // Reconcile a lagging pending snapshot to the durable job before stale
         // pending cleanup can discard the UI anchor needed after a switch/refresh.
         (pendingItems || []).forEach(item => {
           if (item?.pending === '1' && matchesActiveChatJob(item)) item.jobId = activeChatJob.id;
+          else if (item?.pending === '1' && matchesActiveAgentJob(item)) item.jobId = activeAgentJob.id;
         });
         const hasMeaningfulProjection = item => !!String(item.rawText || '').trim()
           || !!String(item.reasoningText || '').trim()
@@ -335,7 +357,7 @@
           ? !hasCompletedImage(item) && String(item.jobId || '').trim() !== ''
           : isImagePendingDisplayItem(item)
             ? !hasCompletedImage(item) && item.jobId && activeJobIds.has(item.jobId)
-            : !hasCompletedChat(item) && (matchesActiveChatJob(item) || (item.jobId && activeJobIds.has(item.jobId)) || hasMeaningfulProjection(item));
+            : !hasCompletedChat(item) && (matchesActiveChatJob(item) || matchesActiveAgentJob(item) || (item.jobId && activeJobIds.has(item.jobId)) || hasMeaningfulProjection(item));
         const keptPending = pendingItems.filter(item => item?.pending === '1' && shouldKeepPending(item));
         if (session.display?.length) {
           const before = session.display.length;
@@ -398,6 +420,12 @@
             node.dataset.sessionId = session.id;
             if (!outputStarted && String(item.html || '').includes('pending-feedback')) node.dataset.pendingFeedback = '1';
             deps.reconcileMessageActions?.(node, { state: 'pending' });
+            const scrollTrace = typeof deps.scrollIntentReasoningToCurrent === 'function'
+              ? deps.scrollIntentReasoningToCurrent
+              : (formattingFallback.scrollIntentReasoningToCurrent || root?.ChatUIApp?.formatting?.scrollIntentReasoningToCurrent);
+            if (typeof scrollTrace === 'function') {
+              try { scrollTrace(node); } catch {}
+            }
           }
         }
         session.display = compactDisplayItems(session.display.filter(item => item?.pending === '1'));
@@ -428,7 +456,7 @@
         || root?.ChatUIAppImageResultWorkflow?.renderImageResultHtml;
       if (typeof renderImageResultHtml !== 'function') return '';
       const transparent = root.ChatUIApp?.imageStore?.TRANSPARENT_PIXEL || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
-      return renderImageResultHtml(images.map(item => ({
+      const imageHtml = renderImageResultHtml(images.map(item => ({
         ...item,
         src: durableMediaDescriptorRef(item),
         displaySrc: '',
@@ -437,35 +465,14 @@
         downloadAllImagesButtonHtml: deps.downloadAllImagesButtonHtml,
         transparentPixel: transparent,
       });
-    }
-
-    function isClarificationPresentationHtml(html = '') {
-      return /data-clarification-(?:image-choices|choice-options)=/i.test(String(html || ''));
-    }
-
-    function clarificationPresentationForMessage(session = {}, message = {}) {
-      const descriptor = message?.clarification && typeof message.clarification === 'object' && !Array.isArray(message.clarification)
-        ? message.clarification
-        : null;
-      const clarificationId = String(descriptor?.id || message?.clarificationId || message?.clarification_id || '').trim();
-      const activePending = session?.pendingClarification;
-      const pending = String(activePending?.id || '') === clarificationId ? activePending : null;
-      const routeInfo = descriptor?.routeInfo || pending?.routeInfo;
-      if (!clarificationId || !routeInfo || typeof routeInfo !== 'object' || Array.isArray(routeInfo)) return null;
-      const presentation = clarificationPresentation.buildClarificationPresentation?.({
-        ...routeInfo,
-        clarificationQuestion: routeInfo.clarificationQuestion
-          || descriptor?.question
-          || pending?.clarificationText
-          || message.content
-          || '',
-      }, {
-        messages: Array.isArray(session.messages) ? session.messages : [],
-        lastGeneratedImage: session.lastGeneratedImage || null,
-        currentImageContext: descriptor?.sourceImageContext || pending?.sourceImageContext || null,
-        quotedImageContext: descriptor?.sourceQuoteContext || pending?.sourceQuoteContext || null,
-      });
-      return presentation?.hasChoices && String(presentation.html || '').trim() ? presentation : null;
+      if (!imageHtml) return '';
+      const agentText = String(message?.agentText || '').trim();
+      if (!agentText) return imageHtml;
+      const markdownRenderer = deps.renderMarkdown || root?.ChatUIApp?.markdown?.renderMarkdown;
+      const textHtml = typeof markdownRenderer === 'function'
+        ? String(markdownRenderer(agentText) || '')
+        : '<p>' + escapeHtml(agentText).replace(/\n/g, '<br>') + '</p>';
+      return [textHtml, imageHtml].filter(Boolean).join('');
     }
 
     function attachmentPresentationHtml(message, presentation) {
@@ -491,8 +498,7 @@
           : normalized?.role === 'assistant' && normalized?.responseIndex !== undefined && normalized.responseIndex !== ''
             ? Number(normalized.responseIndex)
             : fallbackIndex;
-        const persistedHtml = normalized?.html || presentation.html || '';
-        const clarification = clarificationPresentationForMessage(session, normalized);
+        const persistedHtml = stripLegacyAgentSummary(normalized?.html || presentation.html || '', deps.document || root?.document);
         const quoteContext = normalized?.quoteContext || extractQuoteContextFromHtml(persistedHtml) || '';
         // Canonical descriptors are durable semantic data. Persisted HTML is only a
         // compatibility fallback and must never override richer image/file records.
@@ -501,16 +507,14 @@
           : presentation.kind === 'image-result'
             ? imagePresentationHtml(normalized, presentation)
             : '';
-        const html = descriptorHtml || clarification?.html || persistedHtml;
+        const html = descriptorHtml || persistedHtml;
         const displayText = Object.prototype.hasOwnProperty.call(presentation, 'displayText')
           ? String(presentation.displayText || '')
           : normalized.role === 'user' ? normalized.rawText || normalized.content : normalized.content;
         const rich = !!html && (
-          !!clarification
-          || displayItemHasRichMedia({ html })
+          displayItemHasRichMedia({ html })
           || presentation.kind === 'attachment'
           || presentation.kind === 'image-result'
-          || isClarificationPresentationHtml(persistedHtml)
         );
         const node = rich
           ? addMessage(normalized.role === 'assistant' ? 'assistant' : normalized.role === 'error' ? 'error' : 'user', html, {
@@ -545,9 +549,6 @@
         if (normalized.id) node.dataset.messageId = normalized.id;
         if (normalized.turnId) node.dataset.turnId = normalized.turnId;
         if (normalized.replyToMessageId) node.dataset.replyToMessageId = normalized.replyToMessageId;
-        if (normalized.clarificationId || normalized.clarification_id) {
-          node.dataset.clarificationId = String(normalized.clarificationId || normalized.clarification_id);
-        }
         if (normalized.role === 'user') node.dataset.messageIndex = String(canonicalIndex);
         if (normalized.role === 'assistant') node.dataset.responseIndex = String(canonicalIndex);
         if (normalized.displayItemId) node.dataset.displayItemId = String(normalized.displayItemId);

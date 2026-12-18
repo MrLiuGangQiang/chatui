@@ -36,10 +36,6 @@
     return String($('chatModel')?.value || '').trim();
   }
 
-  function currentRouteModel() {
-    return String($('routeModel')?.value || '').trim();
-  }
-
   const FEEDBACK_MODEL_CONTEXT_HEADING = '【模型信息（自动填写）】';
   const FEEDBACK_USER_TEMPLATE = '【问题描述】\n\n【复现描述】\n\n【期望结果】';
   const FEEDBACK_USER_MAX_LENGTH = 3700;
@@ -64,10 +60,9 @@
     return (markerIndex >= 0 ? normalized.slice(0, markerIndex) : normalized).trim();
   }
 
-  function feedbackModelContext({ routeModel = '', chatModel = '' } = {}) {
+  function feedbackModelContext({ chatModel = '' } = {}) {
     const chat = String(chatModel || '').trim() || '未配置';
-    const route = String(routeModel || '').trim() || `${chat}（跟随聊天模型）`;
-    return `${FEEDBACK_MODEL_CONTEXT_HEADING}\n意图模型：${route}\n聊天模型：${chat}`;
+    return `${FEEDBACK_MODEL_CONTEXT_HEADING}\n聊天模型：${chat}`;
   }
 
   function feedbackDraft(content = '', models = {}) {
@@ -360,8 +355,7 @@
     const el = $('usageFeedbackModels');
     if (!el) return;
     const chat = currentModel() || '未配置';
-    const route = currentRouteModel() || `${chat}（跟随聊天模型）`;
-    el.innerHTML = `<div><span>意图模型</span><code>${escapeHtml(route)}</code></div><div><span>聊天模型</span><code>${escapeHtml(chat)}</code></div>`;
+    el.innerHTML = `<div><span>聊天模型</span><code>${escapeHtml(chat)}</code></div>`;
   }
 
   function clearFeedbackFieldErrors() {
@@ -464,7 +458,7 @@ ${incoming}`
     submit && (submit.disabled = true);
     setFeedbackStatus('正在调用模型审核反馈内容…');
     try {
-      await usageService()?.submitFeedback(content, currentApiKey(), currentModel(), currentRouteModel());
+      await usageService()?.submitFeedback(content, currentApiKey(), currentModel());
       ['usageFeedbackProblem', 'usageFeedbackReproduction', 'usageFeedbackExpected'].forEach(id => {
         const field = $(id);
         if (field) {

@@ -12,7 +12,7 @@ function providerEnvelope(outputText) {
     text: {
       format: {
         type: 'json_schema',
-        name: 'chatui_route_intent_v3',
+        name: 'chatui_agent_response_v1',
         schema: { type: 'object' },
         strict: true,
       },
@@ -35,23 +35,23 @@ function providerEnvelope(outputText) {
 }
 
 function testResponsesOutputUsesFinalMessageInsteadOfTopLevelTextConfiguration() {
-  const routeJson = '{"operation":"plain_chat","relation":"new","goal":"hello","goal_mode":"replace","resource_refs":[],"task_shape":"single"}';
-  const extracted = sharedResponsesOutput.responseOutputText(providerEnvelope(routeJson));
-  assert.strictEqual(extracted, routeJson);
+  const answerText = '{"answer":"hello"}';
+  const extracted = sharedResponsesOutput.responseOutputText(providerEnvelope(answerText));
+  assert.strictEqual(extracted, answerText);
   assert.ok(!extracted.includes('json_schema'));
   assert.ok(!extracted.includes('private reasoning'));
 }
 
 function testResponsesOutputSupportsChatCompletionContentParts() {
-  const routeJson = '{"operation":"plain_chat"}';
+  const answerText = '{"answer":"hello"}';
   assert.strictEqual(sharedResponsesOutput.responseOutputText({
     choices: [{
       message: {
         role: 'assistant',
-        content: [{ type: 'text', text: routeJson }],
+        content: [{ type: 'text', text: answerText }],
       },
     }],
-  }), routeJson);
+  }), answerText);
 }
 
 function testResponsesOutputRejectsReasoningOnlyEnvelope() {

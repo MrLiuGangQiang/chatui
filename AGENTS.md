@@ -1,135 +1,142 @@
-# Repository Guidelines
+# 仓库规则
 
-> ChatUI is a no-build Node.js + browser single-page app with an OpenAI-compatible proxy (chat, image generation/edit, attachments, Markdown, sessions, jobs, usage stats). `docs/architecture.md` is the authoritative module-boundary document; this file is the compact rulebook. Follow it without waiting to be reminded.
+> ChatUI 是无需构建的 Node.js + 浏览器单页应用，包含 OpenAI 兼容代理、聊天、生图/图片编辑、附件、Markdown、会话、任务、用量统计等能力。本文件只保留项目专属、可执行且非显然的规则，与其他说明冲突时以本文件为准；模块边界以“依赖方向”为准。除非用户明确要求，不得创建或恢复 `docs/`，也不要新增文档文件。
 
-## Design documentation (normative)
+## 执行原则
 
-- `docs/design/` is the normative specification: 00 index, 01 principles/constraints, 02 architecture and module boundaries, 03 data and persistence, 04 API contracts, 05 security, 06 engineering rules, 07 testing and quality gates, 08 release and operations, 09 evolution boundaries.
-- Read the relevant design doc before implementing. Changes that affect architecture, data/protocols, API, security, release behavior, or user-visible behavior must update the matching `docs/design/` document (and deep-dive docs such as `docs/architecture.md` or `docs/development.md`) in the same change.
-- New features start with `docs/design/NN-<feature>-设计.md` following the 00 template (scope, flow/state, contracts, security, acceptance criteria, regression tests). Implementation begins only after the design gate.
+- **任务分流**：
+  - 文案、措辞或小样式：直接修改，检查 diff 或页面效果。
+  - 功能缺陷修复：复现并定位根因 → 最小修复 → 先红后绿的专属回归测试（加入标准测试集，随 `npm run check` 在发布流水线执行）→ 验证实际服务 → 汇报。
+  - 功能、架构、协议、API、安全或数据变更：先确认范围和契约，再实现并补针对性测试。
+  - 发布：按“发版流程”执行。
+- **测试分级**：
 
-## Hard rules
+  | 改动范围 | 必须执行的验证 |
+  | --- | --- |
+  | 纯文案、措辞或小样式 | 不跑测试套件，只检查 diff 或渲染结果 |
+  | 小代码改动（单文件或单行为） | 只跑最接近的单个聚焦测试或确定性验证 |
+  | 中大型或跨模块改动 | 跑全部受影响的针对性聚焦测试，不扩成全量 |
+  | 发布 | 发布流水线对每个候选运行一次 `npm run check` |
 
-- `version.json` is the only version source. `package.json` and `package-lock.json` are npm mirrors; run `npm run release:prepare`, never hand-edit versions.
-- There is no build step. `server/http/static.js` composes `/assets/chatui.bundle.js|css` at request time from the `chatuiAssetManifest` in `index.html`.
-- Root static entries are protected: `index.html`, `app.js`, `styles.css`, `favicon.svg`, `server.js`. Change them only together with the static server, Docker image, tests, and documentation.
-- Intent routing fails closed. When the intent model output is invalid, never fall back to local keyword routing; classify `transient_error`, `configuration_error`, `invalid_model_output`, and `cancelled` honestly, and never present a configuration/network error as a clarification.
-- User-facing error copy must be plain and actionable. Internal diagnostics and codes belong in logs, not in the message bubble. Example: `AI 没理解这条请求，请重试；如果还无法理解，请切换更强模型。` - never `意图模型返回了无效的任务结构`.
-- Bundle cache policy: only requests whose `?v=` equals the current content fingerprint may receive `public, max-age=31536000, immutable`; bare URLs and mismatched revisions keep `no-store`. The entry HTML always stays `no-store`.
-- Every fix must ship its own regression gate: a test that fails without the fix and passes with it, wired into `npm run check` and CI.
-- Never commit generated reports, logs, local editor state, or secrets. `temp/` is ignored and holds runtime logs and pid files only.
+- 缺陷必须按根因在正确架构层修复，禁止症状掩盖、特例绕过和兜底补丁。
+- 日常开发、PR 和本地预发布只运行测试分级要求的聚焦测试，禁止全量 `npm run check`。
+- 先读后改：动手前查看相邻实现、调用方、测试和配置，沿用既有模式；跨模块改动先明确契约与影响面。
+- 只改任务相关内容，不覆盖或回退已有改动，不顺手重构、格式化或修无关问题；未经要求保持现有公共行为兼容。流程要求不得拖延最小修复，也不得成为扩大范围的理由。
+- 复用优先：先使用现有模块、辅助函数和依赖；无明确收益不新增依赖、抽象或配置项，依赖变更必须通过 npm 更新 `package.json` 和 `package-lock.json`。
+- 低风险歧义按最小合理假设推进并在结果中说明；涉及安全、数据、协议或不可逆影响时先向用户确认。
+- 运行时代码修改后，必须确认实际运行服务已提供新代码，才能声称修复生效。
+- 至少每 10–15 分钟同步一次简短进度；30 分钟内无法复现或定位根因时停止扩大排查，汇报已检查内容、卡点和下一步，并等待用户确认。
+- 命令、目录结构、依赖边界或发布流程变化时，同次更新本文件。
+- 冲突时按以下优先级执行：安全、用户明确停止或取消、数据完整性 > 仓库硬规则、架构边界和协议契约 > 用户当前请求的最小可用改动 > 功能缺陷回归、CI 和发版检查 > 重构、清理、格式化及相邻优化。
 
-## Project structure
+## 硬规则
+
+- `version.json` 是唯一版本来源；`package.json` 和 `package-lock.json` 是 npm 镜像。必须通过 `npm run release:prepare` 更新版本，禁止手改。
+- 项目没有构建步骤。`server/http/static.js` 在请求时根据 `index.html` 的 `chatuiAssetManifest` 拼装 `/assets/chatui.bundle.js|css`。
+- 新增、移动或删除前端模块/公共静态资源时，按需同步 `chatuiAssetManifest`、`server/http/static.js` 白名单、`Dockerfile`、缓存版本与静态/Bundle 测试。
+- 根目录静态入口受保护：`index.html`、`app.js`、`styles.css`、`favicon.svg`、`server.js`。只做必要修改；涉及入口装配、缓存、运行时或发布身份时，同步验证静态服务、Docker 镜像、测试和发布配置。
+- Agent 失败关闭：普通消息仅走服务端 Agent 任务循环（`/api/agent-jobs`）。初始化、模型输出、工具校验或执行失败时，直接报告配置、网络或协议错误，不得回退到已删除的关键词/意图路由或伪装成澄清问题。显式图片编辑器和强制生图是仅有的直接图片路由，不得重新引入旧意图/澄清管线。
+- Agent/MCP 契约以 `shared/agent-contract.js` 为准：不得另立重复的预算常量；保持 `destructive` 工具默认不选中、`availability` 门禁、受控资源清单、MCP 鉴权优先级，以及原始工具结果只回传模型、不向用户泄露。
+- 用户可见错误必须平实、可行动；内部诊断和错误码只进日志，不进消息气泡。
+- Bundle/静态缓存：仅当 `?v=` 与当前内容指纹一致时 Bundle 可返回 `public, max-age=31536000, immutable`；裸地址、不匹配版本、入口 HTML 及 `.js/.css/.json` 使用 `no-store`，图片等其他静态资源按短缓存。
+- 禁止提交生成的报告、日志、本地编辑器状态或密钥；`temp/` 已忽略，仅放运行日志和 pid 文件。
+
+## 项目结构
 
 ```text
-client/core/      browser-independent domain rules and stable primitives (no DOM, no network, no server deps)
-client/services/  API calls, payload composition, routing services
-client/ui/        DOM rendering and interaction helpers
-client/features/  user-facing feature modules
-client/app/       application state and workflow orchestration
-server/api/       HTTP route dispatch and controllers
-server/services/  server use cases and external integrations
-server/jobs/      managed chat/image job lifecycle
-server/http/      body, response, and static-file helpers
-server/proxy/ security/ usage/ db/ validators/ logging/ config/
-shared/           code safe for both browser and server only
-vendor/           checked-in third-party browser assets
-test/unit/ test/smoke/ test/fixtures/ test/run-tests.js
-docs/ config/public.json
+client/core/      浏览器无关领域规则（无 DOM、网络、服务端依赖）
+client/services/  API/请求组装、Agent/图片服务
+client/ui/        DOM 渲染与交互；client/features/ 功能模块；client/app/ 状态与工作流编排
+client/runtime/   模块注册器；client/config/ 特性开关与存储键
+server/api/       HTTP 路由与控制器
+server/services/  用例与集成（含 `agent/`）；server/jobs/ 任务生命周期；server/http/ 请求/响应/静态
+server/errors/    HTTP 错误类型；server/mcp/ MCP 用量服务契约
+server/           proxy/ security/ usage/ db/ validators/ logging/ config/
+shared/           浏览器与服务端共享代码；不含凭据、SQL 或服务端数据
+vendor/           已入库的第三方浏览器资产
+styles/ data/     样式与部署数据（`data/plugins.json`、`data/chatui.sqlite` 不进镜像）
+scripts/          检查、版本与发布验证脚本
+test/             unit/ smoke/ helpers/ run-tests.js
+config/public.json
 ```
 
-## Dependency direction rules
+## 依赖方向
 
-Forbidden:
+- 允许：服务端和浏览器层依赖 `shared/`；`client/features` 可依赖 `client/core`、`client/services`、`client/ui` 与 `shared/`；高层依赖低层契约，不能反向依赖。
+- 禁止：
+  - `shared -> client` 或 `shared -> server`
+  - `client -> server`、数据库、SQL 或 Node 专属运行时
+  - `client/core -> client/services`、DOM 或网络
+  - `client/services -> client/ui` 或应用会话状态
+  - `client/ui -> 服务端 payload/代理实现`
+  - `server -> client/app`、`client/ui` 或浏览器全局对象
+  - `vendor -> 应用代码`；在根 `app.js` 新增业务逻辑
+  - `client/ui -> client/features`、`client/features -> client/app` 等反向引用不得新增，既有遗留项只减不增
+- `npm run check:architecture` 当前只校验 `app.js` 体积、`with` 与浏览器全局导出基线，不解析 import 方向；依赖边界仍须评审保证。
 
-- `shared -> client` or `shared -> server`
-- `client -> server`, database, SQL, or Node-only runtime
-- `server -> client/app`, `client/ui`, or browser globals
-- `client/core -> client/services`, DOM, or network
-- `client/services -> client/ui` or application session state
-- `client/ui -> server payload/proxy implementation`
-- `vendor -> application code`
-- new business logic in root `app.js`
-- server-only data or credentials in static public directories
+## 常用命令
 
-Allowed: server and browser layers may depend on `shared/`; high-level orchestration may depend on lower-level contracts, never the reverse.
+- `npm ci`：安装锁定依赖（Node >= 20.19.0；`.nvmrc` 和 Docker 使用 Node 22）。
+- `npm start`：本地启动，固定端口 `8765`。
+- `npm run check:project`、`npm run check:architecture`、`npm run check:syntax`：快速静态检查。
+- `npm test -- <路径或片段>`：按改动范围跑聚焦测试；也可用 `node test/run-tests.js <file>` 直接调用测试运行器，不得直接执行测试套件文件作为测试证据。
+- `npm run check`：唯一全量门禁，仅按“测试分级”在发布流水线中执行。
+- `npm run release:prepare`：递增 `version.json` 并同步 npm 镜像，不创建文档或发布说明文件。
+- `npm run preview:release`：构建并验证候选 Docker 镜像（需要 Docker）。
 
-## Build, test, and development commands
+## 代码风格
 
-- `npm ci` - install locked dependencies (Node >= 20.19.0; `.nvmrc` and Docker use 22).
-- `npm start` - run locally on port 8765. Do not change the port.
-- `npm run check` - full gate orchestrated by `scripts/check-all.js` in one process: project checks, architecture checks, syntax checks (in-process parse, failures re-confirmed by `node --check`), and all tests (the runner auto-shards suites across parallel shard processes; `--serial` or `--jobs=1` forces single-process). Run the full gate only when committing code or preparing a release - never after every edit. During iteration use focused `npm test -- <fragment>` only; small style or copy changes need no gate run at all.
-- `npm test -- <path-or-fragment>` - focused tests, e.g. `npm test -- server-hardening`.
-- `node test/run-tests.js <file>` - invoke the custom runner directly. Never run a suite file directly as test evidence.
-- `npm run eval:intent` - run the intent-routing evaluation.
-- `npm run release:prepare` - increment the version, sync npm mirrors, create release notes.
-- `npm run preview:release` - run checks and a release preview (requires Docker).
+- UTF-8、LF、两空格缩进、文件末尾换行。
+- 小模块单一职责；优先复用现有兼容门面，不复制实现。
+- 不新增 `with (...)` 作用域；不新增 `window.ChatUI*` 全局导出，统一使用模块注册表。
+- 不手工修改压缩的 `vendor/` 文件。
+- 注释只解释非显然约束和决策，不复述代码。
 
-## Coding style and naming
+## 测试规范
 
-- UTF-8, LF line endings, two-space indentation, final newline.
-- Small modules with one responsibility; prefer a compatibility facade over a duplicate implementation.
-- No new `with (...)` scopes; do not add `window.ChatUI*` exports - use the module registry.
-- Never hand-edit minified vendor files.
-- Keep comments focused on non-obvious constraints and decisions.
-- Test files end in `.test.js`; test functions are named `test<ObservedBehavior>`.
+- 自定义运行器 `test/run-tests.js` 是唯一标准入口。
+- 新测试只能放在 `test/unit/` 或 `test/smoke/`；不得恢复 `test/legacy/`。
+- 测试必须无顺序依赖并可并行分片：清理临时目录、端口、定时器和全局状态；共享工具放 `test/helpers/`。
+- 测试文件以 `.test.js` 结尾，测试函数命名为 `test<ObservedBehavior>`；测试名描述可观察行为。
+- 优先调用真实导出并断言结果；源码字符串断言只用于冻结装配、缓存、发布或兼容约束。
+- 读取日志文件的测试必须先 `await logger.flush()`。
+- 每个 suite 必须导出非空命名 `test*` 函数数组；文件中声明的 `test*` 函数必须全部导出。
+- 可确定性验证的约束（静态装配、缓存、权限、输入边界等）应固化为测试或 `check:*` 校验，不只依赖文档约定。
+- 流式/SSE 改动必须运行 `npm run test:streaming` 及相关聚焦测试；任务生命周期或持久化改动需覆盖刷新与会话切换恢复。
 
-## Testing guidelines
+## 提交和 PR
 
-- The custom runner (`test/run-tests.js`) is the only standard test entry point.
-- New tests go in `test/unit/` or `test/smoke/` only; the removed `test/legacy/` directory must stay removed.
-- Name tests after observable behavior. Prefer calling real exported functions and asserting results; use source-string assertions only for frozen wiring.
-- Tests that assert on log files must `await logger.flush()` before reading.
-- Every suite must export a non-empty array of named `test*` functions.
+- 历史前缀：`feat:`、`fix:`、`perf:`、`refactor:`、`chore:`、`release: vX.Y.Z ...`。
+- 缺陷修复 PR 必须基于当前 `origin/main` 的干净工作区。
+- 保持 package 脚本、CI、Docker 校验和测试一致。普通 PR/主分支 CI 只跑静态检查和 Docker 运行时验证，不执行单测；PR 需汇报本地聚焦测试结果。
+- 提交前审阅 `git diff`，确认没有无关改动、调试代码、临时文件或凭据；汇报实际修改文件、验证命令与结果、未验证项和风险，未执行的检查不得声称通过。
 
-## Commit and pull request guidelines
+## 安全与配置
 
-- Prefixes used in history: `feat:`, `fix:`, `perf:`, `refactor:`, `chore:`, and `release: vX.Y.Z ...`.
-- Make the smallest change that solves the problem; identify and verify the root cause, never mask symptoms.
-- Run `npm run check` before opening a pull request; keep package scripts, CI, Docker validation, tests, and documentation aligned.
-- A fix PR must include its dedicated regression test and be based on a clean workspace against current `origin/main`.
+- 私有配置与部署数据（`.env.local`、`data/plugins.json`、`data/chatui.sqlite` 等）不提交、不打进镜像，不覆盖部署环境变量；显式配置 `CHATUI_PRINCIPAL_SECRET` 时不少于 32 字节。
+- Admin/Auth 接口保持 `private, no-store`，管理接口必须校验管理员角色；Cookie 保持 `HttpOnly`、`SameSite=Strict`、HTTPS 下 `Secure`，日志和响应不得回显 Token 或密码。
+- 聊天/图片/Agent Job 的创建、查询、取消、SSE 与恢复必须绑定并校验 principal/owner（`server/security/job-ownership.js`）；不得信任客户端声明的用户/租户身份，跨主体访问必须拒绝。
+- 不把凭据、SQL 或服务端数据放进 `shared/`、公开静态目录或 `vendor/`。
+- 日志必须脱敏 API Key、授权头、文件和图片 base64、签名 URL 查询参数；请求追踪正文可能包含用户文本，禁止提交或附到发布产物。
+- `config/public.json` 是通过 `/api/config/public` 暴露的只读占位配置，保持为合法 JSON。
+- 不可信输入必须在系统边界校验，禁止直接拼接 SQL、shell 命令或未净化 HTML；前端优先使用安全 DOM 接口，交互改动保持键盘可用与焦点稳定。
+- 默认禁止代理访问私有/内网上游；仅在显式配置 `CHATUI_ALLOW_PRIVATE_UPSTREAM` 时放行，不得在请求级绕过 URL/Header 安全校验。
 
-## Security and configuration tips
+## 发版流程
 
-- Local private configuration goes in root `.env.local` (git-ignored). It only fills missing variables and never overrides deployed environment variables; never force-commit it.
-- Never place credentials, SQL, or server-only data in `shared/`, static public directories, or `vendor/`.
-- Logs must redact API keys, auth headers, file/image base64, and signed URL query parameters. Request-trace bodies may contain user text and must never be committed or attached to releases.
-- `config/public.json` is a read placeholder exposed through `/api/config/public`; keep it valid JSON.
+用户要求 **提交并发版**（例如“commit and release”）时，必须完成完整发版流程；只推送 Git tag 不算完成发版。
 
-## Release procedure
+1. 基于当前 `origin/main` 准备干净的已提交候选，禁止用脏工作区或不同 worktree 的结果发版。
+2. 运行 `npm run release:prepare` 更新 `version.json` 并同步 `package.json`、`package-lock.json`；禁止手选版本号。
+3. 本地只跑受影响的聚焦测试；有 Docker 时运行 `npm run preview:release`。
+4. 推送候选到 `main`，等待必需 CI 通过，包括静态检查和 `Exact Docker runtime`。
+5. 在该精确提交上创建并推送 **annotated** `vMAJOR.MINOR.PATCH` tag。发布流水线的 `validate` 任务对候选只跑一次 `npm run check`；任何检查或测试失败立即终止发版，不得继续构建、提升镜像或创建 GitHub Release；失败 tag 不得复用，修复后必须用新候选重验。
+6. 流水线构建带提交 SHA 和运行时源码指纹的候选镜像，按 digest 启动并验证 `/api/version`（版本、Git SHA、源码指纹一致），再将同一 digest 提升为语义版本、`v` 前缀和 `latest` 标签；验证与提升之间禁止重建。创建或确认已发布的非草稿 GitHub Release（新建时使用 GitHub 自动生成说明）。
+7. 汇报前确认：tag 触发的工作流已完成；GitHub Release 已发布；Docker Hub 和 ACR 版本标签均解析到已验证 digest；`/api/version` 三项匹配。报告准确版本、提交、tag、Release 状态、已验证 digest、Docker 流程结果和剩余部署动作；验证未结束只能说明“发版进行中”。
 
-When the user asks to **commit and release** (for example, "commit and release"), complete the entire release process; pushing a Git tag by itself is not a completed release.
+打包或部署热修复同样遵守以上完整流程。
 
-1. Work from one clean committed candidate based on current `origin/main`. Never use results from a dirty workspace or a different worktree as release evidence.
-2. Run `npm run release:prepare` to increment the canonical root `version.json`. The command synchronizes the npm-required `package.json` and `package-lock.json` mirror fields and creates the matching release-notes file; never choose a release version manually.
-3. Complete `docs/releases/vMAJOR.MINOR.PATCH.md` in the same candidate commit with a clear title and concise user-facing notes. Release notes must exist in the tagged commit.
-4. Run `npm run check`. When Docker is available locally, also run `npm run preview:release`; otherwise the exact-container CI check on the pushed commit must succeed before tagging. Do not release if either check fails.
-5. Commit the release changes and push the release commit to `main`. Wait for required main CI checks, including `Exact Docker runtime`, to succeed.
-6. Create an **annotated** `vMAJOR.MINOR.PATCH` Git tag on that exact verified main commit and push it. This triggers the Docker publishing workflow.
-7. The workflow must build immutable candidate images with the commit SHA and runtime source fingerprint, start and verify the candidate by digest, and only then promote that same digest to the semantic-version, `v`-prefixed, and `latest` tags. Never rebuild between verification and promotion.
-8. Create or verify a published (not draft) **GitHub Release** for the same tag from the release-notes file. Do not treat a tag as a substitute for a GitHub Release.
-9. Verify all conditions before reporting the release as complete:
-   - the GitHub Release exists and is published;
-   - the tag-triggered Docker publishing workflow completed successfully.
-   - Docker Hub and ACR version tags resolve to the verified candidate digest;
-   - the workflow's `/api/version` check matched version, Git SHA, and runtime source fingerprint.
-10. Report the exact version, commit, tag, GitHub Release status, verified image digest, Docker workflow result, and any remaining deployment action. If verification is still running, explicitly say the release is in progress rather than complete.
+## 本地端口
 
-For a hotfix that only repairs packaging or deployment, still follow the complete procedure above, including the GitHub Release and Docker workflow verification.
-
-## Local server port policy
-
-- ChatUI local development and manual test servers must always use port `8765`.
-- Never switch to another port automatically (including when `8765` is occupied).
-- Before starting a server, inspect the process listening on `8765`; if it is occupied, report the owning process and resolve or reuse that instance instead of starting a server on a different port.
-- Do not stop an existing `8765` listener unless it is verified to be the ChatUI instance in this workspace or the user explicitly asks to stop it.
-
-## Engineering standards
-
-- Every problem fix must identify and verify the root cause, then correct the underlying logic at the appropriate architectural layer. Symptom masking, special-case bypasses, and patchwork fixes are not acceptable.
-- Every fixed problem must have its own explicit quality gate that prevents recurrence. Add a dedicated automated regression test or deterministic validation for that exact failure mode, prove that it fails without the fix and passes with the fix, and wire it into `npm run check` and CI. A fix is not complete without its corresponding quality gate.
-- Keep browser, server, and shared-code boundaries described in `docs/architecture.md`.
-- Preserve root static-entry assets unless the static server, Docker image, tests, and documentation are updated together.
-- Add new tests to `test/unit/` or `test/smoke/` only; the removed `test/legacy/` directory must stay removed.
-- Keep package scripts, CI, Docker validation, and documentation aligned. Run `npm run check` before committing or releasing, not after every edit.
-- Do not commit generated reports, logs, local editor state, or secrets.
+- ChatUI 本地开发和手动测试只能使用端口 `8765`；被占用时禁止自动切换端口。
+- 启动前检查监听 `8765` 的进程；被占用时报告所属进程，确认或复用该实例。除非确认该进程是当前工作区的 ChatUI，或用户明确要求停止，否则不得停止现有监听进程。

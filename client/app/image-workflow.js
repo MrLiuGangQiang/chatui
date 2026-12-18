@@ -45,6 +45,9 @@
 
   function createImageWorkflow(deps = {}) {
     if (!deps.state) throw new Error("state is required");
+    const runtimeGuard = typeof deps.ensureRuntimeCurrent === 'function'
+      ? deps.ensureRuntimeCurrent
+      : async () => true;
     const dispatchContract = root?.[Symbol.for("chatui.module-registry.v1")]?.get("dispatchContract")
       || root?.ChatUIDispatchContract
       || (typeof require === "function" ? require("../../shared/dispatch-contract") : {});
@@ -67,6 +70,7 @@
     }
 
     async function sendImage(e, t = {}) {
+      if (!(await runtimeGuard())) return;
       with (deps) {
         const s = getConfig();
         if (!s.baseUrl || !s.imageModel)
@@ -110,7 +114,16 @@
         }
         let r = 0,
           l = null,
-          T = 0;
+          T = 0,
+          serverJobTerminal = false;
+        const releaseTerminalServerJob = jobId => {
+          if (!jobId || typeof disposeManagedJob !== "function") return Promise.resolve();
+          try {
+            return Promise.resolve(disposeManagedJob("image", jobId)).catch(() => {});
+          } catch {
+            return Promise.resolve();
+          }
+        };
         const imageStatusPhase = createImageStatusPhase();
         const parseCanonicalResponseIndex = value => {
           if (value === null || value === undefined || String(value).trim() === '') return null;
@@ -489,6 +502,7 @@
                 signal: a.abortController.signal,
               })));
           }
+          serverJobTerminal = !!x && (x.status === 'done' || x.status === 'completed');
           const C =
               h && selectedIndexes.length
                 ? normalizeLastGeneratedImage(i.lastGeneratedImage)
@@ -530,7 +544,6 @@
           const resultRaw = b.raw;
           const resultMetaText = b.metaText || `RT ${v}`;
           const resultImageContextText = JSON.stringify(resultImageContext);
-          const clarificationReplay = t.clarificationReplay || null;
           // A live node may detach or reject rich media while IndexedDB
           // persistence and the canonical save are in flight. Check the final
           // DOM at commit time instead of trusting the pre-save connectivity
@@ -639,7 +652,6 @@
                     kind: I.mode,
                     imageJobId: p || "",
                     displayItemId: c?.id || "",
-                    ...(clarificationReplay ? { clarificationReplay } : {}),
                     metaText: b.metaText || `RT ${v}`,
                   })
                 : Number.isFinite(t.replaceAssistantIndex)
@@ -654,7 +666,6 @@
                       kind: I.mode,
                       imageJobId: p || "",
                       displayItemId: c?.id || "",
-                      ...(clarificationReplay ? { clarificationReplay } : {}),
                       metaText: b.metaText || `RT ${v}`,
                     })
                   : completionMessages.push({
@@ -669,7 +680,6 @@
                       kind: I.mode,
                       imageJobId: p || "",
                       displayItemId: c?.id || "",
-                      ...(clarificationReplay ? { clarificationReplay } : {}),
                       metaText: b.metaText || `RT ${v}`,
                     }),
               await saveSessionMessages(n, completionMessages),
@@ -718,7 +728,6 @@
                   : completionMessages.length,
                 imageContext: resultImageContextText,
                 kind: I.mode,
-                ...(clarificationReplay ? { clarificationReplay } : {}),
                 metaText: b.metaText || `RT ${v}`,
               }),
               await saveSessionMessages(n, completionMessages),
@@ -749,6 +758,7 @@
           const statusCode = Number(e?.statusCode || e?.status || 0);
           const rejectedBeforeJob = !p && statusCode >= 400 && statusCode < 500;
           const terminalJobFailure = e?.terminalJob === true;
+          if (terminalJobFailure) serverJobTerminal = true;
           const renderFailure = rejectedBeforeJob || terminalJobFailure;
           if (renderFailure && !t.skipDurableSnapshot) clearDurableImageJob();
           if (renderFailure) {
@@ -782,7 +792,8 @@
           }
           throw e;
         } finally {
-          (A.forEach((e) => state.followingImageJobs.delete(e)),
+          (p && serverJobTerminal ? releaseTerminalServerJob(p) : Promise.resolve(),
+            A.forEach((e) => state.followingImageJobs.delete(e)),
             p && state.followingImageJobs.delete(p),
             l && clearInterval(l));
         }

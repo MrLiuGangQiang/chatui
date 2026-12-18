@@ -76,7 +76,7 @@
   }
 
   // Preflight 只处理不需要理解用户语义的确定性条件。
-  // 意图分类、澄清、工具选择和参数组装全部交给 AI 路由模型。
+  // 请求理解、工具选择和参数编排全部交给 Agent 内核。
   function buildPreflightDecision({ input = '', attachments = [], config = {} } = {}) {
     const size = validateMessageSize(input);
     const reply = (message, metaText, code) => ({ action: 'reply', message, metaText, code });
@@ -85,7 +85,9 @@
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if (!hasInput && !hasAttachments) return reply('请输入消息或添加附件。', '缺少输入', 'missing_input');
     if (!String(config.baseUrl || '').trim()) return reply('请先在设置里填写 Endpoint Base URL。', '配置缺失', 'missing_base_url');
-    if (!String(config.routeModel || config.chatModel || '').trim()) return reply('请先在设置里选择路由模型或聊天模型。', '配置缺失', 'missing_route_model');
+    const chatModel = String(config.chatModel || '').trim();
+    const agentModel = String(config.agentModel || '').trim();
+    if (!agentModel && !chatModel) return reply('请先在设置里选择聊天模型或 Agent 模型。', '配置缺失', 'missing_chat_model');
     return null;
   }
 

@@ -255,7 +255,7 @@ function testUndeliveredPendingSubmitIsPresentedAndClearedWithoutReplay() {
   const session = {
     id: 'session-a',
     messages: [{ role: 'user', content: 'draw two portraits' }],
-    display: [{ id: 'pending-submit-submit-a', role: 'assistant', rawText: '正在识别任务', pending: true, responseIndex: '1' }],
+    display: [{ id: 'pending-submit-submit-a', role: 'assistant', rawText: '正在准备请求', pending: true, responseIndex: '1' }],
   };
   const state = {
     sessions: [session], activeSessionId: session.id, taskStates: new Map(),
@@ -346,16 +346,21 @@ function testPendingOwnerYieldsOnlyToItsMatchingDurableHandoff() {
     'a payload-less display/local fallback must never outrank pending-submit');
   assert.strictEqual(jobWorkflow.findPendingSubmitHandoffJob(pending, { chatJob, imageJob: { ...imageJob, submissionId: 'submit-other' } }), null,
     'a durable job from another submission must never steal ownership');
+  const agentPending = { ...pending, jobKind: 'agent', jobId: 'agentjob-a', submissionId: 'submit-agent' };
+  const agentJob = { id: 'agentjob-a', kind: 'agent', submissionId: 'submit-agent' };
+  assert.deepStrictEqual(jobWorkflow.findPendingSubmitHandoffJob(agentPending, { chatJob, imageJob, agentJob }), { kind: 'agent', job: agentJob });
+  assert.strictEqual(jobWorkflow.findPendingSubmitHandoffJob(agentPending, { chatJob, imageJob, agentJob: { ...agentJob, submissionId: 'submit-other' } }), null,
+    'an agent job from another submission must never steal ownership');
 
   const app = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
   const resumeStart = app.indexOf('function resumeSessionJobs');
   const resumeEnd = app.indexOf('function resumeBackgroundSessionJobs', resumeStart);
   const resumeSource = app.slice(resumeStart, resumeEnd);
-  assert.ok(app.includes('findPendingSubmitHandoffJob?.(pendingSubmit,{chatJob,imageJob})'));
-  assert.ok(resumeSource.includes('if(pendingSubmit&&!handoffOwner){if(!chatJob?.id&&!imageJob?.id){getSubmitWorkflow().discardUndeliveredPendingSubmit?.(e);return void finishSessionTask(e)}getSubmitWorkflow().clearPendingSubmit?.(e)}'),
+  assert.ok(app.includes('findPendingSubmitHandoffJob?.(pendingSubmit,{chatJob,imageJob,agentJob})'));
+  assert.ok(resumeSource.includes('if(pendingSubmit&&!handoffOwner){if(!chatJob?.id&&!imageJob?.id){if(!agentJob?.id){getSubmitWorkflow().discardUndeliveredPendingSubmit?.(e);return void finishSessionTask(e)}}getSubmitWorkflow().clearPendingSubmit?.(e)}'),
     'a stale pending submit must be discarded only when no durable job exists; an available job must continue recovery');
   assert.ok(!resumeSource.includes('resumePendingSubmit'),
-    'refresh recovery must never replay a pre-handoff pending submit; only a durable chat/image/batch job may be resumed');
+    'refresh recovery must never replay a pre-handoff pending submit; only a durable chat/image/agent/batch job may be resumed');
 }
 
 function testExplicitCancellationIsNotRecoverablePageLeave() {
@@ -380,19 +385,44 @@ function testExplicitCancellationIsNotRecoverablePageLeave() {
     'the browser composition root must delegate explicit stop to the shared lifecycle controller');
 }
 
-function testImageHandoffUsesTheSameClientJobIdentity() {
+function testSubmitWorkflowOnlyHandsOffAgentJobs() {
   const submit = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
+  const editor = fs.readFileSync(path.join(__dirname, '../../client/app/image-editor-workflow.js'), 'utf8');
+  const regenerate = fs.readFileSync(path.join(__dirname, '../../client/app/regenerate-workflow.js'), 'utf8');
   const image = fs.readFileSync(path.join(__dirname, '../../client/app/image-workflow.js'), 'utf8');
-  assert.ok(submit.includes('jobKind:"image",stage:"handoff"') && submit.includes('clientJobId:preparedImageJobId'));
-  assert.match(image, /clientImageJobId\s*=\s*prepared\.jobId\s*\|\|\s*t\.clientJobId\s*\|\|\s*makeClientImageJobId\(\)/);
-  assert.strictEqual((image.match(/const e\s*=\s*clientImageJobId;/g) || []).length, 2, 'generation and edit must both reuse the durable preallocated image job id');
+
+  assert.ok(submit.includes('jobKind:"agent"'), 'ordinary submit must hand off only an Agent job');
+  assert.ok(!submit.includes('jobKind:"image"') && !submit.includes('jobKind:"chat"'),
+    'ordinary submit must not retain legacy image or chat handoff branches');
+  assert.ok(!submit.includes('sendImage(') && !submit.includes('sendChat(') && !submit.includes('sendImageBatch('),
+    'ordinary submit must not retain legacy dispatch calls');
+
+  const editJobId = editor.indexOf('const editJobId');
+  const editDispatch = editor.indexOf('clientJobId: editJobId', editJobId);
+  assert.ok(editJobId >= 0 && editDispatch > editJobId,
+    'explicit image editing must preallocate one durable job id and pass it to the image job');
+  assert.match(regenerate, /prepareHandoff\("image",makeClientImageJobId\?\.\(\)\)/,
+    'forced image regeneration must preallocate one durable image job id');
+  assert.match(regenerate, /clientJobId:jobId/,
+    'forced image regeneration must forward the same preallocated job id');
+  assert.match(image, /clientImageJobId\s*=\s*prepared\.jobId\s*\|\|\s*t\.clientJobId\s*\|\|\s*makeClientImageJobId\(\)/,
+    'image generation and editing must reuse the durable preallocated job id');
+  assert.strictEqual((image.match(/const e\s*=\s*clientImageJobId;/g) || []).length, 2,
+    'generation and edit must both reuse the durable preallocated image job id');
 }
 
 function testTerminalPreflightCommitsBeforeOwnerClear() {
   const submit = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
-  assert.ok(submit.includes('await persistPendingTerminalMessages();commitTerminalEvent(taskEvents.TASK_COMPLETED_COMMITTED,{submissionId});clearPendingSubmit(sessionId)'),
-    'terminal preflight and clarification responses must pass the terminal guard after commit and before pending ownership is cleared');
-  assert.ok(submit.includes('failure.preservePendingSubmit=!0'), 'a failed terminal commit must retain pending ownership for reload recovery');
+  const finishStart = submit.indexOf('const finishPreflightReply=');
+  const persistIndex = submit.indexOf('await persistPendingTerminalMessages()', finishStart);
+  const commitIndex = submit.indexOf('commitTerminalEvent(meta.terminalEvent||taskEvents.TASK_COMPLETED_COMMITTED', persistIndex);
+  const clearIndex = submit.indexOf('clearPendingSubmit(sessionId)', commitIndex);
+  assert.ok(finishStart >= 0 && persistIndex > finishStart && commitIndex > persistIndex && clearIndex > commitIndex,
+    'terminal preflight replies must persist their message, commit the terminal event, then clear pending ownership');
+  assert.match(submit, /const preservePendingSubmit=.*shouldPreservePendingSubmitOnError/,
+    'submit failures must classify recoverable pending ownership through the shared lifecycle policy');
+  assert.ok(!submit.includes('pendingClarification') && !submit.includes('clarificationSlots'),
+    'terminal preflight must not retain legacy clarification state');
 }
 
 function testTerminalManagedJobErrorsReleaseRecoveryOwners() {
@@ -425,8 +455,13 @@ function testImageCompletionCommitsBeforeClearingRecoveryOwner() {
   const clear = image.indexOf('(t.skipDurableSnapshot || clearDurableImageJob(), notifyInterfaceCompleted(), playDoneSound());', normalSave);
   assert.ok(normalSave >= 0 && clear > normalSave,
     'normal image completion must durably save its reconciled canonical message before clearing its job and publishing completion');
-  assert.match(resume, /completedSession\s*&&\s*\(?await saveSessionMessages\(e,\s*completedSession\.messages\s*\|\|\s*\[\]\)\)?;\s*\(?clearImageJob\(e\)/,
-    'resumed image completion must durably commit reconciliation before clearing its job');
+  const resumeSave = resume.indexOf('(await saveSessionMessages(e, completedSession.messages || []));');
+  const resumeDispose = resume.indexOf('disposeManagedJob("image", s.id)', resumeSave);
+  const resumeClear = resume.indexOf('clearImageJob(e)', resumeDispose);
+  assert.ok(
+    resumeSave >= 0 && resumeDispose > resumeSave && resumeClear > resumeDispose,
+    'resumed image completion must durably commit reconciliation, dispose the consumed server job, then clear its recovery owner',
+  );
 }
 
 module.exports = [
@@ -440,7 +475,7 @@ module.exports = [
   testUndeliveredPendingSubmitIsPresentedAndClearedWithoutReplay,
   testPendingOwnerYieldsOnlyToItsMatchingDurableHandoff,
   testExplicitCancellationIsNotRecoverablePageLeave,
-  testImageHandoffUsesTheSameClientJobIdentity,
+  testSubmitWorkflowOnlyHandsOffAgentJobs,
   testTerminalPreflightCommitsBeforeOwnerClear,
   testTerminalManagedJobErrorsReleaseRecoveryOwners,
   testImageCompletionCommitsBeforeClearingRecoveryOwner,

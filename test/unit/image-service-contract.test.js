@@ -15,6 +15,7 @@ function testImageResultParsesContainerArrays() {
   assertImageSources({ images: [{ src: 'https://img.example/images-src.png' }] }, ['https://img.example/images-src.png']);
   assertImageSources({ output: [{ image_url: 'https://img.example/output-url.png' }] }, ['https://img.example/output-url.png']);
   assertImageSources(['https://img.example/string-array.png'], ['https://img.example/string-array.png']);
+  assertImageSources(['iVBORw0KGgoAAAAA'], ['data:image/png;base64,iVBORw0KGgoAAAAA']);
 }
 
 function testImageResultParsesItemAliases() {
@@ -25,10 +26,11 @@ function testImageResultParsesItemAliases() {
       { image_url: { url: 'https://img.example/nested-image-url.png' } },
       { image: { src: 'https://img.example/nested-image-src.png' } },
       { image: 'https://img.example/image.png' },
-      { image_base64: 'BASE64A' },
-      { base64: 'BASE64B' },
-      { b64_json: 'BASE64C' },
+      { image_base64: 'iVBORw0KGgoAAAAA' },
+      { base64: '/9j/4AAQSkZJRg==' },
+      { b64_json: 'R0lGODlh' },
       { b64_json: 'data:image/webp;base64,DATAURLB64' },
+      { b64_json: 'bm90LWFuLWltYWdl' },
     ],
   }, [
     'https://img.example/src.png',
@@ -36,13 +38,14 @@ function testImageResultParsesItemAliases() {
     'https://img.example/nested-image-url.png',
     'https://img.example/nested-image-src.png',
     'https://img.example/image.png',
-    'data:image/png;base64,BASE64A',
-    'data:image/png;base64,BASE64B',
-    'data:image/png;base64,BASE64C',
+    'data:image/png;base64,iVBORw0KGgoAAAAA',
+    'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    'data:image/gif;base64,R0lGODlh',
     'data:image/webp;base64,DATAURLB64',
   ]);
 
   assert.strictEqual(extracted.images[0].revisedPrompt, 'a semantic cat portrait');
+  assert.strictEqual(extracted.images[5].mime, 'image/png');
   assert.strictEqual(extracted.images[5].raw, '[base64 image]');
   assert.ok(extracted.raw.includes('https://img.example/src.png'));
   assert.ok(extracted.raw.includes('[base64 image]'));
@@ -55,6 +58,8 @@ function testImageResultEmptyAndRawContracts() {
   assert.strictEqual(raw.url, '');
   assert.strictEqual(raw.b64, '');
   assert.ok(raw.raw.includes('revised_prompt'));
+  const unknownBase64 = imageService.extractImageResult({ data: [{ b64_json: 'bm90LWFuLWltYWdl' }] });
+  assert.strictEqual(unknownBase64.kind, 'raw', 'unknown base64 bytes must not be guessed as image/png');
 }
 
 async function testImageFileToJobPayloadContracts() {
@@ -104,6 +109,11 @@ async function testImageFileToJobPayloadContracts() {
 
   assert.strictEqual(await imageService.imageFileToJobPayload({ name: 'remote.png', src: 'https://img.example/remote.png' }, async () => ''), null);
   assert.strictEqual(await imageService.imageFileToJobPayload({ name: 'empty.png', dataUrl: 'data:image/png;base64,' }, async () => ''), null);
+  assert.strictEqual(
+    await imageService.imageFileToJobPayload({ name: 'unknown.bin', dataUrl: 'data:application/octet-stream;base64,AAAA' }, async () => ''),
+    null,
+    'upload serialization must not guess image/png when neither the file nor data URL declares an image MIME',
+  );
 }
 
 async function testImageFilesToJobPayloadContracts() {

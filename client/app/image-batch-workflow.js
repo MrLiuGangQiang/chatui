@@ -43,6 +43,9 @@
 
   function createImageBatchWorkflow(deps = {}) {
     if (!deps.state) throw new Error('state is required');
+    const runtimeGuard = typeof deps.ensureRuntimeCurrent === 'function'
+      ? deps.ensureRuntimeCurrent
+      : async () => true;
     const {
       state,
       getConfig,
@@ -261,6 +264,7 @@
     }
 
     async function runImageBatch(sessionId = state.activeSessionId, options = {}) {
+      if (!(await runtimeGuard())) return;
       const {
         items = [],
         batchJobId = makeClientBatchJobId(),
@@ -269,7 +273,6 @@
         responseIndex = '',
         userMessageId = '',
         turnId = '',
-        clarificationReplay = null,
         onDurableHandoff,
         onInterfaceCompleted,
         pollIntervalMs = 2500,
@@ -527,7 +530,6 @@
           kind: 'image',
           imageJobId: batchJobId,
           displayItemId: batchParent.id || '',
-          ...(clarificationReplay ? { clarificationReplay } : {}),
         };
         const sessionMessages = sessionId === state.activeSessionId
           ? state.messages

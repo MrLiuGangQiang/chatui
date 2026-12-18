@@ -77,7 +77,7 @@ function testTouchPointerUpSwitchesEvenAfterTheSessionListRerenders() {
 
 function testMobileSessionTouchFixHasACacheVersion() {
   const index = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf8');
-  assert.ok(index.includes('session-ui-workflow.js?v=1.3.16-mode-isolation-mobile-touch-switch'));
+  assert.ok(index.includes('session-ui-workflow.js?v=1.3.17-mode-isolation-mobile-touch-switch'));
 }
 
 module.exports = [

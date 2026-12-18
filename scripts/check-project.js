@@ -8,7 +8,6 @@ const { readVersion } = require('./version-source');
 const ROOT = path.resolve(__dirname, '..');
 const REQUIRED_STATIC_FILES = ['index.html', 'app.js', 'styles.css', 'favicon.svg'];
 const REQUIRED_RUNTIME_FILES = ['server.js'];
-const REQUIRED_DOCUMENTATION_FILES = ['docs/architecture.md', 'docs/development.md'];
 const REQUIRED_PROJECT_FILES = ['version.json', 'package.json', 'package-lock.json', 'Dockerfile', 'server/http/static.js'];
 const REQUIRED_SCRIPTS = [
   'check:project',
@@ -17,8 +16,6 @@ const REQUIRED_SCRIPTS = [
   'check:all',
   'check',
   'test',
-  'eval:intent',
-  'eval:intent:models',
   'start',
   'verify:release',
   'verify:release-ref',
@@ -52,7 +49,6 @@ function checkProject({ root = ROOT } = {}) {
   for (const file of REQUIRED_PROJECT_FILES) requireRegularFile(root, file, 'required project file');
   for (const file of REQUIRED_STATIC_FILES) requireRegularFile(root, file, 'required static file');
   for (const file of REQUIRED_RUNTIME_FILES) requireRegularFile(root, file, 'required runtime file');
-  for (const file of REQUIRED_DOCUMENTATION_FILES) requireRegularFile(root, file, 'required documentation file');
 
   const packageJson = readJson('package.json', root);
   const packageLock = readJson('package-lock.json', root);
@@ -76,20 +72,18 @@ function checkProject({ root = ROOT } = {}) {
     version,
     staticFiles: REQUIRED_STATIC_FILES.length,
     runtimeFiles: REQUIRED_RUNTIME_FILES.length,
-    documentationFiles: REQUIRED_DOCUMENTATION_FILES.length,
   };
 }
 
 if (require.main === module) {
   const result = checkProject();
-  console.log(`Project checks passed for v${result.version} (${result.staticFiles} static files, ${result.runtimeFiles} runtime files, ${result.documentationFiles} documentation files).`);
+  console.log(`Project checks passed for v${result.version} (${result.staticFiles} static files, ${result.runtimeFiles} runtime files).`);
 }
 
 module.exports = {
   ROOT,
   REQUIRED_STATIC_FILES,
   REQUIRED_RUNTIME_FILES,
-  REQUIRED_DOCUMENTATION_FILES,
   REQUIRED_PROJECT_FILES,
   REQUIRED_SCRIPTS,
   checkProject,

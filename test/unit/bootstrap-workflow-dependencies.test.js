@@ -125,49 +125,7 @@ async function testBootstrapWorkflowUsesExplicitDependenciesAndStartsWithBrowser
 }
 
 
-async function testBootstrapBindsClarificationChoiceWorkflowFromModuleRegistry() {
-  const { deps } = createBootstrapDependencies();
-  const registrySymbol = Symbol.for('chatui.module-registry.v1');
-  const previousRegistry = globalThis[registrySymbol];
-  const registry = previousRegistry instanceof Map ? previousRegistry : new Map();
-  const hadChoice = registry.has('clarificationChoiceWorkflow');
-  const previousChoice = registry.get('clarificationChoiceWorkflow');
-  const previousApp = globalThis.ChatUIApp;
-  let bindCount = 0;
-  let received = null;
-
-  if (!(previousRegistry instanceof Map)) globalThis[registrySymbol] = registry;
-  registry.set('clarificationChoiceWorkflow', {
-    createClarificationChoiceWorkflow(options) {
-      received = options;
-      return { bind() { bindCount += 1; } };
-    },
-  });
-  globalThis.ChatUIApp = { appContext: { getWorkflowModule: () => null } };
-
-  try {
-    await createBootstrapWorkflow(deps).start();
-    await Promise.resolve();
-  } finally {
-    if (hadChoice) registry.set('clarificationChoiceWorkflow', previousChoice);
-    else registry.delete('clarificationChoiceWorkflow');
-    if (!(previousRegistry instanceof Map)) delete globalThis[registrySymbol];
-    if (previousApp === undefined) delete globalThis.ChatUIApp;
-    else globalThis.ChatUIApp = previousApp;
-  }
-
-  assert.strictEqual(bindCount, 1, 'bootstrap must bind the registry-backed clarification choice workflow');
-  assert.strictEqual(received?.state, deps.state);
-  assert.strictEqual(received?.document, deps.document);
-  assert.strictEqual(received?.messages, deps.$('messages'));
-  assert.strictEqual(received?.saveSessionsMeta, deps.saveSessionsMeta);
-  assert.strictEqual(received?.onSubmit, deps.onSubmit);
-  assert.strictEqual(received?.toast, deps.toast);
-  assert.strictEqual(received?.openImagePreview, deps.openImagePreview);
-}
-
 module.exports = [
   testEveryReasoningChoiceClosesTheMenuAfterSelection,
   testBootstrapWorkflowUsesExplicitDependenciesAndStartsWithBrowserTimers,
-  testBootstrapBindsClarificationChoiceWorkflowFromModuleRegistry,
 ];

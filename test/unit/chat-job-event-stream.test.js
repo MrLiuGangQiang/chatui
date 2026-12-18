@@ -252,6 +252,41 @@ async function testDefaultChatJobPollingUsesServiceGet() {
   assert.strictEqual(result.status, 'running');
 }
 
+
+async function testAgentRunningArtifactSnapshotUsesUpdateEventBranch() {
+  const { FakeEventSource, instances } = fakeEventSource();
+  const updates = [];
+  const waiting = jobWorkflow.waitJobEvent(
+    '/api/agent-jobs/agentjob-live-artifacts/events',
+    event => updates.push(event),
+    { EventSource: FakeEventSource },
+  );
+  await nextTurn();
+  assert.strictEqual(instances.length, 1, 'Agent Jobs must use the full-snapshot EventSource branch');
+
+  const running = {
+    id: 'agentjob-live-artifacts',
+    status: 'running',
+    agentTrace: { schema_version: 'agent_trace.v1', status: 'running', title: 'processing', steps: [] },
+    data: {
+      choices: [{ message: { content: '' } }],
+      artifacts: [{ id: 'art_img_1', filename: 'live.png', mime: 'image/png', kind: 'image', width: 32, height: 32, byteLength: 3 }],
+    },
+  };
+  instances[0].emit('update', running);
+  assert.strictEqual(updates.length, 1);
+  assert.strictEqual(updates[0].status, 'running');
+  assert.strictEqual(updates[0].data.artifacts[0].id, 'art_img_1', 'running image metadata must reach the Agent workflow before terminal completion');
+
+  const done = { ...running, status: 'done' };
+  instances[0].emit('update', done);
+  const finalData = await waiting;
+  assert.strictEqual(updates.at(-1).status, 'done');
+  assert.strictEqual(updates.length, 2);
+  assert.strictEqual(finalData.artifacts[0].id, 'art_img_1');
+  assert.strictEqual(instances[0].closed, true, 'terminal Agent snapshots must close their EventSource');
+}
+
 module.exports = [
   testDifferentSessionsUseDedicatedEventSources,
   testSameSessionJobReusesOneEventSource,
@@ -263,4 +298,5 @@ module.exports = [
   testImagePollingContinuesWhilePageIsMarkedHidden,
   testPageUnloadStopsReconnectAndRejectsFollower,
   testDefaultChatJobPollingUsesServiceGet,
+  testAgentRunningArtifactSnapshotUsesUpdateEventBranch,
 ];

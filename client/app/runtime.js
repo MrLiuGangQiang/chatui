@@ -82,6 +82,18 @@
     }
   }
 
+  function createRuntimeFreshnessGuard({ checkBuild = ensureCurrentRuntimeBuild } = {}) {
+    let pending = null;
+    return function ensureCurrentRuntime(...args) {
+      if (pending) return pending;
+      pending = Promise.resolve()
+        .then(() => checkBuild(...args))
+        .then(result => result?.reloading !== true, () => true)
+        .finally(() => { pending = null; });
+      return pending;
+    };
+  }
+
   function createDoneSound({ AudioContextImpl = window.AudioContext || window.webkitAudioContext, userActivation = window.navigator?.userActivation, logger = console } = {}) {
     let audioCtx = null;
     async function unlockDoneSound({ userGesture = false } = {}) {
@@ -134,6 +146,6 @@
 
   window.ChatUIApp = Object.freeze({
     ...(window.ChatUIApp || {}),
-    runtime: Object.freeze({ setDisplayedVersion, loadAppVersion, ensureCurrentRuntimeBuild, createDoneSound }),
+    runtime: Object.freeze({ setDisplayedVersion, loadAppVersion, ensureCurrentRuntimeBuild, createRuntimeFreshnessGuard, createDoneSound }),
   });
 })();

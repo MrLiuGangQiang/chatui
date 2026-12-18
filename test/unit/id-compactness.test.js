@@ -57,17 +57,6 @@ function testGeneratedNativeIdStaysCompact() {
   assert.ok(id.length <= 20, `resource identity id must stay under 20 chars, got ${id} (${id.length})`);
 }
 
-function testClarificationIdStaysCompact() {
-  const clarification = require('../../shared/clarification-answer');
-  const pending = clarification.createPendingClarification({
-    messages: [{ role: 'user', content: '请选择要修改的图片' }],
-    clarificationText: '选择要修改的图片',
-  });
-  const id = String(pending.id || '');
-  assert.match(id, /^clarify_[a-z0-9]{16}$/, `clarification id must be compact, got ${id}`);
-  assert.ok(id.length <= 24, `clarification id must stay under 24 chars, got ${id} (${id.length})`);
-}
-
 function testImageReferenceIdsStayCompact() {
   const imageReferences = require('../../client/core/image-references');
   const referenceId = imageReferences.makeImageReferenceId('a-prompt-that-is-very-long-'.repeat(6));
@@ -98,36 +87,7 @@ function testMessageRecordImageIdsStayCompact() {
   assert.ok(context.attachments[0].imageId.length <= 62, `generated image id must stay compact, got ${context.attachments[0].imageId} (${context.attachments[0].imageId.length})`);
 }
 
-function testRouteContextBudgetShrinks() {
-  const routeIntentWorkflow = require('../../client/app/route-intent-workflow');
-  const previousCore = globalThis.ChatUICore;
-  delete globalThis.ChatUICore;
-  const messages = Array.from({ length: 40 }, (_, index) => ({
-    role: index % 2 === 0 ? 'user' : 'assistant',
-    displayItemId: `message-${index + 1}`,
-    content: `historical message ${index + 1} ${'x'.repeat(580)}`,
-  }));
-  const workflow = routeIntentWorkflow.createRouteIntentWorkflow({
-    state: {
-      activeSessionId: 'long-session',
-      mode: 'chat',
-      autoMode: true,
-      sessions: [],
-      messages,
-    },
-    getConfig: () => ({ context: { windowTokens: 262144 } }),
-  });
-  try {
-    const context = workflow.buildRouteContext('long-session');
-    const serializedSize = JSON.stringify(context).length;
-    assert.ok(serializedSize <= 500000, `route context must stay within 500000 chars, got ${serializedSize}`);
-    assert.ok(context.recent_messages.some(message => message.id === 'message-40'), 'latest message must be retained');
-    assert.ok(context.recent_messages.some(message => message.id === 'message-1'), 'oldest message must be retained within budget');
-  } finally {
-    if (previousCore === undefined) delete globalThis.ChatUICore;
-    else globalThis.ChatUICore = previousCore;
-  }
-}
+
 
 module.exports = [
   testJobIdStaysCompact,
@@ -136,8 +96,6 @@ module.exports = [
   testDisplayItemIdStaysCompact,
   testSubmissionIdStaysCompact,
   testGeneratedNativeIdStaysCompact,
-  testClarificationIdStaysCompact,
   testImageReferenceIdsStayCompact,
   testMessageRecordImageIdsStayCompact,
-  testRouteContextBudgetShrinks,
 ];

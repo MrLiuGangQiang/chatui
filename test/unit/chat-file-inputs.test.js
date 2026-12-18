@@ -191,6 +191,18 @@ function testResponsesPayloadEmitsNoThinkDirectiveWhenDisabled() {
   assert.strictEqual(chatService.messagesHaveInputFiles(messages), true);
 }
 
+function testResponsesPayloadDisablesReasoningWithoutProviderSpecificModelFields() {
+  for (const model of ['qwen-plus', 'glm-4.5', 'deepseek-reasoner', 'kimi-k2']) {
+    const payload = chatService.buildResponsesPayload(model, [{ role: 'user', content: 'hello' }], {
+      reasoningEnabled: false,
+      stream: false,
+    });
+    assert.deepStrictEqual(payload.reasoning, { effort: 'none' }, `${model} must use the standard Responses reasoning envelope`);
+    assert.strictEqual(Object.hasOwn(payload, 'enable_thinking'), false, `${model} must not receive guessed vendor fields`);
+    assert.strictEqual(Object.hasOwn(payload, 'thinking'), false, `${model} must not receive guessed vendor fields`);
+  }
+}
+
 function testNativeFileHistoryNeverProjectsLegacyInlineText() {
   const workflow = chatWorkflow.createChatWorkflow({ state: {} });
   const context = {
@@ -389,6 +401,7 @@ module.exports = [
   testExecutionImagesUseSelectedAttachmentOrderWithoutPromptAnnotations,
   testOcrExecutionAddsLiteralReadingGuard,
   testResponsesPayloadEmitsNoThinkDirectiveWhenDisabled,
+  testResponsesPayloadDisablesReasoningWithoutProviderSpecificModelFields,
   testNativeFileHistoryNeverProjectsLegacyInlineText,
   testChatWorkflowPreparesPdfBeforeBuildingAndForcesResponsesWithoutReasoning,
 ];

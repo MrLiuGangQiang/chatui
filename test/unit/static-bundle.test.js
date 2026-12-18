@@ -101,83 +101,109 @@ function testHeavyMarkdownEnhancementsAreDeferredFromPrimaryBundle() {
   assert.match(loader, /local: '\.\/vendor\/katex\.min\.js'/, 'KaTeX must remain available from the self-hosted dependency loader');
 }
 
-function testFileInputContractLoadsBeforeItsBrowserConsumers() {
-  const root = path.join(__dirname, '../..');
+function testManifestLoadsRuntimeContractsInDependencyOrder() {
+  const root = path.join(__dirname, '..', '..');
   const entries = staticBundle.parseAssetManifest(root, `${root}${path.sep}`, 'js');
   const paths = entries.map(entry => entry.urlPath);
-  const registryIndex = paths.indexOf('/client/runtime/module-registry.js');
-  const responsesOutputIndex = paths.indexOf('/shared/responses-output.js');
-  const textHashIndex = paths.indexOf('/client/core/text-hash.js');
-  const coreIndex = paths.indexOf('/client/core/browser.js');
-  const imageExecutionIndex = paths.indexOf('/client/core/image-execution.js');
-  const taskContinuityIndex = paths.indexOf('/shared/task-continuity.js');
-  const imageRouteContextIndex = paths.indexOf('/client/core/image-route-context.js');
-  const attachmentsIndex = paths.indexOf('/client/core/attachments.js');
-  const imageGenerationServiceIndex = paths.indexOf('/client/services/image-generation-service.js');
-  const messagePrimitivesIndex = paths.indexOf('/client/core/message-primitives.js');
-  const submitHelpersIndex = paths.indexOf('/client/app/submit-workflow.helpers.js');
-  const routeServiceIndex = paths.indexOf('/client/services/route-service.js');
-  const sharedPlanIndex = paths.indexOf('/shared/dispatch-contract.js');
-  const imagePlanIndex = paths.indexOf('/shared/image-plan.js');
-  const imageInstructionIndex = paths.indexOf('/shared/image-instruction.js');
-  const capabilityRegistryIndex = paths.indexOf('/shared/capability-registry.js');
-  const routeIntentIndex = paths.indexOf('/shared/route-intent.js');
-  const resourceIdentityIndex = paths.indexOf('/client/core/resource-identity.js');
-  const routeCandidatesIndex = paths.indexOf('/client/services/route-candidates.js');
-  const routeMemoryRetrievalIndex = paths.indexOf('/client/services/route-memory-retrieval.js');
-  const routePromptsIndex = paths.indexOf('/client/services/route-prompts.js');
-  const routeSemanticNormalizerIndex = paths.indexOf('/client/services/route-semantic-normalizer.js');
-  const routeResourceBindingIndex = paths.indexOf('/client/services/route-resource-binding.js');
-  const routeImagePlanCompilerIndex = paths.indexOf('/client/services/route-image-plan-compiler.js');
-  const streamCheckpointIndex = paths.indexOf('/client/services/stream-checkpoint-store.js');
-  const sessionRecoveryIndex = paths.indexOf('/client/services/session-snapshot-recovery.js');
-  const sessionDisplayIndex = paths.indexOf('/client/app/session-display.js');
-  const submitPolicyIndex = paths.indexOf('/client/app/submit-workflow-policy.js');
-  const executionStatusIndex = paths.indexOf('/client/app/execution-status.js');
-  const formattingIndex = paths.indexOf('/client/app/formatting.js');
-  const submitWorkflowIndex = paths.indexOf('/client/app/submit-workflow.js');
-  const contractIndex = paths.indexOf('/shared/file-inputs.js');
-  const chatServiceIndex = paths.indexOf('/client/services/chat-service.js');
-  const workflowIndex = paths.indexOf('/client/app/attachments-workflow.js');
+  const indexOf = filePath => paths.indexOf(filePath);
 
-  assert.ok(registryIndex >= 0 && registryIndex < textHashIndex, 'the hidden module registry must load before registered browser modules');
-  assert.ok(responsesOutputIndex >= 0 && registryIndex < responsesOutputIndex && responsesOutputIndex < routeServiceIndex,
-    'the shared Responses output interpreter must register before route transport parsing');
-  assert.ok(textHashIndex >= 0 && textHashIndex < coreIndex, 'shared text hashing must load before performance/render consumers');
-  assert.ok(coreIndex >= 0 && contractIndex > coreIndex, 'the shared file-input contract must register after ChatUICore exists');
-  assert.ok(imageExecutionIndex >= 0 && imageExecutionIndex < paths.indexOf('/client/app/image-workflow.js'), 'image execution policy must load before image workflow');
-  assert.ok(taskContinuityIndex >= 0 && taskContinuityIndex < imageRouteContextIndex,
-    'task continuity must register before browser route-context restoration captures the module');
-  assert.ok(taskContinuityIndex < attachmentsIndex,
-    'task continuity must register before shared image-context storage validation');
-  assert.ok(taskContinuityIndex < imageGenerationServiceIndex && taskContinuityIndex < routeServiceIndex,
-    'task continuity must register before image generation and route compilation consumers');
-  assert.ok(messagePrimitivesIndex >= 0 && messagePrimitivesIndex < submitHelpersIndex, 'shared message primitives must load before submit workflow helpers');
-  assert.ok(sharedPlanIndex >= 0 && sharedPlanIndex < routeServiceIndex, 'the shared dispatch-contract contract must load before route service composition');
-  assert.ok(capabilityRegistryIndex >= 0 && capabilityRegistryIndex < routeIntentIndex, 'the capability registry must load before the route-intent protocol');
-  assert.ok(routeIntentIndex >= 0 && routeIntentIndex < sharedPlanIndex, 'the route-intent protocol must load before the final dispatch-contract contract');
-  assert.ok(imagePlanIndex >= 0 && imagePlanIndex < routeServiceIndex, 'the image-plan protocol must load before route service composition');
-  assert.ok(imageInstructionIndex >= 0 && imageInstructionIndex < routeServiceIndex,
-    'the image-instruction protocol must load before route service composition');
-  assert.ok(routeIntentIndex < routeServiceIndex, 'the route-intent protocol must load before route service composition');
-  assert.ok(resourceIdentityIndex >= 0 && resourceIdentityIndex < routeServiceIndex, 'resource identity must load before route service composition');
-  assert.ok(routeCandidatesIndex >= 0 && routeCandidatesIndex < routeServiceIndex, 'route candidates must load before route service composition');
-  assert.ok(routeMemoryRetrievalIndex >= 0 && routeMemoryRetrievalIndex < routeServiceIndex, 'route memory retrieval must load before route service composition');
-  assert.ok(routePromptsIndex >= 0 && routePromptsIndex < routeServiceIndex, 'route prompts must load before route service composition');
-  assert.ok(routeSemanticNormalizerIndex >= 0 && routeSemanticNormalizerIndex < routeServiceIndex, 'route semantic normalizer must load before route service composition');
-  assert.ok(routeResourceBindingIndex >= 0 && routeResourceBindingIndex < routeServiceIndex, 'route resource binding must load before route service composition');
-  assert.ok(routeImagePlanCompilerIndex >= 0 && routeResourceBindingIndex < routeImagePlanCompilerIndex && routeImagePlanCompilerIndex < routeServiceIndex,
-    'route image-plan compiler must load after resource binding and before route service composition');
-  assert.ok(streamCheckpointIndex >= 0 && streamCheckpointIndex < sessionDisplayIndex, 'stream checkpoint storage must load before session display composition');
-  assert.ok(sessionRecoveryIndex >= 0 && sessionRecoveryIndex < sessionDisplayIndex, 'session snapshot recovery must load before session display composition');
-  assert.ok(submitPolicyIndex >= 0 && submitPolicyIndex < submitWorkflowIndex, 'submit policy must load before submit workflow composition');
-  assert.ok(executionStatusIndex >= 0 && executionStatusIndex < formattingIndex, 'execution status policy must load before pending status formatting');
-  assert.ok(executionStatusIndex < submitWorkflowIndex, 'execution status policy must load before submit workflow composition');
-  assert.ok(executionStatusIndex < paths.indexOf('/client/app/chat-workflow.js'), 'execution status policy must load before chat workflow composition');
-  assert.ok(executionStatusIndex < paths.indexOf('/client/app/image-workflow.js'), 'execution status policy must load before image workflow composition');
-  assert.ok(executionStatusIndex < paths.indexOf('/client/app/route-intent-workflow.js'), 'execution status policy must load before route workflow composition');
-  assert.ok(contractIndex < chatServiceIndex, 'the contract must load before chat payload construction');
-  assert.ok(contractIndex < workflowIndex, 'the contract must load before attachment selection and upload workflows');
+  const registryIndex = indexOf('/client/runtime/module-registry.js');
+  const responsesOutputIndex = indexOf('/shared/responses-output.js');
+  const taskContinuityIndex = indexOf('/shared/task-continuity.js');
+  const textHashIndex = indexOf('/client/core/text-hash.js');
+  const imageExecutionIndex = indexOf('/client/core/image-execution.js');
+  const imageRouteContextIndex = indexOf('/client/core/image-route-context.js');
+  const attachmentsIndex = indexOf('/client/core/attachments.js');
+  const capabilityRegistryIndex = indexOf('/shared/capability-registry.js');
+  const dispatchContractIndex = indexOf('/shared/dispatch-contract.js');
+  const resourceIdentityIndex = indexOf('/client/core/resource-identity.js');
+  const coreIndex = indexOf('/client/core/browser.js');
+  const messagePrimitivesIndex = indexOf('/client/core/message-primitives.js');
+  const fileInputsIndex = indexOf('/shared/file-inputs.js');
+  const directImageRouteIndex = indexOf('/client/core/direct-image-route.js');
+  const imageGenerationServiceIndex = indexOf('/client/services/image-generation-service.js');
+  const chatServiceIndex = indexOf('/client/services/chat-service.js');
+  const executionStatusIndex = indexOf('/client/app/execution-status.js');
+  const formattingIndex = indexOf('/client/app/formatting.js');
+  const attachmentsWorkflowIndex = indexOf('/client/app/attachments-workflow.js');
+  const streamCheckpointIndex = indexOf('/client/services/stream-checkpoint-store.js');
+  const sessionRecoveryIndex = indexOf('/client/services/session-snapshot-recovery.js');
+  const sessionDisplayIndex = indexOf('/client/app/session-display.js');
+  const imageEditorIndex = indexOf('/client/app/image-editor-workflow.js');
+  const submitHelpersIndex = indexOf('/client/app/submit-workflow.helpers.js');
+  const submitPolicyIndex = indexOf('/client/app/submit-workflow-policy.js');
+  const submitWorkflowIndex = indexOf('/client/app/submit-workflow.js');
+  const chatWorkflowIndex = indexOf('/client/app/chat-workflow.js');
+  const imageWorkflowIndex = indexOf('/client/app/image-workflow.js');
+  const regenerateWorkflowIndex = indexOf('/client/app/regenerate-workflow.js');
+
+  for (const [label, index] of Object.entries({
+    registryIndex, responsesOutputIndex, taskContinuityIndex, textHashIndex, imageExecutionIndex,
+    imageRouteContextIndex, attachmentsIndex, capabilityRegistryIndex, dispatchContractIndex,
+    resourceIdentityIndex, coreIndex, messagePrimitivesIndex, fileInputsIndex, directImageRouteIndex,
+    imageGenerationServiceIndex, chatServiceIndex, executionStatusIndex, formattingIndex,
+    attachmentsWorkflowIndex, streamCheckpointIndex, sessionRecoveryIndex, sessionDisplayIndex,
+    imageEditorIndex, submitHelpersIndex, submitPolicyIndex, submitWorkflowIndex, chatWorkflowIndex,
+    imageWorkflowIndex, regenerateWorkflowIndex,
+  })) {
+    assert.ok(index >= 0, `${label} must be present in the browser manifest`);
+  }
+
+  assert.ok(registryIndex < textHashIndex && textHashIndex < coreIndex,
+    'the hidden module registry and text hash must load before browser core consumers');
+  assert.ok(responsesOutputIndex < chatWorkflowIndex,
+    'the shared Responses output interpreter must load before chat workflow composition');
+  assert.ok(taskContinuityIndex < imageRouteContextIndex && taskContinuityIndex < attachmentsIndex,
+    'task continuity must load before image context and attachment normalization');
+  assert.ok(taskContinuityIndex < imageGenerationServiceIndex && taskContinuityIndex < directImageRouteIndex,
+    'task continuity must load before image generation and direct image routing');
+  assert.ok(capabilityRegistryIndex < dispatchContractIndex && capabilityRegistryIndex < directImageRouteIndex,
+    'the capability registry must load before dispatch contract compilation');
+  assert.ok(dispatchContractIndex < directImageRouteIndex && resourceIdentityIndex < directImageRouteIndex,
+    'dispatch contract and resource identity must load before direct image route compilation');
+  assert.ok(directImageRouteIndex < imageEditorIndex && directImageRouteIndex < regenerateWorkflowIndex,
+    'direct image routing must load before explicit image editing and forced-image regeneration');
+  assert.ok(imageExecutionIndex < imageWorkflowIndex,
+    'image execution policy must load before image workflow');
+  assert.ok(coreIndex < fileInputsIndex && messagePrimitivesIndex < submitHelpersIndex,
+    'shared runtime registries must load before their consumers');
+  assert.ok(fileInputsIndex < chatServiceIndex && fileInputsIndex < attachmentsWorkflowIndex,
+    'the file-input contract must load before chat payload and attachment workflows');
+  assert.ok(streamCheckpointIndex < sessionDisplayIndex && sessionRecoveryIndex < sessionDisplayIndex,
+    'stream checkpoint and session recovery storage must load before session display composition');
+  assert.ok(submitPolicyIndex < submitWorkflowIndex && executionStatusIndex < submitWorkflowIndex,
+    'submit policy and execution status must load before submit workflow composition');
+  assert.ok(executionStatusIndex < formattingIndex && executionStatusIndex < chatWorkflowIndex
+    && executionStatusIndex < imageWorkflowIndex,
+  'execution status policy must load before status formatting and chat/image workflows');
+
+  for (const retired of [
+    '/shared/route-intent.js',
+    '/shared/route-repair.js',
+    '/shared/intent-understanding.js',
+    '/shared/intent-claims.js',
+    '/shared/semantic-intent.js',
+    '/shared/intent-critic.js',
+    '/shared/intent-reasoning.js',
+    '/shared/multi-task-plan.js',
+    '/shared/image-plan.js',
+    '/shared/image-instruction.js',
+    '/shared/clarification-answer.js',
+    '/shared/clarification-relation.js',
+    '/client/services/route-service.js',
+    '/client/services/route-candidates.js',
+    '/client/services/route-memory-retrieval.js',
+    '/client/services/route-prompts.js',
+    '/client/services/route-semantic-normalizer.js',
+    '/client/services/route-resource-binding.js',
+    '/client/services/route-image-plan-compiler.js',
+    '/client/services/request-compatibility.js',
+    '/client/app/route-intent-workflow.js',
+    '/client/app/clarification-choice-workflow.js',
+    '/client/features/clarification/presentation.js',
+  ]) {
+    assert.ok(!paths.includes(retired), `retired legacy route module must not be bundled: ${retired}`);
+  }
   assert.ok(!paths.includes('/client/services/attachment-service.js'), 'the removed local extraction service must not be bundled');
 }
 
@@ -193,24 +219,119 @@ function testChatJobEventModulesLoadBeforeJobWorkflow() {
     'job event dependencies must load before the session stream facade');
 }
 
-function testIntentContractsAreIncludedInTheManifestDrivenRuntime() {
+function testLegacyIntentContractsAreRemovedFromManifest() {
   const root = path.join(__dirname, '..', '..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
   const staticSource = fs.readFileSync(path.join(root, 'server/http/static.js'), 'utf8');
-  for (const asset of ['shared/intent-reasoning.js', 'shared/intent-claims.js', 'shared/semantic-intent.js', 'shared/intent-critic.js']) {
-    assert.ok(index.includes(asset), `manifest must include ${asset}`);
+  for (const asset of [
+    'shared/route-intent.js',
+    'shared/route-repair.js',
+    'shared/intent-understanding.js',
+    'shared/intent-claims.js',
+    'shared/semantic-intent.js',
+    'shared/intent-critic.js',
+    'shared/intent-reasoning.js',
+    'shared/multi-task-plan.js',
+    'shared/image-plan.js',
+    'shared/image-instruction.js',
+    'shared/clarification-answer.js',
+    'shared/clarification-relation.js',
+    'client/services/route-service.js',
+    'client/app/route-intent-workflow.js',
+    'client/app/clarification-choice-workflow.js',
+  ]) {
+    assert.ok(!index.includes(asset), `index.html must not reference retired asset ${asset}`);
   }
+  assert.ok(index.includes('./client/core/direct-image-route.js'), 'direct image route must be in the browser manifest');
   assert.ok(dockerfile.includes('COPY shared ./shared'));
-  assert.ok(staticSource.includes('manifest entries'));
+  assert.ok(staticSource.includes('manifest entries'), 'static server must keep the manifest-driven bundle flow');
+}
+
+function testAgentKernelModulesAreWiredInDependencyOrder() {
+  const root = path.join(__dirname, '..', '..');
+  const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const browser = fs.readFileSync(path.join(root, 'client/services/browser.js'), 'utf8');
+  const paths = [
+    '/shared/agent-contract.js',
+    '/client/services/agent-service.js',
+    '/client/services/composition.js',
+    '/client/app/job-workflow.js',
+    '/client/app/image-result-workflow.js',
+    '/client/features/plugins/workflow.js',
+    '/client/app/agent-workflow.js',
+    '/client/app/submit-workflow.js',
+  ];
+  const positions = Object.fromEntries(paths.map(filePath => [filePath, index.indexOf(filePath)]));
+  for (const filePath of paths) assert.ok(positions[filePath] >= 0, 'agent kernel manifest must include ' + filePath);
+  assert.ok(positions['/shared/agent-contract.js'] < positions['/client/services/agent-service.js'],
+    'the shared Agent contract must load before the browser Agent service');
+  assert.ok(positions['/client/services/agent-service.js'] < positions['/client/services/composition.js'],
+    'the Agent service must load before service composition exposes it');
+  assert.ok(positions['/client/services/composition.js'] < positions['/client/app/agent-workflow.js'],
+    'the Agent runtime must load after service composition');
+  assert.ok(positions['/client/app/job-workflow.js'] < positions['/client/app/agent-workflow.js']
+    && positions['/client/app/image-result-workflow.js'] < positions['/client/app/agent-workflow.js']
+    && positions['/client/features/plugins/workflow.js'] < positions['/client/app/agent-workflow.js'],
+  'job, image result, and plugin workflows must load before the Agent workflow');
+  assert.ok(positions['/client/app/agent-workflow.js'] < positions['/client/app/submit-workflow.js'],
+    'the Agent workflow must load before submit dispatch');
+  assert.ok(browser.includes('const agent = current.agent || composition.agent || {}')
+    && browser.includes('agent: Object.freeze(agent)'),
+  'browser services must expose the composed Agent service');
+  assert.ok(app.includes('function getAgentWorkflow()')
+    && app.includes('agentWorkflow:getAgentWorkflow()')
+    && app.includes('sessionAgentJobKey')
+    && app.includes('resumeAgentJob')
+    && app.includes('loadAgentJob'),
+  'app.js must wire Agent job persistence, execution, resume, and stop cleanup');
+}
+
+function testAgentWorkflowReceivesArtifactServiceDependencies() {
+  const root = path.join(__dirname, '..', '..');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const start = app.indexOf('function getAgentWorkflow()');
+  const end = app.indexOf('function saveImageJob', start);
+  const wiring = start >= 0 && end > start ? app.slice(start, end) : '';
+  assert.ok(wiring, 'getAgentWorkflow wiring must be present in app.js');
+  assert.ok(
+    wiring.includes('getAgentArtifact:(...args)=>services.agent?.getAgentArtifact?.(...args)'),
+    'Agent workflow must receive the owner-scoped, one-shot artifact reader for live image delivery',
+  );
+  assert.ok(
+    wiring.includes('persistImageBlob') && wiring.includes('renderImageResultHtml'),
+    'Agent workflow must persist live image Blobs and render them before terminal commit',
+  );
+  assert.ok(
+    wiring.includes('disposeManagedJob'),
+    'Agent workflow must dispose the consumed server job so memory is released without waiting for TTL cleanup',
+  );
+}
+
+
+function testTaskLifecycleDisposesStoppedServerJobs() {
+  const root = path.join(__dirname, '..', '..');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.ok(
+    app.includes('loadAgentJob,abortManagedJob,disposeManagedJob,clearChatJob:'),
+    'task lifecycle stop wiring must receive disposeManagedJob after abort succeeds',
+  );
+  assert.ok(
+    app.includes('"image_batch"===e?"image-batches":"image"===e?"image-jobs":"agent"===e?"agent-jobs":"chat-jobs"'),
+    'disposeManagedJob fallback must route image_batch to /api/image-batches',
+  );
 }
 
 module.exports = [
+  testAgentKernelModulesAreWiredInDependencyOrder,
+  testAgentWorkflowReceivesArtifactServiceDependencies,
+  testTaskLifecycleDisposesStoppedServerJobs,
   testChatJobEventModulesLoadBeforeJobWorkflow,
-  testIntentContractsAreIncludedInTheManifestDrivenRuntime,
+  testLegacyIntentContractsAreRemovedFromManifest,
   testStaticPathUtilitiesPreserveTraversalAndHashingGuards,
   testStaticBundleManifestParsesLocalEntriesOnly,
   testStaticBundleHelpersBuildExpectedBodyAndMetadata,
   testHeavyMarkdownEnhancementsAreDeferredFromPrimaryBundle,
-  testFileInputContractLoadsBeforeItsBrowserConsumers,
+  testManifestLoadsRuntimeContractsInDependencyOrder,
 ];

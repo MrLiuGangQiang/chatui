@@ -2,7 +2,7 @@
   'use strict';
 
   const DEFAULT_BASE_URL = 'https://ingress.lfans.cn/v1';
-  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', routeModel: '', imageModel: '', imageSize: 'auto', systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
+  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', agentModel: '', imageModel: '', imageSize: 'auto', webSearchEnabled: false, systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
 
   function createConfigWorkflow(deps = {}) {
     const { state, getElement, localStorage, document, window, setTimeout, renderModelOptions, updateCustomSelect, enhanceConfigSelects, closeAllCustomSelects, saveSessionsMeta, toast, renderSessionModelArea = () => {} } = deps;
@@ -44,35 +44,41 @@
 
     function loadConfig(){
       const stored=readJsonStorage(CONFIG_KEY,readJsonStorage("openapi-chat-image-config",{}));
+      const hadLegacyRouteModel=Object.prototype.hasOwnProperty.call(stored,"routeModel");
+      delete stored.routeModel;
       const legacyApiKey=String(stored.apiKey||"");
       const persistedApiKey=readPersistedApiKey()||readLegacySessionApiKey();
       if(legacyApiKey)delete stored.apiKey;
       const config={...defaults,...stored,apiKey:persistedApiKey||legacyApiKey};
       if(config.apiKey&&!readPersistedApiKey())writePersistedApiKey(config.apiKey);
-      const baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt");
+      const baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt"),webSearchEl=getElement("webSearchEnabled");
       if(baseEl){baseEl.value=config.baseUrl||defaults.baseUrl;baseEl.readOnly=!1}
       if(apiEl)apiEl.value=config.apiKey||"";
       if(sizeEl){sizeEl.value=config.imageSize||defaults.imageSize;updateCustomSelect(sizeEl)}
+      if(webSearchEl)webSearchEl.checked=config.webSearchEnabled===true;
       if(systemEl)systemEl.value=config.systemPrompt||"";
       if(styleEl)styleEl.value=config.imageStylePrompt||"";
       state.models=Array.isArray(config.models)?config.models:[];
       state.modelMeta=normalizeModelMeta(state.models,config.modelMeta||{});
-      const availableModels=new Set(state.models),chatModel=availableModels.has(config.chatModel)?config.chatModel:"",routeModel=availableModels.has(config.routeModel)?config.routeModel:"",imageModel=availableModels.has(config.imageModel)?config.imageModel:"";
-      renderModelOptions(chatModel,imageModel,routeModel);
-      if(legacyApiKey||config.chatModel!==chatModel||config.routeModel!==routeModel||config.imageModel!==imageModel)saveConfig(!0);
+      const availableModels=new Set(state.models),chatModel=availableModels.has(config.chatModel)?config.chatModel:"",imageModel=availableModels.has(config.imageModel)?config.imageModel:"",storedAgentModel=String(config.agentModel||"").trim(),agentModel=availableModels.has(storedAgentModel)?storedAgentModel:"";
+      renderModelOptions(chatModel,imageModel);
+      const agentEl=getElement("agentModel");
+      if(agentEl){agentEl.value=agentModel;updateCustomSelect(agentEl)}
+      if(legacyApiKey||hadLegacyRouteModel||config.chatModel!==chatModel||config.imageModel!==imageModel||storedAgentModel!==agentModel)saveConfig(!0);
       void loadPublicContext()
     }
 
     function getConfig(){
-      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),routeEl=getElement("routeModel"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt");
+      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),agentEl=getElement("agentModel"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt"),webSearchEl=getElement("webSearchEnabled");
       const storedModels=Array.isArray(stored.models)?stored.models:[],models=Array.isArray(state.models)&&state.models.length?state.models:storedModels,context=state.publicContext&&"object"==typeof state.publicContext?state.publicContext:stored.context&&"object"==typeof stored.context?stored.context:{};
       return{
         baseUrl:(baseEl?.value.trim()||DEFAULT_BASE_URL).replace(/\/+$/, ""),
         apiKey:String(apiEl?apiEl.value:readPersistedApiKey()||"").trim(),
         chatModel:String(chatEl?chatEl.value:stored.chatModel||"").trim(),
-        routeModel:String(routeEl?routeEl.value:stored.routeModel||"").trim(),
+        agentModel:String(agentEl?agentEl.value:stored.agentModel||"").trim(),
         imageModel:String(imageEl?imageEl.value:stored.imageModel||"").trim(),
         imageSize:String(sizeEl?sizeEl.value:stored.imageSize||defaults.imageSize).trim()||defaults.imageSize,
+        webSearchEnabled:webSearchEl ? webSearchEl.checked===true : stored.webSearchEnabled===true,
         systemPrompt:String(systemEl?systemEl.value:stored.systemPrompt||"").trim(),
         imageStylePrompt:String(styleEl?styleEl.value:stored.imageStylePrompt||"").trim(),
         models,
@@ -84,23 +90,25 @@
 
     function hasBusySession(){return(state.sessions||[]).some(session=>isSessionBusy(session.id))}
 
-    function restoreSavedRoutingModels(saved={}){for(const id of ["chatModel","routeModel"]){const element=getElement(id);if(!element)continue;element.value=String(saved[id]||"");updateCustomSelect(element)}}
+    function restoreSavedModel(id,saved={}){const element=getElement(id);if(!element)return;element.value=String(saved[id]||"");updateCustomSelect(element)}
 
     function saveConfig(e=!1){
       cleanupLegacyConfigCache();
-      const previous=readJsonStorage(CONFIG_KEY,{}),config=getConfig(),routingModelChanged=String(previous.chatModel||"").trim()!==config.chatModel||String(previous.routeModel||"").trim()!==config.routeModel;
-      if(routingModelChanged&&hasBusySession()){
-        restoreSavedRoutingModels(previous);
-        toast?.("\u4efb\u52a1\u8fdb\u884c\u4e2d\uff0c\u8bf7\u505c\u6b62\u6216\u7b49\u5f85\u6240\u6709\u4efb\u52a1\u5b8c\u6210\u540e\u518d\u5207\u6362\u804a\u5929\u6216\u610f\u56fe\u8bc6\u522b\u6a21\u578b");
+      const previous=readJsonStorage(CONFIG_KEY,{}),config=getConfig(),chatModelChanged=String(previous.chatModel||"").trim()!==config.chatModel,agentModelChanged=String(previous.agentModel||"").trim()!==config.agentModel;
+      if((chatModelChanged||agentModelChanged)&&hasBusySession()){
+        restoreSavedModel("chatModel",previous);
+        restoreSavedModel("agentModel",previous);
+        toast?.(agentModelChanged&&!chatModelChanged?"\u4efb\u52a1\u8fdb\u884c\u4e2d\uff0c\u8bf7\u505c\u6b62\u6216\u7b49\u5f85\u6240\u6709\u4efb\u52a1\u5b8c\u6210\u540e\u518d\u5207\u6362 Agent \u6a21\u578b":"\u4efb\u52a1\u8fdb\u884c\u4e2d\uff0c\u8bf7\u505c\u6b62\u6216\u7b49\u5f85\u6240\u6709\u4efb\u52a1\u5b8c\u6210\u540e\u518d\u5207\u6362\u804a\u5929\u6a21\u578b");
         return!1
       }
       writePersistedApiKey(config.apiKey);
       localStorage.setItem(CONFIG_KEY,JSON.stringify({
         baseUrl:config.baseUrl,
         chatModel:config.chatModel,
-        routeModel:config.routeModel,
+        agentModel:config.agentModel,
         imageModel:config.imageModel,
         imageSize:config.imageSize,
+        webSearchEnabled:config.webSearchEnabled===true,
         systemPrompt:config.systemPrompt,
         imageStylePrompt:config.imageStylePrompt,
         models:Array.isArray(state.models)?state.models:[],

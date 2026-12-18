@@ -8,6 +8,7 @@ const imageContextWorkflow = require('../../client/app/image-context-workflow');
 const imageResultWorkflow = require('../../client/app/image-result-workflow');
 const { createImageActionsWorkflow } = require('../../client/app/image-actions-workflow');
 const messageRecords = require('../../client/app/message-records');
+const imageReferences = require('../../client/core/image-references');
 
 function imageResultDeps({ width = 512, height = 512 } = {}) {
   let count = 0;
@@ -53,6 +54,36 @@ async function testImageResultRecordKeepsLiveAndRestoredImageOrder() {
   assert.match(restored, /data-image-result-id="imgres_stable_order"/);
   assert.ok(restored.indexOf('img_imgref_imgres_stable_order_1') < restored.indexOf('img_imgref_imgres_stable_order_2'));
   assert.ok(restored.indexOf('data-image-index="1"') < restored.indexOf('data-image-index="2"'));
+}
+
+async function testImageResultToHtmlReusesPrePersistedLiveImageWithoutRewriting() {
+  let persistCalls = 0;
+  const deps = imageResultDeps({ width: 64, height: 64 });
+  deps.persistImageSrc = async () => {
+    persistCalls += 1;
+    return { persistedSrc: 'indexeddb://unexpected-rewrite', displaySrc: 'blob:unexpected-rewrite' };
+  };
+  const result = await imageResultWorkflow.imageResultToHtml({
+    kind: 'image',
+    images: [{
+      src: 'indexeddb://live-agent-1',
+      persistedSrc: 'indexeddb://live-agent-1',
+      displaySrc: 'blob:live-agent-1',
+      filename: 'live.png',
+      name: 'live.png',
+      type: 'image/png',
+      mime: 'image/png',
+      width: 64,
+      height: 64,
+    }],
+  }, '1s', { resultId: 'imgres_live_persisted', prompt: 'cat' }, deps);
+
+  assert.strictEqual(persistCalls, 0, 'live-delivered images must not be persisted a second time at completion');
+  assert.strictEqual(result.imageContext.attachments[0].src, 'indexeddb://live-agent-1');
+  assert.strictEqual(result.imageContext.attachments[0].filename, 'live.png');
+  assert.ok(result.html.includes('src="blob:live-agent-1"'));
+  assert.ok(result.html.includes('data-persisted-src="indexeddb://live-agent-1"'));
+  assert.ok(!result.html.includes('base64'));
 }
 
 function testImageResultContextsMergeIntoOneOrderedImageGrid() {
@@ -136,6 +167,38 @@ async function testImageResultStorageKeepsLiveGeometryForCanonicalRestore() {
     assert.match(html, /data-original-width="900"/);
     assert.match(html, /data-original-height="520"/);
   }
+}
+
+async function testGeneratedImageDomFallbackKeepsSelectableMime() {
+  const deps = imageResultDeps({ width: 640, height: 480 });
+  const result = await imageResultWorkflow.imageResultToHtml({
+    kind: 'image',
+    images: [{ src: 'data:image/png;base64,iVBORw0KGgoAAAAA' }],
+  }, '1s', {
+    resultId: 'imgres_dom_fallback',
+    prompt: 'a dog in the park',
+  }, deps);
+  assert.match(result.html, /data-mime="image\/png"/, 'generated image markup must carry its real MIME for DOM fallback selection');
+  assert.strictEqual(result.imageContext.attachments[0].type, 'image/png');
+
+  const dom = new JSDOM(`<article class="message assistant" data-display-item-id="display-dom" data-response-index="1"><div class="content">${result.html}</div></article>`);
+  const node = dom.window.document.querySelector('.message');
+  const workflow = imageContextWorkflow.createImageContextWorkflow({
+    getState: () => ({ activeSessionId: 'dom-session', sessions: [] }),
+    getActiveSession: () => ({ display: [], messages: [] }),
+    isImageFile: item => /^image\//i.test(String(item.type || item.mime || '')),
+    makeImageReferenceId: imageReferences.makeImageReferenceId,
+    makeImageItemId: imageReferences.makeImageItemId,
+    normalizeImageSelection: imageReferences.normalizeImageSelection,
+    normalizeSelectedImageIds: imageReferences.normalizeSelectedImageIds,
+  });
+  const context = workflow.getAssistantImageContext(node);
+  assert.ok(context, 'a rendered generated image without imageContext must still be selectable from the DOM');
+  assert.strictEqual(context.attachments.length, 1);
+  assert.strictEqual(context.attachments[0].type, 'image/png');
+  assert.strictEqual(context.attachments[0].src, 'indexeddb://result-1');
+  assert.strictEqual(context.attachments[0].referenceId, 'imgref_imgres_dom_fallback');
+  assert.strictEqual(context.attachments[0].sourceIndex, 1);
 }
 
 function testObjectStringifiedMessageIdsAreRepairedCanonically() {
@@ -383,8 +446,10 @@ function testRestoredImagePresentationUsesPersistedSrcAlias() {
 module.exports = [
   testLiveBatchAccumulatorKeepsEveryCompletedChildImage,
   testImageResultRecordKeepsLiveAndRestoredImageOrder,
+  testImageResultToHtmlReusesPrePersistedLiveImageWithoutRewriting,
   testImageResultContextsMergeIntoOneOrderedImageGrid,
   testImageResultStorageKeepsLiveGeometryForCanonicalRestore,
+  testGeneratedImageDomFallbackKeepsSelectableMime,
   testRestoredImagePresentationUsesPersistedSrcAlias,
   testLegacyLatestImageResultGetsStableCompatibilityIdentity,
   testObjectStringifiedMessageIdsAreRepairedCanonically,

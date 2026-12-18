@@ -163,7 +163,6 @@ const TOOLS = Object.freeze([
         reproduction_description: Object.freeze({ type: 'string', minLength: 1, maxLength: 1400, description: '如何再次触发该问题。' }),
         expected_result: Object.freeze({ type: 'string', minLength: 1, maxLength: 900, description: '正确行为应该是什么。' }),
         chat_model: Object.freeze({ type: 'string', minLength: 1, maxLength: 160, description: '可选。审核反馈使用的聊天模型；省略时由服务端选择可用模型。' }),
-        route_model: Object.freeze({ type: 'string', minLength: 1, maxLength: 160, description: '可选。用于随反馈记录的意图模型名称。' }),
       }),
       required: Object.freeze(['problem_description', 'reproduction_description', 'expected_result']),
       additionalProperties: false,

@@ -18,13 +18,12 @@ function testModelRecommendationFileOverridesRuntimeDefaults() {
   const filePath = path.join(root, 'model-recommendation.json');
   try {
     fs.writeFileSync(filePath, JSON.stringify({
-      route_model: 'route-next',
+      route_model: 'retired-route-model',
       chat_model: 'chat-next',
       image_model: 'image-next',
       note: '使用新版模型。',
     }), 'utf8');
     assert.deepStrictEqual(readModelRecommendation({ filePath }), {
-      routeModel: 'route-next',
       chatModel: 'chat-next',
       imageModel: 'image-next',
       note: '使用新版模型。',
@@ -48,12 +47,12 @@ function testInvalidModelRecommendationFallsBackToDefaults() {
 
 function testModelRecommendationNormalizesUnsafeTextAndLengths() {
   const normalized = normalizeModelRecommendation({
-    route_model: `  route\u0000name  `,
+    route_model: 'legacy-route-model',
     chat_model: 'x'.repeat(MAX_MODEL_NAME_LENGTH + 20),
     image_model: '',
     note: 'note\u0007text',
   });
-  assert.strictEqual(normalized.routeModel, 'route name');
+  assert.strictEqual(Object.hasOwn(normalized, 'routeModel'), false, 'retired route model must not be normalized into runtime config');
   assert.strictEqual(normalized.chatModel.length, MAX_MODEL_NAME_LENGTH);
   assert.strictEqual(normalized.imageModel, DEFAULT_MODEL_RECOMMENDATION.imageModel);
   assert.strictEqual(normalized.note, 'note text');
@@ -61,24 +60,23 @@ function testModelRecommendationNormalizesUnsafeTextAndLengths() {
 
 function testModelRecommendationUpdatesAnnouncementAndWelcomeText() {
   const dom = new JSDOM(`<!doctype html><body>
-    <span data-model-recommendation="routeModel"></span>
     <span data-model-recommendation="chatModel"></span>
     <span data-model-recommendation="imageModel"></span>
     <p class="welcome-model-note"></p>
   </body>`);
   applyModelRecommendation(dom.window.document, {
-    route_model: 'route-next',
+    route_model: 'retired-route-model',
     chat_model: 'chat-next',
     image_model: 'image-next',
     note: '请优先使用新版模型。',
   });
-  assert.strictEqual(dom.window.document.querySelector('[data-model-recommendation="routeModel"]').textContent, 'route-next');
   assert.strictEqual(dom.window.document.querySelector('[data-model-recommendation="chatModel"]').textContent, 'chat-next');
   assert.strictEqual(dom.window.document.querySelector('[data-model-recommendation="imageModel"]').textContent, 'image-next');
   assert.strictEqual(
     dom.window.document.querySelector('.welcome-model-note').textContent,
-    '推荐模型：意图 route-next / 聊天 chat-next / 生图 image-next ｜ 请优先使用新版模型。'
+    '推荐模型：聊天 chat-next / 生图 image-next ｜ 请优先使用新版模型。',
   );
+  assert.ok(!dom.window.document.querySelector('.welcome-model-note').textContent.includes('意图'));
 }
 
 function testModelRecommendationRegistersWithAppWorkflowRegistry() {
@@ -89,6 +87,7 @@ function testModelRecommendationRegistersWithAppWorkflowRegistry() {
   assert.deepStrictEqual(registrations, [{ name: 'modelRecommendationUi', api: moduleApi }]);
   assert.strictEqual(registerWithAppContext({}, moduleApi), false);
 }
+
 function testModelRecommendationScriptsLoadBeforeConfigWorkflow() {
   const root = path.join(__dirname, '../..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -97,10 +96,11 @@ function testModelRecommendationScriptsLoadBeforeConfigWorkflow() {
   const configIndex = index.indexOf('./client/app/config-workflow.js');
   assert.ok(sharedIndex > 0 && uiIndex > sharedIndex && configIndex > uiIndex, 'recommendation scripts must load before config workflow');
   const recommendation = JSON.parse(fs.readFileSync(path.join(root, 'data/announcements/model-recommendation.json'), 'utf8'));
-  for (const field of ['route_model', 'chat_model', 'image_model']) {
+  for (const field of ['chat_model', 'image_model']) {
     assert.strictEqual(typeof recommendation[field], 'string');
     assert.ok(recommendation[field].trim(), `${field} must not be empty`);
   }
+  assert.strictEqual(Object.hasOwn(recommendation, 'route_model'), false);
   assert.strictEqual(typeof recommendation.note, 'string');
 }
 

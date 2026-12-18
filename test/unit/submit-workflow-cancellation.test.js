@@ -8,7 +8,7 @@ const taskState = require('../../client/core/task-state');
 function memoryStorage() {
   const values = new Map();
   return {
-    getItem(key) { return values.get(key) || null; },
+    getItem(key) { return values.has(key) ? values.get(key) : null; },
     setItem(key, value) { values.set(key, String(value)); },
     removeItem(key) { values.delete(key); },
   };
@@ -24,8 +24,8 @@ function replaceGlobal(key, value) {
   };
 }
 
-async function testCancellationBeforeClarificationCommitProducesOnlyStoppedTerminalState() {
-  const session = { id: 'session-cancel-route', messages: [], display: [] };
+async function testCancelledAgentRunPublishesOnlyOneStoppedTerminalState() {
+  const session = { id: 'session-agent-cancel', messages: [], display: [] };
   const state = {
     activeSessionId: session.id,
     sessions: [session],
@@ -38,18 +38,14 @@ async function testCancellationBeforeClarificationCommitProducesOnlyStoppedTermi
     editingIndex: null,
     editingNode: null,
   };
-  const prompt = { value: 'ambiguous request', focus() {} };
-  const run = { token: 'run-cancel-route', stopped: false, abortController: new AbortController() };
+  const prompt = { value: 'cancel this agent run', focus() {} };
+  const run = { token: 'run-agent-cancel', stopped: false, abortController: new AbortController(), jobIds: new Set() };
   const events = [];
+  const errorsShown = [];
   const restore = [
     replaceGlobal('window', globalThis),
     replaceGlobal('localStorage', memoryStorage()),
     replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
-    replaceGlobal('ChatUIRouteService', {
-      cleanQuotedContent: value => String(value || ''),
-      buildQuotedRouteContent: ({ text }) => String(text || ''),
-      isRouteDispatchable: () => false,
-    }),
   ];
 
   try {
@@ -73,7 +69,7 @@ async function testCancellationBeforeClarificationCommitProducesOnlyStoppedTermi
       renderUserMessageWithAttachments: text => text,
       buildUserMessageContent: text => text,
       buildUserApiContent: text => text,
-      addMessage: () => ({ dataset: {}, isConnected: false }),
+      addMessage: role => ({ dataset: {}, isConnected: true, role }),
       appendSessionDisplayMessage: (_sessionId, role, content, options = {}) => {
         const item = { id: `display-${session.display.length + 1}`, role, content, ...options };
         session.display.push(item);
@@ -84,6 +80,7 @@ async function testCancellationBeforeClarificationCommitProducesOnlyStoppedTermi
       getActiveSession: () => session,
       saveChatHistory: async () => {},
       saveSessionMessages: async () => {},
+      replaceSessionMessages: async () => {},
       clearAttachments: () => {},
       clearQuotedMessage: () => {},
       getQuotedMessage: () => null,
@@ -92,71 +89,55 @@ async function testCancellationBeforeClarificationCommitProducesOnlyStoppedTermi
       prepareReplacementResponse: () => null,
       pendingFeedbackHtml: text => text,
       hasImageAttachments: () => false,
-      normalizeRoute: value => value,
-      getEffectiveRoute: async () => {
-        run.stopped = true;
-        run.abortController.abort();
-        return {
-          mode: 'chat', api: 'clarify', intent: 'clarify', target: 'none',
-          operationType: 'plain_chat', operationApi: 'chat', operationMode: 'chat', relation: 'new',
-          readiness: 'needs_clarification', needClarification: true, dispatchAuthorized: false,
-          resources: [], executionResources: null, dispatchContract: null,
-          clarificationQuestion: 'This clarification must not be committed after cancellation.',
-          clarificationSlots: [], localClarification: true,
-        };
-      },
-      createRouteRecognitionUi: () => ({ startSlowNotice() {}, stopSlowNotice() {}, showSlowNotice() {} }),
       updateModeUi: () => {},
       warnMissingModel: () => false,
       updateMessage: () => {},
-      showRunError: () => { throw new Error('a cancelled route must not render an error'); },
+      showRunError: (_sessionId, error) => errorsShown.push(error),
       updateSessionDisplayItem: () => {},
-      sendChat: async () => { throw new Error('cancelled work must not dispatch chat'); },
-      sendImage: async () => { throw new Error('cancelled work must not dispatch images'); },
-      getLatestUploadedImageContext: () => null,
-      getUploadedImageContext: () => null,
+      getPreviousImageAttachments: async () => [],
       restoreImageAttachmentsFromContext: async () => [],
       restoreUserAttachmentsFromContext: async () => [],
-      getConfig: () => ({ baseUrl: 'https://example.test/v1', apiKey: 'test-key', routeModel: 'route-model' }),
-      getSessionRouteModel: () => 'route-model',
-      quotedAttachmentTextFromContext: () => '',
-      quotedFileCandidatesFromContext: () => [],
+      getConfig: () => ({ baseUrl: 'https://example.test/v1', apiKey: 'test-key', chatModel: 'chat-model' }),
       clearActiveRun: () => {},
       finishSessionTask: () => {},
       resumeSessionJobs: () => {},
-      makeClientChatJobId: () => 'chatjob-cancel-route',
-      makeClientImageJobId: () => 'imgjob-cancel-route',
-      saveChatJob: () => {},
-      clearChatJob: () => {},
+      makeClientAgentJobId: () => 'agentjob-cancel-test',
+      clearAgentJob: () => {},
+      addActiveRunJob: () => {},
       findMessageNodeByDisplayItem: () => null,
       insertMessageNodeAtDisplayPosition: () => {},
       saveSessionsMeta: () => {},
-      buildRouteContext: () => ({}),
-      requestJson: async () => { throw new Error('unexpected direct route request'); },
+      clearReasoning: () => {},
+      clearPendingFeedback: () => {},
+      agentWorkflow: {
+        runAgent: async options => {
+          options.onDurableHandoff?.();
+          run.stopped = true;
+          run.abortController.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        },
+      },
     });
 
     await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
 
     assert.strictEqual(
-      session.messages.some(message => message.role === 'assistant' && /must not be committed/.test(String(message.content || ''))),
-      false,
-      'a cancelled submission must not persist the route clarification',
-    );
-    assert.strictEqual(
-      events.some(event => event.type === taskState.TASK_EVENTS.TASK_COMPLETED_COMMITTED),
-      false,
-      'cancelled work must never commit a completed terminal state',
-    );
-    assert.strictEqual(
       events.filter(event => event.type === taskState.TASK_EVENTS.TASK_STOPPED).length,
       1,
-      'a cancelled submission must publish exactly one stopped terminal event',
+      'a cancelled Agent run must publish exactly one stopped terminal state',
     );
+    assert.ok(!events.some(event => event.type === taskState.TASK_EVENTS.JOB_COMPLETED_COMMITTED),
+      'cancelled work must never commit a completed terminal state');
+    assert.ok(!events.some(event => event.type === taskState.TASK_EVENTS.JOB_FAILED
+      || event.type === taskState.TASK_EVENTS.TASK_FAILED),
+    'a user cancellation must not publish failure terminal states');
+    assert.deepStrictEqual(errorsShown, [], 'a user cancellation must not render an error');
+    assert.strictEqual(jobWorkflow.loadPendingSubmit(session.id, { storage: globalThis.localStorage }), null);
   } finally {
     restore.reverse().forEach(fn => fn());
   }
 }
 
 module.exports = [
-  testCancellationBeforeClarificationCommitProducesOnlyStoppedTerminalState,
+  testCancelledAgentRunPublishesOnlyOneStoppedTerminalState,
 ];

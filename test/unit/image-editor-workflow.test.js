@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const assert = require('assert');
 
@@ -20,14 +20,14 @@ function installFileReader() {
   };
 }
 
-function makeWorkflow({ sendImageImpl = null, routeUtils = null, submitHelpers = null } = {}) {
+function makeWorkflow({ sendImageImpl = null, directImageRoute = null, submitHelpers = null, extraDeps = {} } = {}) {
   const calls = [];
   const userMessages = [];
   const lifecycle = { events: [], finishes: [], run: { token: 'run-editor', stopped: false, abortController: new AbortController() } };
   const state = { activeSessionId: 'session-1', sessions: [{ id: 'session-1', messages: [] }], messages: [] };
   const workflow = createImageEditorWorkflow({
     state,
-    routeUtils: routeUtils || undefined,
+    directImageRoute: directImageRoute || undefined,
     submitHelpers: submitHelpers || undefined,
     toast: () => {},
     isSessionBusy: () => false,
@@ -50,6 +50,7 @@ function makeWorkflow({ sendImageImpl = null, routeUtils = null, submitHelpers =
     saveChatHistory: async () => {},
     saveSessionMessages: async () => {},
     escapeHtml: value => String(value),
+    ...extraDeps,
   });
   return { workflow, calls, state, userMessages, lifecycle };
 }
@@ -374,7 +375,7 @@ async function testRouteFailureDoesNotLeaveAnOrphanedUserTurn() {
   const restore = installFileReader();
   try {
     const { workflow, state, userMessages } = makeWorkflow({
-      routeUtils: { compileLocalRoute: () => null },
+      directImageRoute: { compileImageEditRoute: () => null },
     });
     await assert.rejects(
       () => workflow.applyImageEdit({
@@ -464,6 +465,57 @@ async function testExecutionMediaFailureDoesNotLeaveAnOrphanedUserTurn() {
   }
 }
 
+async function testExplicitImageEditorBypassesAgentWorkflow() {
+  const restore = installFileReader();
+  let agentCalls = 0;
+  try {
+    const { workflow, calls } = makeWorkflow({
+      extraDeps: {
+        agentWorkflow: {
+          runAgent: async () => {
+            agentCalls += 1;
+            throw new Error('explicit image editor must not enter the Agent kernel');
+          },
+        },
+      },
+    });
+    const ok = await workflow.applyImageEdit({
+      sessionId: 'session-1',
+      imageBlob: { type: 'image/png' },
+      edit: { mode: 'enhance', prompt: '提升图片清晰度' },
+    });
+    assert.strictEqual(ok, true);
+    assert.strictEqual(calls.length, 1, 'explicit editor must dispatch its direct image job');
+    assert.strictEqual(calls[0].options.dispatchContract.operation, 'edit_image');
+    assert.strictEqual(agentCalls, 0, 'explicit editor must bypass the Agent kernel even when it is available');
+  } finally {
+    restore();
+  }
+}
+
+
+async function testStaleRuntimeBlocksEditorBeforeUserTurnOrDispatch() {
+  const restore = installFileReader();
+  try {
+    const { workflow, calls, state, userMessages, lifecycle } = makeWorkflow({
+      extraDeps: { ensureRuntimeCurrent: async () => false },
+    });
+    const ok = await workflow.applyImageEdit({
+      sessionId: 'session-1',
+      imageBlob: { type: 'image/png' },
+      filename: 'target.png',
+      edit: { mode: 'enhance', prompt: 'improve clarity' },
+    });
+    assert.strictEqual(ok, false, 'a stale page must abort the editor workflow while reloading');
+    assert.strictEqual(calls.length, 0, 'a stale page must not dispatch an image edit job');
+    assert.strictEqual(state.messages.length, 0, 'a stale page must not append an editor user turn');
+    assert.strictEqual(userMessages.length, 0);
+    assert.strictEqual(lifecycle.events.length, 0, 'a stale page must not publish editor lifecycle events');
+  } finally {
+    restore();
+  }
+}
+
 module.exports = [
   testEraseEditDispatchesOneMaskAndTarget,
   testRemoveBackgroundEditRequestsTransparentPng,
@@ -481,4 +533,6 @@ module.exports = [
   testImageEditUsesOneSubmissionIdentityForUserAndJob,
   testGlobalImageEditsRejectUnexpectedMasks,
   testExecutionMediaFailureDoesNotLeaveAnOrphanedUserTurn,
+  testExplicitImageEditorBypassesAgentWorkflow,
+  testStaleRuntimeBlocksEditorBeforeUserTurnOrDispatch,
 ];

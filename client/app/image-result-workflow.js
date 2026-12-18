@@ -15,12 +15,55 @@
     return `imgres_${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2, 6)}`;
   }
 
+  const IMAGE_MIME_PATTERN = /^image\/[a-z0-9][a-z0-9.+-]*$/i;
+  const IMAGE_MIME_EXTENSIONS = Object.freeze({
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/gif': 'gif',
+    'image/webp': 'webp',
+    'image/bmp': 'bmp',
+    'image/svg+xml': 'svg',
+    'image/avif': 'avif',
+    'image/heic': 'heic',
+    'image/heif': 'heif',
+  });
+
+  function normalizeImageMime(value = '') {
+    const mime = String(value || '').split(';')[0].trim().toLowerCase().replace(/^image\/jpg$/, 'image/jpeg');
+    return IMAGE_MIME_PATTERN.test(mime) ? mime : '';
+  }
+
+  function dataUrlImageMime(value = '') {
+    const match = /^data:([^;,]+)(?:;[^,]*)?,/i.exec(String(value || '').trim());
+    return match ? normalizeImageMime(match[1]) : '';
+  }
+
+  function imageMimeForItem(item = {}, persisted = {}) {
+    const declared = [
+      item?.type,
+      item?.mime,
+      persisted?.mime,
+      persisted?.type,
+    ].map(normalizeImageMime).find(Boolean);
+    if (declared) return declared;
+    return [
+      item?.src,
+      item?.dataUrl,
+      item?.url,
+      persisted?.persistedSrc,
+    ].map(dataUrlImageMime).find(Boolean) || '';
+  }
+
+  function imageExtensionForMime(mime = '') {
+    return IMAGE_MIME_EXTENSIONS[normalizeImageMime(mime)] || '';
+  }
+
   // Generated-image markup is kept in one place so live, restored, and batch
   // results share the same stable DOM contract.
   function imageItemHtml(item = {}, index = 0, {
     escapeHtml = value => String(value || ''),
     transparentPixel = FALLBACK_TRANSPARENT_PIXEL,
-    maxWidth = 180,
+    maxWidth = 360,
     maxHeight = 120,
   } = {}) {
     const ordinal = Number(item.ordinal || item.position || item.sourceIndex || item.source_index || index + 1) || index + 1;
@@ -28,14 +71,14 @@
     const height = Number(item.height) || 120;
     const boundedWidth = Math.max(1, Number(maxWidth) || 180);
     const boundedHeight = Math.max(1, Number(maxHeight) || 120);
-    const scale = Math.min(boundedWidth / width, boundedHeight / height, 1);
-    const thumbWidth = Math.max(1, Math.round(width * scale));
-    const thumbHeight = Math.max(1, Math.round(height * scale));
+    const thumbHeight = boundedHeight;
+    const scale = thumbHeight / height;
+    const thumbWidth = Math.max(1, Math.min(boundedWidth, Math.round(width * scale)));
     const persistedSrc = String(item.src || item.persistedSrc || '');
     const displaySrc = String(item.displaySrc || '') || transparentPixel;
     const referenceId = String(item.referenceId || item.reference_id || '');
     const imageId = String(item.imageId || item.image_id || item.id || '');
-    return `<div class="generated-image-item" data-image-index="${ordinal}" data-image-result-id="${escapeHtml(item.resultId || '')}" aria-label="第 ${ordinal} 张图片"><img class="generated-thumb${displaySrc === transparentPixel ? ' image-restoring' : ''}" width="${thumbWidth}" height="${thumbHeight}" style="--thumb-w:${thumbWidth}px;--thumb-h:${thumbHeight}px;width:${thumbWidth}px;height:${thumbHeight}px;aspect-ratio:${thumbWidth}/${thumbHeight};object-fit:contain" src="${escapeHtml(displaySrc)}" data-persisted-src="${escapeHtml(persistedSrc)}" data-original-src="${escapeHtml(persistedSrc)}" data-filename="${escapeHtml(item.name || item.filename || `image-${ordinal}.png`)}" data-reference-id="${escapeHtml(referenceId)}" data-image-id="${escapeHtml(imageId)}" data-image-index="${ordinal}" data-image-result-id="${escapeHtml(item.resultId || '')}" data-thumb-width="${thumbWidth}" data-thumb-height="${thumbHeight}" data-original-width="${width}" data-original-height="${height}" alt="第 ${ordinal} 张生成图片" /></div>`;
+    return `<div class="generated-image-item" data-image-index="${ordinal}" data-image-result-id="${escapeHtml(item.resultId || '')}" aria-label="第 ${ordinal} 张图片"><img class="generated-thumb${displaySrc === transparentPixel ? ' image-restoring' : ''}" width="${thumbWidth}" height="${thumbHeight}" style="--thumb-w:${thumbWidth}px;--thumb-h:${thumbHeight}px;width:auto;height:${thumbHeight}px;max-width:100%;object-fit:contain" src="${escapeHtml(displaySrc)}" data-persisted-src="${escapeHtml(persistedSrc)}" data-original-src="${escapeHtml(persistedSrc)}" data-filename="${escapeHtml(item.name || item.filename || `image-${ordinal}`)}" data-mime="${escapeHtml(imageMimeForItem(item))}" data-reference-id="${escapeHtml(referenceId)}" data-image-id="${escapeHtml(imageId)}" data-image-index="${ordinal}" data-image-result-id="${escapeHtml(item.resultId || '')}" data-thumb-width="${thumbWidth}" data-thumb-height="${thumbHeight}" data-original-width="${width}" data-original-height="${height}" alt="第 ${ordinal} 张生成图片" /></div>`;
   }
 
   function imageItemsHtml(images = [], options = {}) {
@@ -378,14 +421,48 @@
     for (let index = 0; index < images.length; index += 1) {
       const item = images[index];
       const ordinal = index + 1;
-      const filename = fileNames?.timestampedFilename ? fileNames.timestampedFilename({ ext: 'png' }) : `${Date.now()}.png`;
-      const persisted = await deps.persistImageSrc(item.src, filename, { ...config, returnDisplayUrl: true });
+      const declaredMime = imageMimeForItem(item);
+      const declaredExt = imageExtensionForMime(declaredMime);
+      const prePersistedSrc = String(item.persistedSrc || item.persisted_src || '').trim();
+      const prePersisted = prePersistedSrc.startsWith('indexeddb://');
+      const provisionalFilename = fileNames?.timestampedFilename
+        ? fileNames.timestampedFilename({ ext: declaredExt || 'image' })
+        : `${Date.now()}.${declaredExt || 'image'}`;
+      const persisted = prePersisted
+        ? {
+            persistedSrc: prePersistedSrc,
+            displaySrc: String(item.displaySrc || item.display_src || '').trim() || prePersistedSrc,
+            mime: normalizeImageMime(item.mime || item.type || ''),
+          }
+        : await deps.persistImageSrc(item.src, provisionalFilename, { ...config, returnDisplayUrl: true });
       const persistedSrc = String(persisted?.persistedSrc || '');
       if (!persistedSrc.startsWith('indexeddb://')) {
         throw new Error('图片已返回，但本地持久化失败；未保存为完成消息以避免刷新后丢失，请检查浏览器存储后重试。');
       }
+      const persistedMime = normalizeImageMime(persisted?.mime || persisted?.type || '');
+      if (declaredMime && persistedMime && declaredMime !== persistedMime) {
+        throw new Error('图片结果的声明类型与实际内容不一致，未保存为完成消息。请检查图片接口返回格式后重试。');
+      }
+      const mime = persistedMime || declaredMime;
+      if (!mime) {
+        throw new Error('图片结果缺少有效的 MIME 类型，未保存为完成消息。请检查图片接口返回格式后重试。');
+      }
+      const preferredFilename = prePersisted ? String(item.filename || item.name || '').trim() : '';
+      const preferredExt = preferredFilename.includes('.') ? preferredFilename.split('.').pop().toLowerCase() : '';
+      const expectedExt = imageExtensionForMime(mime);
+      const keepPreferredFilename = preferredFilename
+        && preferredFilename.length <= 240
+        && !/[\\/\u0000-\u001f\u007f]/.test(preferredFilename)
+        && (!preferredExt || !expectedExt || preferredExt === expectedExt || (expectedExt === 'jpg' && preferredExt === 'jpeg'));
+      const filename = keepPreferredFilename
+        ? preferredFilename
+        : (declaredMime === mime
+          ? provisionalFilename
+          : (fileNames?.timestampedFilename
+            ? fileNames.timestampedFilename({ ext: imageExtensionForMime(mime) })
+            : provisionalFilename.replace(/\.[^.]+$/, `.${imageExtensionForMime(mime)}`)));
       const size = await deps.settleWithin(deps.imageSrcSize(persistedSrc, config), 2000, null)
-        || await deps.settleWithin(deps.imageSrcSize(item.src, config), 2000, null);
+        || await deps.settleWithin(deps.imageSrcSize(item.src || persistedSrc, config), 2000, null);
       const labels = Array.isArray(item.labels)
         ? item.labels.map(value => String(value || '').trim()).filter(Boolean).slice(0, 12)
         : [];
@@ -402,6 +479,8 @@
         displaySrc: String(persisted?.displaySrc || ''),
         filename,
         name: filename,
+        type: mime,
+        mime,
         prompt: description,
         description,
         semantic_text: [description, ...labels].filter(Boolean).join(' | '),
@@ -438,6 +517,8 @@
       referenceId,
       src: first.src,
       filename: first.filename,
+      type: first.type,
+      mime: first.mime,
       prompt: options.prompt || '',
       updatedAt: Date.now(),
       width: first.width || 0,

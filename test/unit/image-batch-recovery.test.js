@@ -131,6 +131,7 @@ async function testResumeImageBatchSkipsCompletedChildrenAndClearsIndex() {
   const state = makeState(sessionId);
   const storage = memoryStorage();
   const events = [];
+  const disposed = [];
   const children = [
     { jobId: 'imgjob-1', prompt: '一张猫', displayItemId: 'display-1', responseIndex: '1', mode: 'image', status: 'done' },
     { jobId: 'imgjob-2', prompt: '一张狗', displayItemId: 'display-2', responseIndex: '1', mode: 'image', status: 'done' },
@@ -149,6 +150,7 @@ async function testResumeImageBatchSkipsCompletedChildrenAndClearsIndex() {
     finishSessionTask: (_sessionId, options = {}) => { events.push(['finish', options.outcome || 'cleanup']); if (options.resumeKey) state.resumingJobs.delete(options.resumeKey); },
     hasSuccessfulImageResult: () => true,
     getImageGenerationJob: async () => { events.push('poll'); return { status: 'done', data: { data: [] } }; },
+    disposeImageBatchJob: async ({ batchId }) => { disposed.push(batchId); },
   };
   global.localStorage = storage;
   try {
@@ -156,6 +158,7 @@ async function testResumeImageBatchSkipsCompletedChildrenAndClearsIndex() {
     assert.strictEqual(events.includes('poll'), false, 'completed children must not poll upstream');
     assert.deepStrictEqual(events, [['finish', 'completed']],
       'a fully recovered batch must settle the task instead of only clearing the resume marker');
+    assert.deepStrictEqual(disposed, ['batch-1'], 'a recovered completed batch must release its server parent and child jobs');
     assert.strictEqual(submitHelpers.loadImageBatchIndex(storage, sessionId), null, 'a fully completed batch must clear its recovery index');
   } finally {
     delete global.localStorage;
@@ -228,10 +231,12 @@ async function testResumeImageBatchMergesChildrenIntoOneParentMessage() {
   storage.setItem(submitHelpers.imageBatchChildKey(sessionId, 'imgjob-cat'), JSON.stringify(childSnapshot('imgjob-cat', '猫')));
   storage.setItem(submitHelpers.imageBatchChildKey(sessionId, 'imgjob-dog'), JSON.stringify(childSnapshot('imgjob-dog', '狗')));
   const saved = [];
+  const disposed = [];
   const deps = {
     state, window: { ChatUIApp: {} }, setSessionBusy() {}, finishSessionTask() {}, persistSessionDisplay() {},
     getConfig: () => ({}), isMissingJobError: () => false, findImageDisplayItemByJob: () => parent,
     getImageGenerationJob: async jobId => ({ status: 'done', data: { data: [{ url: `https://img.example/${jobId}.png` }] } }),
+    disposeImageBatchJob: async ({ batchId }) => { disposed.push(batchId); },
     formatElapsed: () => '0s', jobDurationMs: () => 0,
     imageResultToHtml: async (data, _elapsed, options) => {
       const imageId = options.prompt === '猫' ? 'cat' : 'dog';
@@ -264,6 +269,7 @@ async function testResumeImageBatchMergesChildrenIntoOneParentMessage() {
     assert.strictEqual(submitHelpers.loadImageBatchChild(storage, sessionId, 'imgjob-cat'), null);
     assert.strictEqual(submitHelpers.loadImageBatchChild(storage, sessionId, 'imgjob-dog'), null);
     assert.strictEqual(saved.length, 1, 'only the final merged canonical message should be persisted');
+    assert.deepStrictEqual(disposed, ['batch-shared-parent'], 'a recovered batch must release its server jobs after commit');
   } finally {
     delete global.localStorage;
   }

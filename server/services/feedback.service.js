@@ -28,7 +28,6 @@ async function submitFeedback({
   content = '',
   apiKey = '',
   model = '',
-  routeModel = '',
   username = '',
   usageStats = null,
   feedbackReviewer = null,
@@ -57,7 +56,7 @@ async function submitFeedback({
   if (typeof feedbackSender?.send !== 'function') {
     throw feedbackError('反馈通道尚未配置', 'FEEDBACK_NOT_CONFIGURED', 503);
   }
-  await feedbackSender.send(content, { username: resolvedUsername, routeModel, chatModel: model });
+  await feedbackSender.send(content, { username: resolvedUsername, chatModel: model });
   return { ok: true, message: '反馈已发送' };
 }
 

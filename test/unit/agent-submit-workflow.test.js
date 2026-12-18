@@ -1,0 +1,451 @@
+'use strict';
+
+const assert = require('assert');
+const jobWorkflow = require('../../client/app/job-workflow');
+const submitWorkflow = require('../../client/app/submit-workflow');
+const taskState = require('../../client/core/task-state');
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem(key) { return values.has(key) ? values.get(key) : null; },
+    setItem(key, value) { values.set(key, String(value)); },
+    removeItem(key) { values.delete(key); },
+    key(index) { return [...values.keys()][index] ?? null; },
+    get length() { return values.size; },
+  };
+}
+
+function replaceGlobal(key, value) {
+  const previous = globalThis[key];
+  if (value === undefined) delete globalThis[key];
+  else globalThis[key] = value;
+  return () => {
+    if (previous === undefined) delete globalThis[key];
+    else globalThis[key] = previous;
+  };
+}
+
+function createSubmitFixture({
+  agentWorkflow,
+  messages,
+  editing = false,
+  quotedMessage = null,
+  restoredQuotedImages = [],
+  restoredQuotedFiles = [],
+} = {}) {
+  const session = {
+    id: 'session-agent-submit',
+    title: 'Agent submit',
+    messages: messages ? messages.map(message => ({ ...message })) : [],
+    display: [],
+  };
+  const state = {
+    activeSessionId: session.id,
+    sessions: [session],
+    messages: session.messages,
+    attachments: [],
+    disposedSessionIds: new Set(),
+    promptDrafts: new Map(),
+    autoMode: true,
+    mode: 'chat',
+    editingIndex: editing ? 0 : null,
+    editingNode: editing ? { dataset: {}, classList: { add() {}, remove() {} } } : null,
+    editingQuoteContext: '',
+  };
+  const storage = memoryStorage();
+  const prompt = { value: '你好，帮我处理一下', focus() {} };
+  const run = {
+    sessionId: session.id,
+    token: 'run-submit-agent',
+    stopped: false,
+    abortController: new AbortController(),
+    jobIds: new Set(),
+  };
+  const events = [];
+  const captured = {
+    agentOptions: null,
+    errors: [],
+    clearedAgentJobs: [],
+    finished: [],
+    liveNode: { dataset: {}, isConnected: true, querySelector: () => null, querySelectorAll: () => [] },
+    liveItem: null,
+  };
+
+  const noop = () => {};
+  const deps = {
+    state,
+    taskEvents: taskState.TASK_EVENTS,
+    dispatchTaskEvent: (_sessionId, event) => events.push(event),
+    $: id => id === 'prompt' ? prompt : { querySelectorAll: () => [] },
+    isSessionBusy: () => false,
+    stopActiveRun: async () => {},
+    toast: noop,
+    hasPendingUploads: () => false,
+    updateSendAvailability: noop,
+    unlockDoneSound: noop,
+    saveConfig: noop,
+    ensureActiveRun: () => run,
+    prepareUserAttachmentPreviews: async () => {},
+    prepareChatImageAttachments: async files => files,
+    buildUploadedImageContext: async () => null,
+    buildUserAttachmentContext: async () => null,
+    renderUserMessageWithAttachments: text => text,
+    buildUserMessageContent: text => text,
+    buildUserApiContent: text => text,
+    addMessage: role => ({ dataset: {}, isConnected: true, role, __displayItem: null }),
+    appendSessionDisplayMessage: (_sessionId, role, content, options = {}) => {
+      const item = { id: `display-${session.display.length + 1}`, role, content, ...options };
+      session.display.push(item);
+      if (role === 'assistant') captured.liveItem = item;
+      return item;
+    },
+    persistSessionDisplay: noop,
+    cloneMessageList: list => list.map(item => ({ ...item })),
+    getActiveSession: () => session,
+    saveChatHistory: async () => {},
+    saveSessionMessages: async () => {},
+    replaceSessionMessages: async () => {},
+    clearAttachments: () => { state.attachments = []; },
+    clearQuotedMessage: noop,
+    getQuotedMessage: () => quotedMessage,
+    scheduleAutoResize: noop,
+    setSessionBusy: noop,
+    prepareReplacementResponse: () => {
+      captured.liveItem = { id: 'display-replacement', role: 'assistant', pending: '1', responseIndex: '1' };
+      session.display.push(captured.liveItem);
+      return { node: captured.liveNode, liveItem: captured.liveItem };
+    },
+    pendingFeedbackHtml: text => `<div class="pending-feedback">${text}</div>`,
+    hasImageAttachments: () => false,
+    updateModeUi: noop,
+    warnMissingModel: () => false,
+    updateMessage: noop,
+    showRunError: (_sessionId, error) => captured.errors.push(error),
+    updateSessionDisplayItem: noop,
+    getLatestUploadedImageContext: () => null,
+    getUploadedImageContext: () => null,
+    getPreviousImageAttachments: async () => [],
+    restoreImageAttachmentsFromContext: async () => restoredQuotedImages,
+    restoreUserAttachmentsFromContext: async context => {
+      if (context === '__quote__' || context === quotedMessage?.attachmentContext) return restoredQuotedFiles;
+      return [];
+    },
+    getConfig: () => ({ baseUrl: 'https://upstream.test/v1', apiKey: 'test-key', chatModel: 'chat-model' }),
+    clearActiveRun: noop,
+    finishSessionTask: (_sessionId, options) => captured.finished.push(options),
+    resumeSessionJobs: noop,
+    makeClientAgentJobId: () => 'agentjob-submit-test',
+    clearAgentJob: (_sessionId, jobId) => { captured.clearedAgentJobs.push(jobId); return true; },
+    addActiveRunJob: (_sessionId, kind, jobId) => run.jobIds.add(`${kind}:${jobId}`),
+    findMessageNodeByDisplayItem: () => captured.liveNode,
+    insertMessageNodeAtDisplayPosition: noop,
+    saveSessionsMeta: noop,
+    clearReasoning: noop,
+    clearPendingFeedback: noop,
+    applyPendingEdit: editing ? (text, options) => ({
+      index: 0,
+      responseIndex: 1,
+      node: options.node,
+      promptText: text,
+    }) : undefined,
+    agentWorkflow,
+  };
+
+  return { session, state, storage, prompt, run, events, captured, deps };
+}
+
+async function testNormalSubmitUsesAgentOnly() {
+  const agentResult = { ok: true, finalText: 'Agent 完成' };
+  let calls = 0;
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async options => {
+        calls += 1;
+        fixture.captured.agentOptions = options;
+        options.onDurableHandoff?.();
+        return agentResult;
+      },
+    },
+  });
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    const result = await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+
+    assert.strictEqual(result, agentResult);
+    assert.strictEqual(calls, 1);
+    assert.strictEqual(fixture.captured.agentOptions.jobId, 'agentjob-submit-test');
+    assert.strictEqual(fixture.captured.agentOptions.promptText, '你好，帮我处理一下');
+    assert.strictEqual(fixture.captured.agentOptions.currentUserMessageIndex, 0);
+    assert.strictEqual(fixture.captured.agentOptions.replacementIndex, null);
+    assert.strictEqual(fixture.captured.agentOptions.responseIndex, 1);
+    assert.strictEqual(fixture.session.messages.filter(message => message.role === 'user').length, 1);
+    assert.strictEqual(fixture.session.messages.length, 1);
+    assert.deepStrictEqual(fixture.events.map(event => event.type), [
+      taskState.TASK_EVENTS.TASK_ACCEPTED,
+      taskState.TASK_EVENTS.ATTACHMENT_CAPTURE_STARTED,
+      taskState.TASK_EVENTS.ATTACHMENT_CAPTURED,
+      taskState.TASK_EVENTS.ROUTING_STARTED,
+      taskState.TASK_EVENTS.HANDOFF_PREPARED,
+      taskState.TASK_EVENTS.HANDOFF_COMMITTED,
+      taskState.TASK_EVENTS.JOB_COMPLETED_COMMITTED,
+    ]);
+    assert.ok(fixture.run.jobIds.has('agent:agentjob-submit-test'));
+    assert.deepStrictEqual(fixture.captured.clearedAgentJobs, ['agentjob-submit-test']);
+    assert.strictEqual(fixture.storage.getItem(jobWorkflow.pendingSubmitKey(fixture.session.id)), null);
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testQuotedAndCurrentAttachmentsArePassedToAgent() {
+  const quotedMessage = {
+    id: 'quoted-1',
+    role: 'assistant',
+    content: '这是被引用的消息',
+    rawText: '这是被引用的消息',
+    imageContext: JSON.stringify({ mode: 'previous', attachments: [{ name: 'quoted.png' }] }),
+    attachmentContext: '__quote__',
+  };
+  const quotedImage = { name: 'quoted.png', type: 'image/png', dataUrl: 'data:image/png;base64,QUJD' };
+  const quotedFile = { name: 'quoted.txt', type: 'text/plain', text: '引用文件正文' };
+  let result = null;
+  const fixture = createSubmitFixture({
+    quotedMessage,
+    restoredQuotedImages: [quotedImage],
+    restoredQuotedFiles: [quotedFile],
+    agentWorkflow: {
+      runAgent: async options => {
+        result = options;
+        options.onDurableHandoff?.();
+        return { ok: true };
+      },
+    },
+  });
+  fixture.state.attachments = [{ name: 'current.txt', type: 'text/plain', text: '当前文件正文' }];
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    assert.ok(result);
+    assert.deepStrictEqual(result.attachments.map(item => item.name), ['current.txt']);
+    assert.deepStrictEqual(result.quotedAttachments.map(item => item.name), ['quoted.png', 'quoted.txt']);
+    assert.strictEqual(result.quotedMessage.id, 'quoted-1');
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testEditResendPassesReplacementIndexToAgent() {
+  let agentOptions = null;
+  const fixture = createSubmitFixture({
+    editing: true,
+    messages: [
+      { id: 'u0', role: 'user', content: '原问题', rawText: '原问题', messageIndex: '0' },
+      { id: 'a1', role: 'assistant', content: '原回答', rawText: '原回答', responseIndex: '1' },
+    ],
+    agentWorkflow: {
+      runAgent: async options => {
+        agentOptions = options;
+        options.onDurableHandoff?.();
+        return { ok: true, finalText: '重答' };
+      },
+    },
+  });
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    assert.ok(agentOptions);
+    assert.strictEqual(agentOptions.replacementIndex, 0);
+    assert.strictEqual(agentOptions.currentUserMessageIndex, 0);
+    assert.strictEqual(agentOptions.responseIndex, 1);
+    assert.strictEqual(fixture.state.editingIndex, null);
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testAgentFailureFailsClosed() {
+  const failure = new Error('请先在设置里填写接口地址');
+  failure.code = 'AGENT_UPSTREAM_FAILED';
+  failure.terminalJob = true;
+  let calls = 0;
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async options => {
+        calls += 1;
+        options.onDurableHandoff?.();
+        throw failure;
+      },
+    },
+  });
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    assert.strictEqual(calls, 1, 'an Agent failure must not fall back to a second execution path');
+    assert.strictEqual(fixture.captured.errors.at(-1), failure);
+    assert.ok(fixture.events.some(event => event.type === taskState.TASK_EVENTS.JOB_FAILED));
+    assert.ok(!fixture.events.some(event => event.type === taskState.TASK_EVENTS.JOB_COMPLETED_COMMITTED));
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testAgentFailureBeforeHandoffCommitsTaskFailure() {
+  const failure = new Error('无法保存任务恢复状态，请清理浏览器存储空间后重试');
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async () => { throw failure; },
+    },
+  });
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    assert.strictEqual(fixture.captured.errors.at(-1), failure);
+    assert.ok(fixture.events.some(event => event.type === taskState.TASK_EVENTS.TASK_FAILED));
+    assert.ok(!fixture.events.some(event => event.type === taskState.TASK_EVENTS.JOB_COMPLETED_COMMITTED));
+    assert.strictEqual(fixture.storage.getItem(jobWorkflow.pendingSubmitKey(fixture.session.id)), null);
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testAgentSubmissionCancelledBeforeHandoffDoesNotCreateJob() {
+  let agentCalls = 0;
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async () => {
+        agentCalls += 1;
+        throw new Error('cancelled submission must not create an Agent Job');
+      },
+    },
+  });
+  fixture.deps.saveChatHistory = async () => {
+    fixture.run.stopped = true;
+    fixture.run.abortController.abort();
+  };
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    const result = await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    assert.strictEqual(result, undefined);
+    assert.strictEqual(agentCalls, 0, 'cancellation before handoff must not dispatch an Agent Job');
+    assert.strictEqual(fixture.captured.errors.length, 0, 'a user cancellation must not render an error');
+    assert.strictEqual(
+      fixture.events.filter(event => event.type === taskState.TASK_EVENTS.TASK_STOPPED).length,
+      1,
+      'cancellation must publish exactly one stopped terminal state',
+    );
+    assert.ok(!fixture.events.some(event => [
+      taskState.TASK_EVENTS.TASK_FAILED,
+      taskState.TASK_EVENTS.JOB_FAILED,
+      taskState.TASK_EVENTS.JOB_COMPLETED_COMMITTED,
+    ].includes(event.type)), 'cancelled work must not publish failure or completion terminal states');
+    assert.strictEqual(fixture.storage.getItem(jobWorkflow.pendingSubmitKey(fixture.session.id)), null);
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testMissingAgentWorkflowFailsClosedWithoutLegacyFallback() {
+  const fixture = createSubmitFixture({});
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    assert.strictEqual(fixture.captured.errors.length, 1);
+    assert.strictEqual(fixture.captured.errors[0].code, 'AGENT_WORKFLOW_UNAVAILABLE');
+    assert.ok(fixture.events.some(event => event.type === taskState.TASK_EVENTS.TASK_FAILED));
+    assert.ok(!fixture.events.some(event => event.type === taskState.TASK_EVENTS.JOB_COMPLETED_COMMITTED));
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+
+async function testStaleRuntimeBlocksAgentSubmitBeforeUiMutationOrDispatch() {
+  let agentCalls = 0;
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async options => {
+        agentCalls += 1;
+        options.onDurableHandoff?.();
+        return { ok: true };
+      },
+    },
+  });
+  const runtimeDecisions = [false, true];
+  let runtimeChecks = 0;
+  fixture.deps.ensureRuntimeCurrent = async () => {
+    runtimeChecks += 1;
+    return runtimeDecisions.shift();
+  };
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    const skipped = await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+
+    assert.strictEqual(skipped, undefined, 'a stale page must abort submit while reloading');
+    assert.strictEqual(runtimeChecks, 1);
+    assert.strictEqual(agentCalls, 0, 'a stale page must not create an Agent Job');
+    assert.strictEqual(fixture.session.messages.length, 0, 'a stale page must not append user or assistant messages');
+    assert.strictEqual(fixture.session.display.length, 0, 'a stale page must not create a pending display item');
+    assert.strictEqual(fixture.events.length, 0, 'a stale page must not publish task lifecycle events');
+    assert.strictEqual(fixture.captured.errors.length, 0, 'runtime reload must not surface an error bubble');
+    assert.strictEqual(fixture.run.jobIds.size, 0);
+    assert.strictEqual(fixture.storage.getItem(jobWorkflow.pendingSubmitKey(fixture.session.id)), null);
+
+    const result = await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    assert.deepStrictEqual(result, { ok: true });
+    assert.strictEqual(agentCalls, 1, 'the submit claim must be released after a stale-runtime abort');
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+module.exports = [
+  testNormalSubmitUsesAgentOnly,
+  testQuotedAndCurrentAttachmentsArePassedToAgent,
+  testEditResendPassesReplacementIndexToAgent,
+  testAgentFailureFailsClosed,
+  testAgentFailureBeforeHandoffCommitsTaskFailure,
+  testAgentSubmissionCancelledBeforeHandoffDoesNotCreateJob,
+  testMissingAgentWorkflowFailsClosedWithoutLegacyFallback,
+  testStaleRuntimeBlocksAgentSubmitBeforeUiMutationOrDispatch,
+];

@@ -1,5 +1,5 @@
 const http = require('http');
-const { APP_VERSION, BUILD_IDENTITY, ROOT, ROOT_WITH_SEP, ANNOUNCEMENTS_DIR, MODEL_RECOMMENDATION_FILE, PLUGINS_FILE, PLUGIN_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, CONTEXT_WINDOW_TOKENS, PROVIDER_CAPABILITIES, ALLOWED_PROXY_METHODS, ALLOWED_PROXY_PATHS, REDIS_URL, readPublicConfig } = require('./config');
+const { APP_VERSION, BUILD_IDENTITY, ROOT, ROOT_WITH_SEP, ANNOUNCEMENTS_DIR, MODEL_RECOMMENDATION_FILE, PLUGINS_FILE, AUTH_DB_FILE, PLUGIN_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, AGENT_RUN_TIMEOUT_MS, CONTEXT_WINDOW_TOKENS, PROVIDER_CAPABILITIES, ALLOWED_PROXY_METHODS, ALLOWED_PROXY_PATHS, REDIS_URL, readPublicConfig } = require('./config');
 const { createJobStores, startJobSweeper } = require('./jobs/store');
 const { createIdempotencyTable } = require('./validators/idempotency.validator');
 const { serveStatic } = require('./http/static');
@@ -21,6 +21,8 @@ const { readAnnouncements } = require('./services/announcements.service');
 const { createAnnouncementEvents } = require('./services/announcement-events.service');
 const { readModelRecommendation } = require('./services/model-recommendation.service');
 const { createPluginService } = require('./services/plugin.service');
+const { createAccountService } = require('./services/account.service');
+const { createRedisCacheService } = require('./services/redis-cache.service');
 const { createLoggers } = require('./logging');
 const { createRequestPrincipalService } = require('./security/request-principal');
 
@@ -28,8 +30,10 @@ function createApp() {
   const loggers = createLoggers({ root: ROOT });
   const { accessLog, errorLog, serverLog, requestTrace, newTrace } = loggers;
   const requestPrincipal = createRequestPrincipalService();
+  const redisCache = createRedisCacheService({ url: REDIS_URL, errorLog });
+  const accountService = createAccountService({ filePath: AUTH_DB_FILE, cache: redisCache, errorLog });
   const announcementEvents = createAnnouncementEvents({ runtimeDir: ANNOUNCEMENTS_DIR });
-  const pluginService = createPluginService({ configPath: PLUGINS_FILE, timeoutMs: PLUGIN_TIMEOUT_MS });
+  const pluginService = createPluginService({ configPath: PLUGINS_FILE, timeoutMs: PLUGIN_TIMEOUT_MS, cache: redisCache });
   const readRuntimePublicConfig = () => ({ ...readPublicConfig(), modelRecommendation: readModelRecommendation({ filePath: MODEL_RECOMMENDATION_FILE }) });
   const postgresConfig = createPostgresConfig();
   const postgresPool = createPostgresPool(postgresConfig);
@@ -68,10 +72,10 @@ function createApp() {
     errorLog.log(evictionError, { source: 'job-store', jobId: String(job?.id || ''), reason: String(reason || '') });
     try { jobEviction.notify?.(job); } catch {}
   };
-  const { imageJobs, chatJobs, imageBatchJobs } = createJobStores({ onEvict: handleJobEvicted });
-  const sweeper = startJobSweeper([imageJobs, chatJobs, imageBatchJobs]);
+  const { imageJobs, chatJobs, imageBatchJobs, agentJobs } = createJobStores({ onEvict: handleJobEvicted });
+  const sweeper = startJobSweeper([imageJobs, chatJobs, imageBatchJobs, agentJobs]);
   const idempotencyTable = createIdempotencyTable();
-  const jobHandlers = createJobHandlers({ imageJobs, chatJobs, jobSubscribers, upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS, contextWindowTokens: CONTEXT_WINDOW_TOKENS, requestTrace, errorLog, idempotencyTable, providerCapabilities: PROVIDER_CAPABILITIES, pluginService });
+  const jobHandlers = createJobHandlers({ imageJobs, chatJobs, agentJobs, pluginService, jobSubscribers, upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS, agentRunTimeoutMs: AGENT_RUN_TIMEOUT_MS, contextWindowTokens: CONTEXT_WINDOW_TOKENS, requestTrace, errorLog, idempotencyTable, providerCapabilities: PROVIDER_CAPABILITIES });
   const {
     makeChatJob,
     abortJob,
@@ -85,6 +89,9 @@ function createApp() {
     startChatJob,
     getChatJob,
     updateChatJobFromStreamChunk,
+    startAgentJob,
+    getAgentJob,
+    getAgentArtifact,
   } = jobHandlers;
   jobEviction.notify = notifyJob;
   const imageBatchHandlers = createImageBatchJobHandlers({
@@ -143,6 +150,7 @@ function createApp() {
     proxyImage,
     imageJobs,
     chatJobs,
+    agentJobs,
     abortJob,
     disposeJob,
     publicJob,
@@ -152,6 +160,9 @@ function createApp() {
     registerChatStreamJob,
     startChatJob,
     getChatJob,
+    startAgentJob,
+    getAgentJob,
+    getAgentArtifact,
     imageBatchJobs,
     startImageBatchJob,
     getImageBatchJob,
@@ -165,6 +176,7 @@ function createApp() {
     feedbackSender,
     presence,
     pluginService,
+    accountService,
   });
   const server = http.createServer(route);
 
@@ -180,8 +192,12 @@ function createApp() {
   server.close = function closeServer(callback) {
     announcementEvents.close();
     closeJobSubscribers(jobSubscribers);
-    return Promise.resolve().then(() => presence.closeAll())
-      .catch(() => {})
+    return Promise.resolve()
+      .then(() => Promise.allSettled([
+        Promise.resolve(presence.closeAll()),
+        Promise.resolve(redisCache.close()),
+        Promise.resolve(accountService.close()),
+      ]))
       .then(() => {
         originalClose(error => {
           closeLogsOnce().then(
@@ -209,7 +225,7 @@ function createApp() {
       errorLog.log(err, { source: 'postgres' });
     });
   });
-  return { server, stores: { imageJobs, chatJobs, imageBatchJobs }, sweeper, requestTrace, accessLog, errorLog, serverLog, flushLogs: loggers.flush, closeLogs: closeLogsOnce };
+  return { server, stores: { imageJobs, chatJobs, imageBatchJobs, agentJobs }, accountService, sweeper, requestTrace, accessLog, errorLog, serverLog, flushLogs: loggers.flush, closeLogs: closeLogsOnce };
 }
 
 module.exports = { createApp };

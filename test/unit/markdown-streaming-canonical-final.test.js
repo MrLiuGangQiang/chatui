@@ -66,7 +66,7 @@ function testStreamingCompletionMatchesCanonicalRefreshMarkup() {
 
 function testCanonicalFinalAvoidsUnneededDomReplacement() {
   withDom(container => {
-    const source = 'Already canonical\n';
+    const source = 'Already canonical\n\n';
     let renderCallCount = 0;
     const renderer = streaming.createStreamingRenderer({
       renderMarkdown: value => { renderCallCount += 1; return markdownEngine.renderMarkdown(value); },
@@ -158,9 +158,91 @@ function testStreamingFinalFallsBackWhenReplaceChildrenIsUnavailable() {
   });
 }
 
+function testStreamingBoundaryKeepsParagraphWholeUntilBlankLine() {
+  withDom(container => {
+    const renderer = streaming.createStreamingRenderer({
+      renderMarkdown: markdownEngine.renderMarkdown,
+      enhance: () => {},
+    });
+
+    renderer.append('第一行\n', container);
+    assert.strictEqual(container.querySelectorAll('p').length, 0,
+      'a single newline must keep the open paragraph in the streaming tail instead of creating a premature block');
+    assert.ok(container.querySelector('.markdown-stream-tail')?.textContent.includes('第一行'),
+      'the open paragraph must stay visible while it is streaming');
+
+    renderer.append('第二行\n\n', container);
+    assert.strictEqual(container.querySelectorAll('p').length, 1,
+      'the blank line must commit the completed paragraph as one canonical block');
+    assert.strictEqual(container.querySelectorAll('p br').length, 1,
+      'single line breaks inside the completed paragraph must remain visible');
+    assert.strictEqual(container.querySelector('.markdown-stream-tail'), null,
+      'closing the paragraph must remove the temporary tail node');
+  });
+}
+
+function testCanonicalFinalPreservesCompletedBlocksAndBoundaryMedia() {
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  const dom = new JSDOM('<!doctype html><div id="content" class="markdown-body"><div class="agent-live-media" data-markdown-stream-boundary="1"><img class="generated-thumb" src="indexeddb://one"></div></div>');
+  global.window = dom.window;
+  global.document = dom.window.document;
+  try {
+    const container = dom.window.document.getElementById('content');
+    const media = container.querySelector('[data-markdown-stream-boundary]');
+    const mediaImage = media.querySelector('img');
+    const renderer = streaming.createStreamingRenderer({
+      renderMarkdown: markdownEngine.renderMarkdown,
+      enhance: () => {},
+    });
+    const chunks = [
+      '## Heading\n\n',
+      'Paragraph one\n',
+      'Paragraph two\n\n',
+      '| Name | Value |\n| --- | --- |\n| A | 1 |\n\n',
+      '~~~js\nconst value = 1;\n~~~\n\n',
+      'Tail line',
+    ];
+    const source = chunks.join('');
+    for (const chunk of chunks) renderer.append(chunk, container);
+
+    const heading = container.querySelector('h2');
+    const table = container.querySelector('table');
+    const codeBlock = container.querySelector('.code-block');
+    assert.ok(heading && table && codeBlock, 'completed blocks should exist before finalization');
+    const removed = [];
+    const observer = new dom.window.MutationObserver(records => {
+      for (const record of records) removed.push(...record.removedNodes);
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    const result = renderer.final(container, source);
+    observer.disconnect();
+
+    assert.match(result.mode, /^canonical-final/);
+    assert.strictEqual(container.querySelector('h2'), heading, 'an unchanged completed heading must keep its DOM node');
+    assert.strictEqual(container.querySelector('table'), table, 'an unchanged completed table must keep its DOM node');
+    assert.strictEqual(container.querySelector('.code-block'), codeBlock, 'an unchanged completed code block must keep its wrapper and controls');
+    assert.ok(!removed.includes(heading), 'finalization must not remove unchanged completed blocks');
+    assert.ok(!removed.includes(table), 'finalization must not replace an unchanged table subtree');
+    assert.ok(!removed.includes(codeBlock), 'finalization must not rebuild an unchanged enhanced code block');
+    assert.strictEqual(container.querySelector('[data-markdown-stream-boundary]'), media,
+      'the live media boundary must survive text finalization');
+    assert.strictEqual(media.querySelector('img'), mediaImage,
+      'the delivered image node must not be recreated at completion');
+    assert.strictEqual(container.lastElementChild, media,
+      'finalized text blocks must stay before the persistent live media host');
+  } finally {
+    global.window = previousWindow;
+    global.document = previousDocument;
+  }
+}
+
 module.exports = [
   testStreamingCompletionMatchesCanonicalRefreshMarkup,
   testCanonicalFinalAvoidsUnneededDomReplacement,
+  testStreamingBoundaryKeepsParagraphWholeUntilBlankLine,
+  testCanonicalFinalPreservesCompletedBlocksAndBoundaryMedia,
   testLargeUnclosedStreamingTailUsesBoundedPreview,
   testDocumentSizedLiveStreamUsesAdaptiveRenderBudget,
   testLargeLiveStreamMountKeepsCollapsedCodeAtTheLatestLine,

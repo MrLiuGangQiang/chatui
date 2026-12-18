@@ -28,7 +28,6 @@ function sampleSession(id = 'session-1') {
     promptDraft: '未发送草稿',
     reasoningMode: true,
     reasoningType: 'high',
-    pendingClarification: null,
     createdAt: 10,
     updatedAt: 20,
     messages: [

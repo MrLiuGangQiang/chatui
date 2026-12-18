@@ -48,12 +48,26 @@ function testPreflightRejectsOversizedInputBeforeConfigurationChecks() {
 }
 
 
-function testRouteCompilerUsesTheCanonicalMessageLimit() {
-  const routeService = require('../../client/services/route-service');
+function testPreflightAcceptsDedicatedAgentModelWithoutChatModel() {
+  const agentOnly = guards.buildPreflightDecision({
+    input: '你好',
+    config: { baseUrl: 'https://example.test/v1', chatModel: '', agentModel: 'agent-main' },
+  });
+  assert.strictEqual(agentOnly, null, 'a dedicated Agent model must be sufficient without a chat model');
+
+  const missing = guards.buildPreflightDecision({
+    input: '你好',
+    config: { baseUrl: 'https://example.test/v1', chatModel: '', agentModel: '' },
+  });
+  assert.strictEqual(missing.code, 'missing_chat_model');
+  assert.match(missing.message, /Agent 模型/);
+}
+
+function testMessageSizeGuardExposesCanonicalPreflightError() {
   const withinLimit = 'a'.repeat(guards.MAX_USER_MESSAGE_CHARS);
-  assert.doesNotThrow(() => routeService.buildRoutePayload({ model: 'route-model', input: withinLimit }));
+  assert.doesNotThrow(() => guards.assertMessageSize(withinLimit));
   assert.throws(
-    () => routeService.buildRoutePayload({ model: 'route-model', input: `${withinLimit}a` }),
+    () => guards.assertMessageSize(`${withinLimit}a`),
     error => error?.code === 'INPUT_TOO_LONG'
       && error?.reasonCode === 'message_too_many_characters'
       && error?.maxChars === guards.MAX_USER_MESSAGE_CHARS,
@@ -106,7 +120,8 @@ module.exports = [
   testInsertionGuardAccountsForSelectedReplacement,
   testMessageLimitTruncationDoesNotLeaveHalfSurrogate,
   testPreflightRejectsOversizedInputBeforeConfigurationChecks,
-  testRouteCompilerUsesTheCanonicalMessageLimit,
+  testPreflightAcceptsDedicatedAgentModelWithoutChatModel,
+  testMessageSizeGuardExposesCanonicalPreflightError,
   testLargePromptResizeSkipsSynchronousScrollHeightMeasurement,
   testPromptInputGuardRunsBeforeTextareaMutationAndRemovesLegacyResizeListeners,
 ];

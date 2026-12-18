@@ -149,73 +149,6 @@ function messagesHaveInputFiles(messages = []) {
     && message.content.some(part => part?.type === 'input_file' && part?.file_data));
 }
 
-// Strict structured-output implementations share a conservative JSON Schema
-// subset. Keep protocol-level validation expressive locally, but remove these
-// unsupported lexical/cardinality keywords from the provider-facing copy. The
-// local route/image-plan validators remain the authority for every removed rule.
-const STRICT_STRUCTURED_OUTPUT_PROVIDER_UNSUPPORTED_KEYWORDS = new Set([
-  'minLength', 'maxLength', 'pattern', 'format',
-  'minItems', 'maxItems', 'uniqueItems', 'contains', 'minContains', 'maxContains',
-  // Numeric range keywords and const are also outside the strict structured-output
-  // subset; every removed rule is re-enforced by the local protocol validators.
-  'const', 'minimum', 'maximum', 'multipleOf', 'exclusiveMinimum', 'exclusiveMaximum',
-]);
-
-function strictStructuredOutputProviderSchema(schema = {}) {
-  if (Array.isArray(schema)) return schema.map(item => strictStructuredOutputProviderSchema(item));
-  if (!schema || typeof schema !== 'object') return schema;
-  const compacted = {};
-  for (const [key, value] of Object.entries(schema)) {
-    if (STRICT_STRUCTURED_OUTPUT_PROVIDER_UNSUPPORTED_KEYWORDS.has(key)) continue;
-    compacted[key] = strictStructuredOutputProviderSchema(value);
-  }
-  return compacted;
-}
-
-const CANONICAL_STRUCTURED_OUTPUT_SCHEMA_KEY = '__chatuiCanonicalStructuredOutputSchema';
-
-function attachCanonicalStructuredOutputSchema(format = {}, schema = null) {
-  if (!format || typeof format !== 'object' || !schema || typeof schema !== 'object') return format;
-  Object.defineProperty(format, CANONICAL_STRUCTURED_OUTPUT_SCHEMA_KEY, {
-    value: schema,
-    enumerable: false,
-    configurable: false,
-    writable: false,
-  });
-  return format;
-}
-
-function responsesTextFormat(format = null) {
-  if (!format || typeof format !== 'object' || Array.isArray(format)) return null;
-  const type = String(format.type || '').trim();
-  if (type === 'json_object') return { type: 'json_object' };
-  if (type !== 'json_schema') return null;
-  const schemaFormat = format.json_schema && typeof format.json_schema === 'object'
-    ? format.json_schema
-    : format;
-  const name = String(schemaFormat.name || '').trim();
-  const schema = schemaFormat.schema;
-  if (!name || !schema || typeof schema !== 'object' || Array.isArray(schema)) return null;
-  const strict = schemaFormat.strict === true;
-  return attachCanonicalStructuredOutputSchema({
-    type: 'json_schema',
-    name,
-    strict,
-    schema: strict ? strictStructuredOutputProviderSchema(schema) : schema,
-  }, schema);
-}
-
-function explicitReasoningDisabledPayload(model = '') {
-  const normalized = String(model || '').trim().toLowerCase();
-  const family = normalized.split('/').pop() || normalized;
-  const payload = { reasoning: { effort: 'none' } };
-  if (/^(?:qwen|qwq|tongyi)\d*(?:[-_.]|$)/.test(family)) {
-    payload.enable_thinking = false;
-  } else if (/^(?:glm|chatglm|deepseek|kimi|moonshot)\d*(?:[-_.]|$)/.test(family)) {
-    payload.thinking = { type: 'disabled' };
-  }
-  return payload;
-}
 function buildResponsesPayload(model, messages, options = {}) {
   const payload = { model, input: responsesInputFromChatMessages(messages) };
   // Native file extraction is an evidence-retrieval operation. Responses
@@ -224,16 +157,10 @@ function buildResponsesPayload(model, messages, options = {}) {
   // are identical. Force deterministic decoding at this boundary.
   if (messagesHaveInputFiles(messages)) payload.temperature = 0;
   if (Number.isFinite(options.temperature)) payload.temperature = Number(options.temperature);
-  const textFormat = responsesTextFormat(options.textFormat || options.responseFormat);
-  if (textFormat) payload.text = { format: textFormat };
-  // noReasoning is an explicit "do not think" directive for latency-bounded
-  // one-shot calls (intent recognition and friends). It is deliberately
-  // separate from the reasoningEnabled/reasoningEffort gate that drives
-  // user-facing chat streaming, so an omitted reasoning field there keeps
-  // its existing meaning. Gateways that reject the parameter are handled by
-  // the reasoning compatibility fallback, which strips it and retries.
-  if (options.noReasoning === true || options.reasoningEnabled === false) {
-    Object.assign(payload, explicitReasoningDisabledPayload(model));
+  // Use the standard Responses reasoning envelope only; provider-specific
+  // translation belongs to the configured AI gateway, not model-name guessing.
+  if (options.reasoningEnabled === false) {
+    payload.reasoning = { effort: 'none' };
   } else if (options.reasoning && typeof options.reasoning === 'object' && !Array.isArray(options.reasoning)) {
     const effort = String(options.reasoning.effort || 'medium').trim();
     if (effort && effort !== 'none') {
@@ -254,8 +181,7 @@ function buildResponsesPayload(model, messages, options = {}) {
     payload.tool_choice = toolChoice;
   }
   // Preserve an explicit non-streaming choice on the wire. Some OpenAI-compatible
-  // gateways incorrectly treat an omitted Responses `stream` field as SSE, so
-  // intent and other one-shot requests must send `stream: false` explicitly.
+  // gateways incorrectly treat an omitted Responses `stream` field as SSE.
   if (typeof options.stream === 'boolean') payload.stream = options.stream;
   else payload.stream = true;
   return payload;
@@ -410,10 +336,6 @@ const api = Object.freeze({
   buildUserContentWithAttachments,
   responsesInputFromChatMessages,
   messagesHaveInputFiles,
-  strictStructuredOutputProviderSchema,
-  CANONICAL_STRUCTURED_OUTPUT_SCHEMA_KEY,
-  attachCanonicalStructuredOutputSchema,
-  responsesTextFormat,
   buildResponsesPayload,
   requestJson,
   reportExecutionRejection,

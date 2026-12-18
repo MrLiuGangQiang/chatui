@@ -231,24 +231,25 @@ function testCompletedMessageActionsReconcileWithoutAnimationFrame() {
   assert.strictEqual(resetCalls, 1);
 }
 
-function testRouteToJobHandoffHasNoUnownedRefreshWindow() {
+function testAgentToJobHandoffHasNoUnownedRefreshWindow() {
   const submit = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
+  const submitCompact = submit.replace(/\s+/g, '');
   const image = fs.readFileSync(path.join(__dirname, '../../client/app/image-workflow.js'), 'utf8');
   const imageCompact = image.replace(/\s+/g, '');
   const chat = fs.readFileSync(path.join(__dirname, '../../client/app/chat-workflow.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
   assert.ok(!submit.includes('clearPendingSubmit(sessionId);const replacementResponseIndex='), 'pending submit must not be cleared before dispatch owns a durable job');
-  assert.ok(submit.includes('stage:"accepted"') && submit.includes('stage:"captured"') && submit.includes('stage:"routing"') && submit.includes('stage:"handoff"'), 'submission ownership must be explicit across every pre-job phase');
-  assert.ok(submit.includes('completeDurableHandoff=(jobId,jobKind)=>{if(handoffCommitted)return!1;handoffCommitted=!0;pendingTransition.consumeOnHandoff&&clearStoredPendingClarification();emitTaskEvent(sessionId,taskEvents.HANDOFF_COMMITTED,{submissionId,jobId,jobKind});clearPendingSubmit(sessionId);return!0}'), 'durable handoff must be idempotent before clearing pending ownership');
+  assert.ok(submit.includes('stage:"accepted"') && submit.includes('stage:"captured"') && submit.includes('stage:"preparing"') && submit.includes('stage:"handoff"'), 'submission ownership must be explicit across every pre-job phase');
+  assert.ok(!submit.includes('stage:"routing"'), 'the retired route phase must not remain');
+  assert.ok(submitCompact.includes('constcompleteAgentDurableHandoff=()=>{if(handoffCommitted)returnfalse;handoffCommitted=!0;emitTaskEvent(sessionId,taskEvents.HANDOFF_COMMITTED,{submissionId,jobId:activeJobId,jobKind:activeJobKind});clearPendingSubmit(sessionId);returntrue};'), 'durable Agent handoff must be idempotent before clearing pending ownership');
   assert.ok(submit.includes('commitTerminalEvent(taskEvents.JOB_COMPLETED_COMMITTED'), 'job completion must pass through the single terminal-event guard');
-  assert.ok(submit.includes('onDurableHandoff:()=>completeDurableHandoff(activeJobId,activeJobKind),onInterfaceCompleted:completeInterfaceTask'), 'submit must wire interface completion to the canonical task event');
-  assert.ok(submit.includes('completeInterfaceTask=(completion={})=>'), 'submit must identity-check interface completion callbacks');
+  assert.ok(submit.includes('onDurableHandoff:completeAgentDurableHandoff'), 'submit must wire Agent durable handoff to the pending owner');
+  assert.ok(submit.includes('const completeAgentInterfaceTask=()=>{') && submit.includes('commitTerminalEvent(taskEvents.JOB_COMPLETED_COMMITTED'), 'submit must pass Agent completion through the canonical terminal-event guard');
   assert.ok(imageCompact.includes('notifyInterfaceCompleted()') && imageCompact.includes('jobKind:"image"'), 'image success must publish its interface completion identity after canonical persistence');
   assert.ok(chat.includes('notifyInterfaceCompleted()') && chat.includes('jobKind:"chat"'), 'chat success must publish its interface completion identity after canonical persistence');
-  assert.ok(submit.includes('onDurableHandoff:()=>completeDurableHandoff(activeJobId,activeJobKind)'));
   assert.ok(!submit.includes('saveChatJob(sessionId,{id:preparedChatJobId'), 'routing must not create an incomplete chat job that can outrank pending-submit recovery');
   assert.ok(imageCompact.includes('savedImageJob=t.skipDurableSnapshot?durableImageJob:saveDurableImageJob(durableImageJob)') && imageCompact.includes('isRecoverableJobSnapshot(savedImageJob,durableImageJob)') && imageCompact.includes('completeDurableHandoff();T=performance.now()'), 'single image dispatch must still verify a restartable local owner before clearing pending-submit; batch children must opt out explicitly');
-  assert.ok(app.includes('setSessionBusy(e.id,!0),e.id!==t&&resumeSessionJobs(e.id)'), 'active task evidence must mark the session busy before first render');
+  assert.ok(app.includes('setSessionBusy(e.id,!0),e.id!==t&&resumeSessionJobs(e.id,{runtimeChecked:!0})'), 'active task evidence must mark the session busy before first render');
   assert.ok(app.includes('flushSessionSnapshots()'), 'page leave must flush every session snapshot, including background tasks');
 }
 
@@ -256,5 +257,5 @@ module.exports = [
   testResponsesUsesDurableManagedJobAndCommitBeforeClear,
   testIncompleteChatSnapshotPreventsUpstreamHandoff,
   testCompletedMessageActionsReconcileWithoutAnimationFrame,
-  testRouteToJobHandoffHasNoUnownedRefreshWindow,
+  testAgentToJobHandoffHasNoUnownedRefreshWindow,
 ];

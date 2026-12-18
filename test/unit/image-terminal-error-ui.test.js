@@ -3,7 +3,7 @@
 const assert = require('assert');
 
 const imageWorkflow = require('../../client/app/image-workflow');
-const routeService = require('../../client/services/route-service');
+const directImageRoute = require('../../client/core/direct-image-route');
 
 function createFixture({ throwOnErrorProjection = false } = {}) {
   const session = {
@@ -31,7 +31,7 @@ function createFixture({ throwOnErrorProjection = false } = {}) {
     rawText: '正在生成图片',
   };
   session.display.push(liveItem);
-  const route = routeService.createExplicitTextToImageRoute('draw a terminal image');
+  const route = directImageRoute.createExplicitTextToImageRoute('draw a terminal image');
   const updates = [];
   const noop = () => {};
   let clearedJobs = 0;
@@ -105,7 +105,7 @@ function createFixture({ throwOnErrorProjection = false } = {}) {
 }
 
 function sendTerminalImage(workflow, liveItem, session) {
-  const route = routeService.createExplicitTextToImageRoute('draw a terminal image');
+  const route = directImageRoute.createExplicitTextToImageRoute('draw a terminal image');
   return workflow.sendImage('draw a terminal image', {
     liveItem,
     loadingNode: { isConnected: false, dataset: {} },

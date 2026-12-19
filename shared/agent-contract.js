@@ -52,6 +52,7 @@
     'tool_finished',
     'tool_failed',
     'text_delta',
+    'text_reset',
     'reasoning_delta',
     'completed',
     'failed',

@@ -193,9 +193,12 @@ function testAgentContractValidatesToolDescriptorAndProviderTools() {
   assert.ok(contract.responsesToolsByteLength([descriptor], []) > 0);
 }
 
-function testAgentContractOmitsRetiredTextResetEvent() {
-  assert.ok(!contract.AGENT_EVENT_TYPES.includes('text_reset'));
-  assert.strictEqual(contract.makeAgentEvent({ type: 'text_reset' }), null);
+function testAgentContractSupportsExplicitTextResetEvent() {
+  assert.ok(contract.AGENT_EVENT_TYPES.includes('text_reset'));
+  assert.deepStrictEqual(
+    contract.makeAgentEvent({ type: 'text_reset' }),
+    { schema_version: 'agent_event.v1', type: 'text_reset' },
+  );
   assert.deepStrictEqual(
     contract.makeAgentEvent({ type: 'text_delta', delta: '完整块' }),
     { schema_version: 'agent_event.v1', type: 'text_delta', delta: '完整块' },
@@ -206,5 +209,5 @@ module.exports = [
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,
   testAgentContractValidatesToolDescriptorAndProviderTools,
-  testAgentContractOmitsRetiredTextResetEvent,
+  testAgentContractSupportsExplicitTextResetEvent,
 ];

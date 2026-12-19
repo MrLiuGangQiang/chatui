@@ -500,8 +500,9 @@ async function runAgentKernel({
   let hasToolActivity = false;
   let forceFinalAnswer = false;
   let roundEmittedText = '';
+  let roundHasExplicitFinalText = false;
+  let roundToolCallDetected = false;
   let webSearchOfferedThisRound = false;
-  let textMode = 'stream';
   let processHistoryText = '';
   let roundCommentaryText = '';
   const maxProcessText = contract.AGENT_MAX_TRACE_PROGRESS_TEXT;
@@ -540,6 +541,16 @@ async function runAgentKernel({
   const publishProcessProgress = () => {
     trace = { ...trace, progressText: visibleProcessText() };
     publishTrace();
+  };
+  const demoteRoundBodyText = () => {
+    if (!roundEmittedText) return '';
+    const reset = emit({ type: 'text_reset' });
+    if (!reset) return '';
+    const text = roundEmittedText;
+    roundEmittedText = '';
+    roundCommentaryText = appendProcessSegment(roundCommentaryText, text);
+    publishProcessProgress();
+    return text;
   };
   const commitRoundCommentary = (toolTurn = null) => {
     const text = toolTurn?.text || '';
@@ -666,10 +677,15 @@ async function runAgentKernel({
         publishProcessProgress();
         return;
       }
-      // When local calls are possible, only the completed response disambiguates
-      // unphased text. The driver already holds it, including any source links.
-      if (textMode === 'undecided') textMode = phase === 'final_answer' ? 'stream' : 'defer';
-      if (textMode === 'stream') emitTextDelta(value);
+      if (phase === 'final_answer') roundHasExplicitFinalText = true;
+      // Unphased text streams immediately. If the driver later reports a
+      // function call, demoteRoundBodyText retracts it before tool execution.
+      if (roundToolCallDetected && phase !== 'final_answer') {
+        roundCommentaryText = clipProcessText(roundCommentaryText + value);
+        publishProcessProgress();
+        return;
+      }
+      emitTextDelta(value);
     },
     onReasoningDelta: delta => {
       if (!delta || !acceptDriverOutput()) return;
@@ -677,6 +693,11 @@ async function runAgentKernel({
     },
     onNativeTool(nativeTool) {
       if (acceptDriverOutput()) handleNativeTool(nativeTool);
+    },
+    onFunctionCall() {
+      if (!acceptDriverOutput()) return;
+      roundToolCallDetected = true;
+      demoteRoundBodyText();
     },
   };
 
@@ -695,6 +716,8 @@ async function runAgentKernel({
       // Never offer an action if there is no budget to execute it and return its result.
       forceFinalAnswer ||= round === maxModelRounds || toolCalls >= maxToolActions;
       roundEmittedText = '';
+      roundHasExplicitFinalText = false;
+      roundToolCallDetected = false;
       roundCommentaryText = '';
       const roundTools = forceFinalAnswer
         ? { functionTools: [], providerTools: [] }
@@ -704,7 +727,6 @@ async function runAgentKernel({
         throw kernelError(`Agent 工具名称重复：${AGENT_READY_TOOL_NAME}`, 'AGENT_TOOL_DUPLICATE', 400);
       }
       webSearchOfferedThisRound = roundTools.providerTools.some(tool => tool.type === 'web_search');
-      textMode = roundTools.functionTools.length ? 'undecided' : 'stream';
       const functionOutputs = Array.isArray(pendingRoundOutputs) ? pendingRoundOutputs : null;
       const historyOutputs = toolResultHistory.length
         ? projectToolResultContext(toolResultHistory)
@@ -747,15 +769,19 @@ async function runAgentKernel({
         commitRoundCommentary();
         return finishReply(result);
       }
+      if (roundHasExplicitFinalText) {
+        throw kernelError('AI 同时返回了最终回答和工具调用，无法安全继续，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
+      }
+      // Some drivers (notably non-streaming responses) cannot report a function
+      // call before completion. Apply the same explicit retraction at the
+      // deterministic turn boundary.
+      demoteRoundBodyText();
       if (forceFinalAnswer) {
         if (round === maxModelRounds) {
           throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);
         }
         if (toolCalls >= maxToolActions) throw toolLimitError();
         throw kernelError(contract.AGENT_ERROR_MESSAGES.repeatedToolCall, 'AGENT_REPEATED_TOOL_CALL', 502);
-      }
-      if (roundEmittedText) {
-        throw kernelError('AI 同时返回了最终回答和工具调用，无法安全继续，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
       }
       const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds);
       commitRoundCommentary(result);

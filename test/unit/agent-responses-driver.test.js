@@ -715,6 +715,57 @@ async function testResponsesDriverEmitsStreamingTextBeforeCompletion() {
   assert.strictEqual(result.streamedText, true);
 }
 
+async function testResponsesDriverReportsFunctionCallBeforeCompletion() {
+  let releaseCompletion;
+  const completionGate = new Promise(resolve => { releaseCompletion = resolve; });
+  let resolveFunctionCall;
+  const functionCall = new Promise(resolve => { resolveFunctionCall = resolve; });
+  const body = (async function* stream() {
+    yield Buffer.from(sseEvent({ type: 'response.output_text.delta', delta: '我先查询。' }), 'utf8');
+    yield Buffer.from(sseEvent({
+      type: 'response.output_item.added',
+      item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '' },
+    }), 'utf8');
+    await completionGate;
+    yield Buffer.from(sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{}' }],
+      },
+    }), 'utf8');
+  })();
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: () => ({
+      response: Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: name => String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null },
+        body,
+      }),
+      touch() {},
+      cleanup() {},
+    }),
+  });
+  const session = driver.createSession({
+    request: makeRequest(),
+    onFunctionCall: () => resolveFunctionCall(),
+  });
+  const running = session.runTurn({ round: 1 });
+  const callbackBeforeCompletion = await Promise.race([
+    functionCall.then(() => true),
+    new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), 300);
+      timer.unref?.();
+    }),
+  ]);
+  releaseCompletion();
+  const result = await running;
+  assert.strictEqual(callbackBeforeCompletion, true, 'function-call detection must reach the kernel before response.completed');
+  assert.strictEqual(result.functionCalls.length, 1);
+}
+
 async function testResponsesDriverPreservesUpstreamStreamingAndNonStreamingModes() {
   const completedBody = {
     status: 'completed',
@@ -1003,7 +1054,7 @@ async function testResponsesDriverRejectsOversizedNonStreamingResponse() {
   assert.strictEqual(calls.length, 1);
 }
 
-async function testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAnswer() {
+async function testAgentKernelWithResponsesDriverResetsProvisionalToolNarration() {
   const calls = [];
   const events = [];
   const firstStream = [
@@ -1074,11 +1125,13 @@ async function testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAns
     assert.deepStrictEqual(body.tools.map(tool => tool.name), ['mcp__orders__query']);
   }
   assert.ok(calls[1].body.input.some(item => item.type === 'function_call_output' && item.call_id === 'call_query'));
-  assert.deepStrictEqual(
-    events.filter(event => event.type === 'text_delta').map(event => event.delta),
-    ['最终回答。'],
-    'only a confirmed answer may emit assistant body text',
-  );
+  const textDeltas = events.filter(event => event.type === 'text_delta');
+  assert.deepStrictEqual(textDeltas.map(event => event.delta), ['我先查一下。', '最终回答。']);
+  const resetIndex = events.findIndex(event => event.type === 'text_reset');
+  const firstTextIndex = events.findIndex(event => event.type === 'text_delta');
+  const toolIndex = events.findIndex(event => event.type === 'tool_started');
+  assert.ok(resetIndex > firstTextIndex, 'provisional narration must be retracted after the function call is known');
+  assert.ok(toolIndex > resetIndex, 'the reset must precede tool execution');
   assert.strictEqual(result.text, '最终回答。');
   assert.strictEqual(result.rounds, 2);
   assert.strictEqual(result.toolCalls, 1);
@@ -1298,7 +1351,7 @@ module.exports = [
   testResponsesDriverDropsReadyHandoffFromReplayHistory,
   testResponsesDriverMapsUnsupportedToolChoiceError,
   testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter,
-  testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAnswer,
+  testAgentKernelWithResponsesDriverResetsProvisionalToolNarration,
   testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
   testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,
   testResponsesDriverRoutesCommentaryToProcessChannelAndFinalAnswerToBody,
@@ -1307,6 +1360,7 @@ module.exports = [
   testResponsesDriverExcludesCommentaryFromCompletedOutputText,
   testResponsesDriverRecordsNativeWebSearchAndAppendsSources,
   testResponsesDriverEmitsStreamingTextBeforeCompletion,
+  testResponsesDriverReportsFunctionCallBeforeCompletion,
   testResponsesDriverPreservesUpstreamStreamingAndNonStreamingModes,
   testResponsesDriverSanitizesUpstreamAuthErrors,
   testResponsesDriverFailsClosedWithoutRetryWhenWebSearchRejected,

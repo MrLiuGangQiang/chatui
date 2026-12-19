@@ -49,10 +49,10 @@ function toolCall(callId, name, args = {}) {
 
 function fakeDriver(handler) {
   return {
-    createSession({ onTextDelta, onReasoningDelta, onNativeTool, signal }) {
+    createSession({ onTextDelta, onReasoningDelta, onNativeTool, onFunctionCall, signal }) {
       return {
         async runTurn(input) {
-          return handler({ ...input, onTextDelta, onReasoningDelta, onNativeTool, signal });
+          return handler({ ...input, onTextDelta, onReasoningDelta, onNativeTool, onFunctionCall, signal });
         },
         close() {},
       };
@@ -97,19 +97,24 @@ async function testAgentKernelStreamsDirectAnswerWithoutExtraRound() {
 
 async function testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff() {
   const events = [];
+  let emittedDuringTurn = 0;
   const result = await runAgentKernel({
     request: makeRequest(),
     driver: fakeDriver(({ round, onTextDelta }) => {
       assert.strictEqual(round, 1, 'a complete text response must not be generated again');
       onTextDelta('最终');
       onTextDelta('回答');
+      emittedDuringTurn = events.filter(event => event.type === 'text_delta').length;
       return { text: '最终回答', streamedText: true, functionCalls: [] };
     }),
     toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('no tool needed') },
+    onEvent: event => events.push(event),
     onTrace: trace => events.push(trace),
   });
   assert.strictEqual(result.text, '最终回答');
   assert.strictEqual(result.toolCalls, 0);
+  assert.strictEqual(emittedDuringTurn, 2, 'text in a tool-capable direct answer must stream before the turn completes');
+  assert.ok(!events.some(event => event.type === 'text_reset'));
   assert.ok(events.every(trace => !trace.progressText), 'the answer must not be duplicated in the process card');
 }
 
@@ -276,17 +281,21 @@ async function testAgentKernelDropsToolRoundTextFromFinalReply() {
   assert.ok(!result.trace.progressText.includes('最终'), 'final answer text must not be stored as process narration');
 }
 
-async function testAgentKernelClassifiesUnphasedTextByCompletedFunctionCalls() {
+async function testAgentKernelDemotesOptimisticToolNarrationWhenFunctionCallAppears() {
   const events = [];
   const traces = [];
+  let sawProvisionalDelta = false;
+  let sawReset = false;
   const result = await runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(({ round, tools, onTextDelta, functionOutputs, requireToolCall }) => {
+    driver: fakeDriver(({ round, tools, onTextDelta, onFunctionCall, functionOutputs, requireToolCall }) => {
       assert.notStrictEqual(requireToolCall, true);
       assert.deepStrictEqual(tools.map(item => item.name), ['lookup']);
       if (round === 1) {
         onTextDelta('我先查询。');
-        assert.ok(!events.some(event => event.type === 'text_delta'));
+        sawProvisionalDelta = events.some(event => event.type === 'text_delta');
+        onFunctionCall?.();
+        sawReset = events.some(event => event.type === 'text_reset');
         return { text: '我先查询。', streamedText: true, functionCalls: [toolCall('query', 'lookup')] };
       }
       assert.strictEqual(functionOutputs[0].output, 'found');
@@ -301,9 +310,18 @@ async function testAgentKernelClassifiesUnphasedTextByCompletedFunctionCalls() {
   assert.strictEqual(result.text, '已查到。');
   assert.strictEqual(result.rounds, 2);
   assert.strictEqual(result.toolCalls, 1);
+  assert.ok(sawProvisionalDelta, 'unphased text must stream optimistically before the function call is confirmed');
+  assert.ok(sawReset, 'confirmed tool calls must explicitly retract provisional body text');
   assert.strictEqual(result.trace.progressText, '我先查询。');
   assert.ok(!traces.some(trace => trace.progressText?.includes('已查到')));
-  assert.deepStrictEqual(events.filter(event => event.type === 'text_delta').map(event => event.delta), ['已查到。']);
+  assert.deepStrictEqual(
+    events.filter(event => event.type === 'text_delta').map(event => event.delta),
+    ['我先查询。', '已查到。'],
+  );
+  assert.ok(
+    events.findIndex(event => event.type === 'text_reset') > events.findIndex(event => event.type === 'text_delta'),
+    'the reset must follow the provisional body text',
+  );
 }
 
 async function testAgentKernelRejectsUnofferedHandoffBeforeExecutingOtherCalls() {
@@ -1531,7 +1549,7 @@ module.exports = [
   testAgentKernelStreamsDirectAnswerWithoutExtraRound,
   testAgentKernelLoopsThroughToolCallsAndFeedsOutputsBack,
   testAgentKernelDropsToolRoundTextFromFinalReply,
-  testAgentKernelClassifiesUnphasedTextByCompletedFunctionCalls,
+  testAgentKernelDemotesOptimisticToolNarrationWhenFunctionCallAppears,
   testAgentKernelRejectsUnofferedHandoffBeforeExecutingOtherCalls,
   testAgentKernelDoesNotRetryAnUnsupportedToolRequest,
   testAgentKernelPreservesLargeUnphasedFinalTextInToolCapableRound,

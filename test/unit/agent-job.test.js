@@ -187,6 +187,51 @@ async function testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot(
   assert.ok(!Object.prototype.hasOwnProperty.call(snapshot, 'apiKey'));
 }
 
+async function testRunAgentJobAppliesTextResetBeforeReplacementAnswer() {
+  const request = makeRequest({
+    capabilities: { webSearch: false, images: false, mcp: { enabled: false } },
+  });
+  const job = createAgentJob('agentjob-reset000001', {
+    request,
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+  });
+  const liveContents = [];
+  const result = await runAgentJob(job, {
+    notifyJob: notified => {
+      liveContents.push(notified.data?.choices?.[0]?.message?.content || '');
+    },
+    createDriver: () => ({}),
+    createRuntime: () => ({
+      listTools: () => ({ functionTools: [], providerTools: [] }),
+      execute: async () => assert.fail('no tools should run'),
+    }),
+    runKernel: async ({ onEvent }) => {
+      onEvent({ type: 'text_delta', delta: 'provisional' });
+      onEvent({ type: 'text_reset' });
+      onEvent({ type: 'text_delta', delta: 'final answer' });
+      return {
+        status: 'done',
+        text: 'final answer',
+        reasoning: '',
+        trace: { schema_version: 'agent_trace.v1', status: 'ready', title: 'done', steps: [], updatedAt: Date.now() },
+        rounds: 1,
+        toolCalls: 0,
+      };
+    },
+  });
+
+  const provisionalIndex = liveContents.indexOf('provisional');
+  const resetIndex = liveContents.findIndex((content, index) => index > provisionalIndex && content === '');
+  const finalIndex = liveContents.findIndex((content, index) => index > resetIndex && content === 'final answer');
+  assert.ok(provisionalIndex >= 0, 'provisional text must reach the live job');
+  assert.ok(resetIndex > provisionalIndex, 'text_reset must visibly clear provisional text');
+  assert.ok(finalIndex > resetIndex, 'the replacement answer must stream after the reset');
+  assert.strictEqual(result.data.choices[0].message.content, 'final answer');
+  assert.strictEqual(result.agentTextRevision, 1);
+  assert.strictEqual(publicJob(result).agentTextRevision, 1, 'the reset revision must survive public job serialization');
+}
+
 async function testRunAgentJobKeepsToolNarrationInTraceAndNeverClearsBody() {
   const request = makeRequest({
     capabilities: { webSearch: false, images: false, mcp: { enabled: true } },
@@ -919,6 +964,7 @@ async function testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout() {
 
 module.exports = [
   testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot,
+  testRunAgentJobAppliesTextResetBeforeReplacementAnswer,
   testRunAgentJobKeepsToolNarrationInTraceAndNeverClearsBody,
   testRunAgentJobDeliversNonStreamingResponseAsOneCompleteUpdate,
   testRunAgentJobSanitizesErrorsAndMarksCancellation,

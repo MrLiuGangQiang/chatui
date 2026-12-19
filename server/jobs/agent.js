@@ -366,6 +366,7 @@ function createAgentJob(jobId, { request, baseUrl, apiKey, extraHeaders, submiss
     pendingArtifacts: new Map(),
     data: { choices: [{ message: { content: '', reasoning_content: '' } }] },
     agentTrace: contract.createAgentTrace({ title: '正在处理你的请求' }),
+    agentTextRevision: 0,
     rounds: 0,
     toolCalls: 0,
     firstTokenMs: null,
@@ -397,6 +398,13 @@ async function runAgentJob(job, {
 
   const handleEvent = event => {
     if (!event) return;
+    if (event.type === 'text_reset') {
+      message.content = '';
+      job.agentTextRevision = Math.max(0, Number(job.agentTextRevision) || 0) + 1;
+      job.updatedAt = Date.now();
+      notifyJob(job);
+      return;
+    }
     if (event.type === 'text_delta' && event.delta) {
       markFirstToken();
       message.content += String(event.delta);

@@ -769,6 +769,91 @@ async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAns
     'finalization must keep every process surface hidden',
   );
 }
+
+async function testAgentWorkflowClearsProvisionalTextAfterTextResetRevision() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({
+    node,
+    deps: {
+      textThrottleMs: 0,
+      updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+        item.role = role;
+        item.rawText = options.rawText ?? content;
+        item.pending = options.pending ? '1' : '';
+        if (options.deferDomUpdate) return;
+        if (options.html) contentNode.innerHTML = String(content || '');
+        else contentNode.textContent = String(content || '');
+      },
+      updateMessageContentLight: (target, value, options = {}) => {
+        if (options.streamKind === 'chat') target.dataset.streaming = '1';
+        contentNode.textContent = String(value || '');
+      },
+      updateMessage: (target, value, options = {}) => {
+        if (options.html) contentNode.innerHTML = String(value || '');
+        else contentNode.textContent = String(value || '');
+      },
+    },
+  });
+  const understandTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' }],
+  };
+  const processTrace = {
+    ...understandTrace,
+    progressText: '我先查询。',
+    steps: [
+      ...understandTrace.steps,
+      { id: 'tool-query', stage: 'execute_capability', status: 'running', capability: 'mcp', label: '查询订单', summary: '正在调用能力：查询订单' },
+    ],
+  };
+  const readyTrace = { ...processTrace, status: 'ready', steps: processTrace.steps.map(step => ({ ...step, status: 'completed' })) };
+  const jobId = 'agentjob-reset-revision';
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTextRevision: 0,
+    agentTrace: understandTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const snapshot = (revision, trace, content, status = 'running') => ({
+      id: jobId,
+      status,
+      agentTextRevision: revision,
+      agentTrace: trace,
+      data: { choices: [{ message: { content } }] },
+    });
+    options.onUpdate(snapshot(0, understandTrace, ''));
+    options.onUpdate(snapshot(0, understandTrace, '我先查询。'));
+    assert.strictEqual(contentNode.textContent, '我先查询。', 'unphased tool narration may stream provisionally');
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'provisional text temporarily owns the body');
+    options.onUpdate(snapshot(1, processTrace, ''));
+    assert.strictEqual(contentNode.textContent, '', 'the reset revision must clear provisional body text');
+    assert.ok(bubble.querySelector('.agent-live-trace')?.textContent.includes('我先查询。'), 'the reset must restore the process card');
+    options.onUpdate(snapshot(1, processTrace, '最终回答。'));
+    assert.strictEqual(contentNode.textContent, '最终回答。');
+    const finalJob = { ...snapshot(1, readyTrace, '最终回答。', 'done'), metrics: { durationMs: 10 } };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId,
+    promptText: '查订单',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.finalText, '最终回答。');
+}
+
 async function testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface() {
   const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
   const node = dom.window.document.querySelector('.message');
@@ -2610,6 +2695,7 @@ module.exports = [
   testBuildAgentMessagesTruncatesReplacementHistory,
   testRunAgentStreamsTraceAndCommitsFinalText,
   testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer,
+  testAgentWorkflowClearsProvisionalTextAfterTextResetRevision,
   testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface,
   testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion,
   testAgentLiveImageHostSurvivesTextStreamingAndCompletion,

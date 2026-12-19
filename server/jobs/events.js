@@ -39,7 +39,7 @@ function compactJobFrame(job, options = {}) {
   const remaining = nextContentOffset < text.content.length || nextReasoningOffset < text.reasoning.length;
   const terminal = isTerminal(job) && !remaining;
   const payload = {};
-  if (reset && (text.content || text.reasoning)) payload.z = 1;
+  if (reset && (text.content || text.reasoning || contentOffset || reasoningOffset)) payload.z = 1;
   if (d) payload.d = d;
   if (r) payload.r = r;
   if (options.sendFirstToken === true && Number.isFinite(job.firstTokenMs) && job.firstTokenMs >= 0) payload.ft = job.firstTokenMs;
@@ -86,6 +86,9 @@ function publicJob(job, options = {}) {
     metrics,
     ...(Array.isArray(job.pluginTrace) ? { pluginTrace: job.pluginTrace } : {}),
     ...(job.agentTrace && typeof job.agentTrace === 'object' ? { agentTrace: agentContract.normalizeTrace(job.agentTrace) } : {}),
+    ...(Number.isSafeInteger(job.agentTextRevision) && job.agentTextRevision >= 0
+      ? { agentTextRevision: job.agentTextRevision }
+      : {}),
     error: job.error ? { message: job.error } : null,
   };
 }

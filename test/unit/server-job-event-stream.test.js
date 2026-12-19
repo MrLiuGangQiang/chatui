@@ -112,6 +112,28 @@ function testOffsetPastAggregateLengthUsesCompactResetSnapshot() {
   assert.strictEqual(frames.length, 1, 'a complete terminal snapshot needs one frame');
 }
 
+async function testCompactStreamEmitsClearFrameWhenBodyBecomesEmpty() {
+  const principal = createRequestPrincipalService({ secret: 's'.repeat(32) }).resolveRequest({ headers: {} }).principal;
+  const job = makeOwnedJob(principal, 'chatjob-clear-provisional', 'running', 'provisional');
+  const store = new Map([[job.id, job]]);
+  const jobSubscribers = new Map();
+  const { notifyJob, subscribeJob } = createJobEvents({ jobSubscribers });
+  const response = createSseResponse();
+  subscribeJob(makeRequest(jobEventsUrl(job.id), principal), response, store);
+
+  job.data.choices[0].message.content = '';
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.deepStrictEqual(parseJobEvents(response.chunks.at(-1))[0].data, { z: 1 },
+    'shrinking the body to empty must clear the client aggregate');
+
+  job.data.choices[0].message.content = 'final';
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.deepStrictEqual(parseJobEvents(response.chunks.at(-1))[0].data, { d: 'final' });
+  closeJobSubscribers(jobSubscribers);
+}
+
 function testStaleObjectNotificationCannotTouchReplacementBinding() {
   const principal = createRequestPrincipalService({ secret: 's'.repeat(32) }).resolveRequest({ headers: {} }).principal;
   const id = 'chatjob-reused-binding';
@@ -149,6 +171,7 @@ module.exports = [
   testChatJobStreamUsesMinimalDefaultMessageFrames,
   testCompactTerminalReplayUsesUtf16OffsetsAndDeliversSuffixBeforeDone,
   testOffsetPastAggregateLengthUsesCompactResetSnapshot,
+  testCompactStreamEmitsClearFrameWhenBodyBecomesEmpty,
   testStaleObjectNotificationCannotTouchReplacementBinding,
   testShutdownClosesSingleJobSubscriberOnce,
 ];

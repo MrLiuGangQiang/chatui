@@ -1196,6 +1196,7 @@ function createStreamingAccumulator({
   onTextDelta,
   onReasoningDelta,
   onNativeTool,
+  onFunctionCall,
   offeredWebSearch = false,
   allowEmptyText = false,
 }) {
@@ -1214,6 +1215,7 @@ function createStreamingAccumulator({
     itemOrder: [],
     outputIndexToKey: new Map(),
     argsByItem: new Map(),
+    functionCallSeen: false,
     nativeSeen: new Map(),
     sources: [],
     usage: {},
@@ -1247,6 +1249,10 @@ function createStreamingAccumulator({
     if (item.type === 'function_call' && typeof item.arguments === 'string' && item.arguments.trim()) {
       state.argsByItem.set(merged.id || key, item.arguments);
       if (merged.call_id) state.argsByItem.set(merged.call_id, item.arguments);
+    }
+    if (item.type === 'function_call' && !state.functionCallSeen) {
+      state.functionCallSeen = true;
+      onFunctionCall?.();
     }
     if (['web_search_call', 'web_search_preview_call'].includes(String(merged.type || ''))) {
       if (!offeredWebSearch) {
@@ -1613,7 +1619,7 @@ function createResponsesDriver({
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
   };
 
-  function createSession({ request, signal = null, onTextDelta = () => {}, onReasoningDelta = () => {}, onNativeTool = () => {} } = {}) {
+  function createSession({ request, signal = null, onTextDelta = () => {}, onReasoningDelta = () => {}, onNativeTool = () => {}, onFunctionCall = () => {} } = {}) {
     if (!request) throw driverError('Agent 请求无效', 'AGENT_RUN_INVALID', 400);
     const baseInput = buildAgentInput(request);
     const historyItems = [];
@@ -1649,6 +1655,7 @@ function createResponsesDriver({
           onTextDelta,
           onReasoningDelta,
           onNativeTool,
+          onFunctionCall,
           offeredWebSearch,
           allowEmptyText,
         });

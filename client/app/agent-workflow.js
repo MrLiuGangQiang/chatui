@@ -1807,6 +1807,41 @@
       }
     }
 
+    function clearLiveText(context) {
+      if (!context) return;
+      context.lastContent = '';
+      markTextStopped(context);
+      const follow = shouldFollow();
+      if (context.liveItem && typeof deps.updateLiveDisplay === 'function') {
+        deps.updateLiveDisplay(context.sessionId, context.liveItem, 'assistant', '', {
+          rawText: '',
+          pending: true,
+          responseIndex: context.responseIndex ?? undefined,
+          runToken: context.runToken || '',
+          noScroll: !follow,
+          forceScroll: false,
+          followActive: false,
+          resetStream: true,
+        });
+        context.liveItem.outputStarted = false;
+        return;
+      }
+      const node = resolveNode(context);
+      const updater = deps.updateMessageContentLight || deps.updateMessage;
+      if (node && typeof updater === 'function') {
+        updater(node, '', {
+          rawText: '',
+          pending: true,
+          skipSave: true,
+          streamKind: 'chat',
+          sessionId: context.sessionId,
+          runToken: context.runToken || '',
+          noScroll: !follow,
+          resetStream: true,
+        });
+      }
+    }
+
     function ensureTextScheduler(context) {
       if (context.textScheduler) return context.textScheduler;
       context.textScheduler = createTextScheduler((value, options) => writeText(value, context, options?.reset === true), {
@@ -1828,6 +1863,18 @@
       const reasoning = typeof message.reasoning_content === 'string'
         ? message.reasoning_content
         : (typeof message.reasoning === 'string' ? message.reasoning : '');
+      const textRevision = Number.isSafeInteger(job.agentTextRevision) ? job.agentTextRevision : 0;
+      const previousTextRevision = Math.max(0, Number(context.lastTextRevision) || 0);
+      const textReset = textRevision > previousTextRevision;
+      context.lastTextRevision = Math.max(previousTextRevision, textRevision);
+      if (textReset) {
+        context.textScheduler?.cancel();
+        context.answerStarted = false;
+        context.outputStarted = false;
+        context.outputVisible = false;
+        context.visibleActivityStarted = false;
+        clearLiveText(context);
+      }
       const hasText = Boolean(content.trim());
       const contentChanged = hasText && content !== context.lastContent;
       if (hasText) {
@@ -2238,6 +2285,7 @@
         submissionId: String(context.submissionId || ''),
         userMessageId: String(context.userMessageId || ''),
         turnId: String(context.turnId || ''),
+        agentTextRevision: Math.max(0, Number(context.lastTextRevision) || 0),
         images: snapshotImages(context),
         artifacts: snapshotArtifacts(context),
       };
@@ -2266,6 +2314,7 @@
         answerStarted: false,
         outputVisible: false,
         lastContent: '',
+        lastTextRevision: 0,
         lastReasoning: '',
         lastTrace: createInitialTrace(),
         liveItem: options.liveItem || null,
@@ -2484,6 +2533,7 @@
           reasoningStarted: preservedReasoning,
           visibleActivityStarted: preservedAnswer,
           lastContent: preservedText ? liveRawValue : '',
+          lastTextRevision: Math.max(0, Number(snapshot.agentTextRevision) || 0),
           lastReasoning: preservedReasoning ? String(liveItem.reasoningText || '') : '',
           lastTrace: createInitialTrace(),
           userMessageId: snapshot.userMessageId || '',

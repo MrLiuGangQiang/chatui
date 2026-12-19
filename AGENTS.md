@@ -32,7 +32,7 @@
 ## 硬规则
 
 - `version.json` 是唯一版本来源；`package.json` 和 `package-lock.json` 是 npm 镜像。必须通过 `npm run release:prepare` 更新版本，禁止手改。
-- 每次正式发版必须在同一候选提交包含 `docs/releases/vX.Y.Z.md` 版本日志：标题为 `# ChatUI vX.Y.Z`、正文非空且为用户可读的本次更新说明。缺失或格式错误时发布校验必须失败；GitHub Release 正文必须使用该文件，禁止以自动生成说明替代。
+- 每次正式发版必须在同一候选提交包含 `docs/releases/vX.Y.Z.md` 版本日志：标题为 `# ChatUI vX.Y.Z`、正文非空且为用户可读的本次更新说明。缺失或格式错误时发布校验必须失败；GitHub Release 正文必须使用该文件，禁止以自动生成说明替代。镜像运行时校验必须确认容器 `/api/changelog` 返回的版本日志与候选 `docs/releases/` 完全一致并包含当前版本日志，缺失或不一致时发布失败。
 - 项目没有构建步骤。`server/http/static.js` 在请求时根据 `index.html` 的 `chatuiAssetManifest` 拼装 `/assets/chatui.bundle.js|css`。
 - 新增、移动或删除前端模块/公共静态资源时，按需同步 `chatuiAssetManifest`、`server/http/static.js` 白名单、`Dockerfile`、缓存版本与静态/Bundle 测试。
 - 根目录静态入口受保护：`index.html`、`app.js`、`styles.css`、`favicon.svg`、`server.js`。只做必要修改；涉及入口装配、缓存、运行时或发布身份时，同步验证静态服务、Docker 镜像、测试和发布配置。
@@ -132,8 +132,8 @@ config/public.json
 3. 本地只跑受影响的聚焦测试；有 Docker 时运行 `npm run preview:release`。
 4. 推送候选到 `main`，等待必需 CI 通过，包括静态检查和 `Exact Docker runtime`。
 5. 在该精确提交上创建并推送 **annotated** `vMAJOR.MINOR.PATCH` tag。发布流水线的 `validate` 任务先校验版本、镜像元数据与对应版本日志；版本日志缺失、为空、标题不匹配或缺少正文时立即终止，随后对候选只跑一次 `npm run check`；任何检查或测试失败立即终止发版，不得继续构建、提升镜像或创建 GitHub Release；失败 tag 不得复用，修复后必须用新候选重验。
-6. 流水线构建带提交 SHA 和运行时源码指纹的候选镜像，按 digest 启动并验证 `/api/version`（版本、Git SHA、源码指纹一致），再将同一 digest 提升为语义版本、`v` 前缀和 `latest` 标签；验证与提升之间禁止重建。创建或确认已发布的非草稿 GitHub Release，正文必须使用候选提交中的 `docs/releases/vX.Y.Z.md`，禁止用自动生成说明替代。
-7. 汇报前确认：tag 触发的工作流已完成；GitHub Release 已发布且正文来自对应 `docs/releases/vX.Y.Z.md`；Docker Hub 和 ACR 版本标签均解析到已验证 digest；`/api/version` 三项匹配。报告准确版本、提交、tag、Release 状态、已验证 digest、Docker 流程结果和剩余部署动作；验证未结束只能说明“发版进行中”。
+6. 流水线构建带提交 SHA 和运行时源码指纹的候选镜像，按 digest 启动并验证 `/api/version`（版本、Git SHA、源码指纹一致）及 `/api/changelog`（与候选 `docs/releases/` 完全一致且包含当前版本日志），再将同一 digest 提升为语义版本、`v` 前缀和 `latest` 标签；验证与提升之间禁止重建。创建或确认已发布的非草稿 GitHub Release，正文必须使用候选提交中的 `docs/releases/vX.Y.Z.md`，禁止用自动生成说明替代。
+7. 汇报前确认：tag 触发的工作流已完成；GitHub Release 已发布且正文来自对应 `docs/releases/vX.Y.Z.md`；Docker Hub 和 ACR 版本标签均解析到已验证 digest；`/api/version` 三项匹配且容器 `/api/changelog` 包含当前版本日志并与候选版本日志一致。报告准确版本、提交、tag、Release 状态、已验证 digest、Docker 流程结果和剩余部署动作；验证未结束只能说明“发版进行中”。
 
 打包或部署热修复同样遵守以上完整流程。
 

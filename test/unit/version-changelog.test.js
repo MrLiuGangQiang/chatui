@@ -7,6 +7,7 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 const { readReleaseNotes } = require('../../server/services/release-notes.service');
 const { createVersionChangelogController } = require('../../client/ui/version-changelog');
+const { assertRuntimeReleaseNotes } = require('../../scripts/verify-image-runtime');
 const { readVersion } = require('../../scripts/version-source');
 
 function testReleaseNotesAreOptionalAndVersionSorted() {
@@ -64,6 +65,32 @@ function testReleaseNotesAreRequiredAndUsedForGitHubRelease() {
     'GitHub Release must not substitute generated notes for the version log');
   assert.ok(repositoryReleases.some(item => item.version === currentVersion && item.title === `ChatUI ${currentVersion}`),
     `current release log is missing or malformed: docs/releases/${currentVersion}.md`);
+}
+
+function testRuntimeChangelogMustMatchCandidateReleaseNotes() {
+  const expectedReleases = [
+    { version: 'v2.2.3', title: 'ChatUI v2.2.3', body: '# ChatUI v2.2.3\n\nLatest changes' },
+    { version: 'v2.2.2', title: 'ChatUI v2.2.2', body: '# ChatUI v2.2.2\n\nSession isolation fix' },
+  ];
+  const options = { expectedVersion: '2.2.3', expectedReleases };
+  assert.strictEqual(assertRuntimeReleaseNotes(expectedReleases, options).version, 'v2.2.3');
+  assert.throws(() => assertRuntimeReleaseNotes(expectedReleases.slice(1), options),
+    /missing current release v2\.2\.3/);
+  assert.throws(() => assertRuntimeReleaseNotes([{ ...expectedReleases[0], title: 'ChatUI v9' }, expectedReleases[1]], options),
+    /title differs for v2\.2\.3/);
+  assert.throws(() => assertRuntimeReleaseNotes([{ ...expectedReleases[0], body: '' }, expectedReleases[1]], options),
+    /body is empty for v2\.2\.3/);
+  assert.throws(() => assertRuntimeReleaseNotes(expectedReleases.slice(0, 1), options),
+    /container changelog differs from candidate release notes/);
+  assert.throws(() => assertRuntimeReleaseNotes(null, options),
+    /must return a releases array/);
+
+  const repoRoot = path.join(__dirname, '../..');
+  const repoVersion = readVersion({ root: repoRoot });
+  assert.strictEqual(
+    assertRuntimeReleaseNotes(readReleaseNotes({ root: repoRoot }), { expectedVersion: repoVersion }).title,
+    `ChatUI v${repoVersion}`,
+  );
 }
 
 function testVersionChangelogIsWiredToTheVersionBadges() {
@@ -176,6 +203,7 @@ function testMobileModelSelectScrolling() {
 module.exports = [
   testReleaseNotesAreOptionalAndVersionSorted,
   testReleaseNotesAreRequiredAndUsedForGitHubRelease,
+  testRuntimeChangelogMustMatchCandidateReleaseNotes,
   testVersionChangelogIsWiredToTheVersionBadges,
   testVersionChangelogRendersMarkdownThroughTheSharedRenderer,
   testVersionChangelogMarksAllReleasesRead,

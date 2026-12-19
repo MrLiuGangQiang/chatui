@@ -3,7 +3,38 @@
 
 const assert = require('assert');
 const { execFileSync, spawnSync } = require('child_process');
+const path = require('path');
+const { readReleaseNotes } = require('../server/services/release-notes.service');
 const { identity: localIdentity } = require('./runtime-identity');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function normalizeReleaseNotes(releases) {
+  if (!Array.isArray(releases)) {
+    throw new Error('container changelog must return a releases array');
+  }
+  return releases.map(item => ({
+    version: String(item?.version || ''),
+    title: String(item?.title || ''),
+    body: String(item?.body || ''),
+  }));
+}
+
+function assertRuntimeReleaseNotes(releases, {
+  expectedVersion = localIdentity.version,
+  expectedReleases = readReleaseNotes({ root: ROOT }),
+} = {}) {
+  const expectedTag = `v${String(expectedVersion || '').replace(/^v/i, '')}`;
+  const expected = normalizeReleaseNotes(Array.from(expectedReleases || []));
+  const actual = normalizeReleaseNotes(releases);
+  assert.ok(expected.some(item => item.version === expectedTag), `candidate release notes are missing ${expectedTag}`);
+  const current = actual.find(item => item.version === expectedTag);
+  assert.ok(current, `container changelog is missing current release ${expectedTag}`);
+  assert.strictEqual(current.title, `ChatUI ${expectedTag}`, `container changelog title differs for ${expectedTag}`);
+  assert.ok(current.body.trim(), `container changelog body is empty for ${expectedTag}`);
+  assert.deepStrictEqual(actual, expected, 'container changelog differs from candidate release notes');
+  return current;
+}
 
 function command(file, args, options = {}) {
   const result = spawnSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...options });
@@ -44,6 +75,7 @@ async function verifyImageRuntime({
   docker = process.env.DOCKER_CLI || 'docker',
 } = {}) {
   if (!image) throw new Error('--image is required');
+  const expectedReleases = readReleaseNotes({ root: ROOT });
   const safeName = String(image).replace(/[^a-zA-Z0-9_.-]+/g, '-').slice(-45);
   const containerName = `chatui-verify-${process.pid}-${safeName}`;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -72,6 +104,11 @@ async function verifyImageRuntime({
     const bundle = await bundleResponse.text();
     assert.ok(bundle.includes('dispatch_contract.v1'), 'container bundle is missing the execution plan protocol');
     assert.ok(bundle.includes('g.__displayItem=u'), 'container bundle is missing the stream completion ownership fix');
+
+    const changelogResponse = await fetch(`${baseUrl}/api/changelog`, { cache: 'no-store' });
+    assert.strictEqual(changelogResponse.status, 200, 'container changelog endpoint must return 200');
+    const changelog = await changelogResponse.json();
+    assertRuntimeReleaseNotes(changelog?.releases, { expectedVersion, expectedReleases });
     return remoteIdentity;
   } finally {
     if (started) {
@@ -89,9 +126,9 @@ async function main() {
     expectedSourceRevision: optionValue(args, '--source-revision', localIdentity.sourceRevision),
     port: Number(optionValue(args, '--port', String(process.env.CHATUI_VERIFY_PORT || 18765))),
   });
-  console.log(`Verified image runtime ${remoteIdentity.version} ${remoteIdentity.gitSha} ${remoteIdentity.sourceRevision}`);
+  console.log(`Verified image runtime ${remoteIdentity.version} ${remoteIdentity.gitSha} ${remoteIdentity.sourceRevision} with in-app release notes v${remoteIdentity.version}`);
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
 
-module.exports = { command, optionValue, waitForIdentity, verifyImageRuntime };
+module.exports = { assertRuntimeReleaseNotes, command, optionValue, waitForIdentity, verifyImageRuntime };

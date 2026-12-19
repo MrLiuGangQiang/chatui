@@ -82,6 +82,7 @@ function testReleaseWorkflowsVerifyThenPromoteOneDigest() {
   const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
   const preview = fs.readFileSync(path.join(root, 'scripts/preview-release.js'), 'utf8');
   const serverConfig = fs.readFileSync(path.join(root, 'server/config/index.js'), 'utf8');
+  const runtimeVerifier = fs.readFileSync(path.join(root, 'scripts/verify-image-runtime.js'), 'utf8');
 
   assert.match(dockerfile, /CHATUI_SOURCE_REVISION=\$\{CHATUI_SOURCE_REVISION\}/);
   assert.match(dockerfile, /COPY version\.json package\.json package-lock\.json \.\//,
@@ -112,6 +113,10 @@ function testReleaseWorkflowsVerifyThenPromoteOneDigest() {
   assert.match(release, /sbom: false/,
     'ACR candidate pushes must disable unsupported BuildKit SBOM attestations');
   assert.match(release, /Verify the exact ACR candidate digest/);
+  assert.ok(runtimeVerifier.includes('/api/changelog'),
+    'image verification must assert the in-app changelog endpoint');
+  assert.ok(runtimeVerifier.includes('assertRuntimeReleaseNotes('),
+    'image verification must compare the container changelog with candidate release notes');
   assert.match(release, /Promote the verified ACR digest without rebuilding/);
   assert.match(release, /--prefer-index=false/,
     'single-platform ACR promotion must preserve the verified candidate manifest digest');

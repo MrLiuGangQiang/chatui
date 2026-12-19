@@ -43,6 +43,10 @@ function tool(name, extra = {}) {
   };
 }
 
+function toolCall(callId, name, args = {}) {
+  return { callId, name, arguments: JSON.stringify(args) };
+}
+
 function fakeDriver(handler) {
   return {
     createSession({ onTextDelta, onReasoningDelta, onNativeTool, signal }) {
@@ -283,11 +287,11 @@ async function testAgentKernelForcesFinalRoundWhenToolPhaseReturnsOnlyText() {
 }
 async function testAgentKernelRetriesToolRoundWithoutRequiredToolChoice() {
   const events = [];
-  let calls = 0;
+  const choices = [];
   const result = await runAgentKernel({
     request: makeRequest(),
     driver: fakeDriver(async input => {
-      calls += 1;
+      choices.push(input.requireToolCall);
       if (input.requireToolCall === true) {
         const error = new Error('tool_choice required is unsupported');
         error.code = 'AGENT_TOOL_CHOICE_UNSUPPORTED';
@@ -297,6 +301,8 @@ async function testAgentKernelRetriesToolRoundWithoutRequiredToolChoice() {
         input.onTextDelta('最终回答。');
         return { text: '最终回答。', streamedText: true, functionCalls: [] };
       }
+      if (input.round === 1) return { text: '', functionCalls: [toolCall('search', 'mcp__x__search')] };
+      assert.strictEqual(input.functionOutputs[0].output, 'found');
       return {
         text: '',
         streamedText: false,
@@ -305,11 +311,11 @@ async function testAgentKernelRetriesToolRoundWithoutRequiredToolChoice() {
     }),
     toolRuntime: {
       listTools() { return [tool('mcp__x__search')]; },
-      async execute() { throw new Error('no tools should run'); },
+      execute: () => 'found',
     },
     onEvent: event => events.push(event),
   });
-  assert.strictEqual(calls, 3, 'the rejected required-tool request must be retried without tool_choice');
+  assert.deepStrictEqual(choices, [true, false, false, false], 'a rejected tool_choice must not be probed again in the same run');
   assert.strictEqual(result.text, '最终回答。');
   assert.deepStrictEqual(
     events.filter(event => event.type === 'text_delta').map(event => event.delta),
@@ -597,7 +603,145 @@ async function testAgentKernelFailsOnClientTokenConfigurationError() {
   );
 }
 
+async function testAgentKernelSkipsCancelledInitializationAndCleansUpFailedSessions() {
+  const { getEventListeners } = require('events');
+  const controller = new AbortController();
+  const events = [];
+  let opened = 0;
+  const run = () => runAgentKernel({
+    request: makeRequest(),
+    signal: controller.signal,
+    limits: { runTimeoutMs: 500 },
+    driver: { createSession() { opened += 1; throw new Error('invalid input'); } },
+    toolRuntime: { listTools: () => [], execute: () => assert.fail('no tools') },
+    onEvent: event => events.push(event.type),
+  });
+  await assert.rejects(run, /invalid input/);
+  assert.strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+  controller.abort();
+  await assert.rejects(run, { code: 'AGENT_CANCELLED' });
+  assert.strictEqual(opened, 1);
+  assert.deepStrictEqual(events, ['failed', 'cancelled']);
+}
+
+async function testAgentKernelDoesNotReplayAStartedTurnAfterToolChoiceRejection() {
+  let requests = 0;
+  await assert.rejects(() => runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ onReasoningDelta }) => {
+      requests += 1;
+      onReasoningDelta('已开始');
+      throw Object.assign(new Error('unsupported'), { code: 'AGENT_TOOL_CHOICE_UNSUPPORTED' });
+    }),
+    toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('no tools') },
+  }), { code: 'AGENT_TOOL_CHOICE_UNSUPPORTED' });
+  assert.strictEqual(requests, 1);
+}
+
+async function testAgentKernelReservesTheFinalAnswerWithinBothBudgets() {
+  for (const limits of [{ maxModelRounds: 2 }, { maxToolActions: 1 }]) {
+    const result = await runAgentKernel({
+      request: makeRequest(),
+      limits,
+      driver: fakeDriver(({ round, tools, providerTools, finalize, requireToolCall, functionOutputs }) => {
+        if (round === 1) return { text: '', functionCalls: [toolCall('query', 'lookup')] };
+        assert.strictEqual(finalize, true);
+        assert.deepStrictEqual([tools, providerTools, requireToolCall], [[], [], false]);
+        assert.strictEqual(functionOutputs[0].output, 'found');
+        return { text: '已查到', functionCalls: [] };
+      }),
+      toolRuntime: {
+        listTools: () => ({ functionTools: [tool('lookup')], providerTools: [{ type: 'web_search' }] }),
+        execute: () => 'found',
+      },
+    });
+    assert.strictEqual(result.rounds, 2);
+    assert.strictEqual(result.toolCalls, 1);
+  }
+}
+
+async function testAgentKernelStopsBeforeDispatchAndClosesTheRunningTraceOnCancellation() {
+  const controller = new AbortController();
+  const events = [];
+  let executed = false;
+  let lastTrace;
+  let driverInput;
+  await assert.rejects(() => runAgentKernel({
+    request: makeRequest(),
+    signal: controller.signal,
+    driver: fakeDriver(input => {
+      driverInput = input;
+      return { text: '', functionCalls: [toolCall('update', 'update')] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('update', { risk: 'write' })],
+      execute() { executed = true; return 'unexpected'; },
+    },
+    onEvent(event) {
+      events.push(event.type);
+      if (event.type === 'tool_started') controller.abort();
+    },
+    onTrace(trace) { lastTrace = trace; },
+  }), { code: 'AGENT_CANCELLED' });
+  driverInput.onTextDelta('late text', { phase: 'final_answer' });
+  assert.strictEqual(executed, false);
+  assert.strictEqual(events.at(-1), 'cancelled');
+  assert.strictEqual(lastTrace.status, 'cancelled');
+  assert.ok(lastTrace.steps.every(step => step.status !== 'running'));
+}
+
+async function testAgentKernelCountsNativeActionsOnceEvenWhenOnlyReportedDuringStreaming() {
+  let executed = false;
+  await assert.rejects(() => runAgentKernel({
+    request: makeRequest(),
+    limits: { maxToolActions: 1 },
+    driver: fakeDriver(({ onNativeTool, round }) => {
+      if (round > 1) return { text: 'unexpected', functionCalls: [] };
+      onNativeTool({ id: 'web', type: 'web_search', phase: 'running' });
+      onNativeTool({ id: 'web', type: 'web_search', phase: 'completed' });
+      return { text: '', functionCalls: [toolCall('update', 'update')] };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [tool('update', { risk: 'write' })], providerTools: [{ type: 'web_search' }] }),
+      execute() { executed = true; return 'unexpected'; },
+    },
+  }), { code: 'AGENT_TOOL_LIMIT_EXCEEDED' });
+  assert.strictEqual(executed, false);
+}
+
+async function testAgentKernelPreservesDistinctCallIdsBeyondTheDisplayLimit() {
+  const prefix = 'x'.repeat(128);
+  const ids = [`${prefix}a`, `${prefix}b`];
+  await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, historyOutputs }) => {
+      if (round === 1) return { text: '', functionCalls: ids.map((id, index) => toolCall(id, 'lookup', { index })) };
+      assert.deepStrictEqual(historyOutputs.map(item => [item.callId, item.output]), [[ids[0], '0'], [ids[1], '1']]);
+      return { text: '已核对两条', functionCalls: [] };
+    }),
+    toolRuntime: { listTools: () => [tool('lookup')], execute: ({ args }) => String(args.index) },
+  });
+}
+
+async function testAgentKernelRejectsReusedCallIdsBeforeExecutingAnyOfTheNextBatch() {
+  const executed = [];
+  await assert.rejects(() => runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round }) => {
+      if (round === 1) return { text: '', functionCalls: [toolCall('same', 'lookup')] };
+      if (round === 2) return { text: '', functionCalls: [toolCall('new', 'update'), toolCall('same', 'lookup', { id: 2 })] };
+      return { text: 'unexpected', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup'), tool('update', { risk: 'write' })],
+      execute({ name }) { executed.push(name); return 'ok'; },
+    },
+  }), { code: 'AGENT_MODEL_OUTPUT_INVALID' });
+  assert.deepStrictEqual(executed, ['lookup']);
+}
+
 async function testAgentKernelEnforcesToolAndRoundLimits() {
+  const executed = [];
   await assert.rejects(
     () => runAgentKernel({
       request: makeRequest(),
@@ -610,12 +754,13 @@ async function testAgentKernelEnforcesToolAndRoundLimits() {
         ],
       })),
       toolRuntime: {
-        listTools() { return [tool('tool_a'), tool('tool_b')]; },
-        async execute() { return { content: 'ok' }; },
+        listTools() { return [tool('tool_a', { risk: 'write' }), tool('tool_b', { risk: 'write' })]; },
+        async execute({ name }) { executed.push(name); return { content: 'ok' }; },
       },
     }),
     error => error?.code === 'AGENT_TOOL_LIMIT_EXCEEDED',
   );
+  assert.deepStrictEqual(executed, [], 'reject an oversized write batch before the first mutation');
 
   let turn = 0;
   await assert.rejects(
@@ -873,6 +1018,110 @@ async function testAgentKernelAllowsSameToolWithDistinctArgumentsBeyondLegacyRou
   assert.strictEqual(result.trace.steps.filter(step => step.id.startsWith('tool-')).length, toolRounds);
 }
 
+async function testAgentKernelChecksEveryDistinctTargetEvenWhenResultsMatch() {
+  const checked = [];
+  const ids = [1, 2, 3];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs }) => {
+      if (round === 1) return { text: '', functionCalls: ids.map(id => toolCall(`order_${id}`, 'lookup', { id })) };
+      assert.deepStrictEqual(functionOutputs.map(item => item.output), ['[]', '[]', 'found']);
+      return { text: '第三张订单有记录', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      execute({ args }) {
+        checked.push(args.id);
+        return args.id === 3 ? 'found' : '[]';
+      },
+    },
+  });
+  assert.deepStrictEqual(checked, ids);
+  assert.strictEqual(result.toolCalls, ids.length);
+}
+
+async function testAgentKernelReusesOnlyTheDuplicateAndContinuesWithNewEvidence() {
+  const executed = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs, finalize }) => {
+      if (round === 1) return { text: '', functionCalls: [toolCall('first', 'lookup', { id: 1 })] };
+      if (round === 2) return { text: '', functionCalls: [toolCall('again', 'lookup', { id: 1 }), toolCall('new', 'lookup', { id: 2 })] };
+      assert.strictEqual(finalize, false, 'a mixed round with new evidence is not a loop');
+      assert.deepStrictEqual(functionOutputs.map(item => item.callId), ['again', 'new']);
+      assert.ok(functionOutputs[0].output.includes('row 1'));
+      assert.strictEqual(functionOutputs[1].output, 'row 2');
+      return { text: '已查两条', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      execute({ callId, args }) { executed.push(callId); return `row ${args.id}`; },
+    },
+  });
+  assert.deepStrictEqual(executed, ['first', 'new']);
+  assert.strictEqual(result.toolCalls, 2);
+}
+
+async function testAgentKernelSkipsWritesAfterBlockedPrerequisites() {
+  const executed = [];
+  await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs, finalize }) => {
+      if (round === 1) return { text: '', functionCalls: [toolCall('first', 'lookup')] };
+      if (round === 2) return { text: '', functionCalls: [toolCall('repeat', 'lookup'), toolCall('write', 'update')] };
+      assert.strictEqual(finalize, true);
+      assert.strictEqual(JSON.parse(functionOutputs[1].output).error.code, 'AGENT_TOOL_LOOP_STOPPED');
+      return { text: '没有执行更新', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup'), tool('update', { risk: 'write' })],
+      execute({ name }) { executed.push(name); return 'ok'; },
+    },
+  });
+  assert.deepStrictEqual(executed, ['lookup']);
+}
+
+async function testAgentKernelBoundsPollingPerTaskEvenWhenInterleaved() {
+  const polled = [];
+  await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs, finalize }) => {
+      if (round <= 3) return { text: '', functionCalls: ['a', 'b'].map(task => toolCall(`${task}_${round}`, 'poll', { task })) };
+      assert.strictEqual(finalize, true);
+      assert.ok(functionOutputs.every(item => JSON.parse(item.output).error.code === 'AGENT_TOOL_NO_PROGRESS'));
+      return { text: '任务仍在处理中', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('poll', { repeatPolicy: 'polling' })],
+      execute({ args }) { polled.push(args.task); return `pending: ${args.task}`; },
+    },
+  });
+  assert.deepStrictEqual(polled, ['a', 'b', 'a', 'b']);
+}
+
+async function testAgentKernelRechecksAfterUnconfirmedWriteAndNeverReissuesIt() {
+  const executed = [];
+  await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs, finalize }) => {
+      if (round === 4) assert.strictEqual(functionOutputs[0].output, 'after');
+      if (round <= 4) return { text: '', functionCalls: [toolCall(`call_${round}`, round % 2 ? 'read' : 'update')] };
+      assert.strictEqual(finalize, true);
+      assert.strictEqual(JSON.parse(functionOutputs[0].output).error.code, 'AGENT_REPEATED_TOOL_CALL');
+      return { text: '已核对状态', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('read'), tool('update', { risk: 'write', repeatPolicy: 'polling' })],
+      execute({ name }) {
+        executed.push(name);
+        if (name === 'update') throw new Error('connection lost after sending');
+        return executed.length === 1 ? 'before' : 'after';
+      },
+    },
+  });
+  assert.deepStrictEqual(executed, ['read', 'update', 'read']);
+}
+
 async function testAgentKernelStopsPollingToolAfterUnchangedResults() {
   let turn = 0;
   let executions = 0;
@@ -977,6 +1226,7 @@ async function testAgentKernelRecordsNativeWebSearchTrace() {
   });
 
   const step = result.trace.steps.find(item => item.id === 'native-ws_1');
+  assert.strictEqual(result.toolCalls, 1);
   assert.ok(step);
   assert.strictEqual(step.capability, 'web_search');
   assert.strictEqual(step.toolName, 'web_search');
@@ -1295,6 +1545,13 @@ module.exports = [
   testAgentKernelUsesPlainCopyForInvalidToolArguments,
   testAgentKernelReturnsSafeToolFailureToModel,
   testAgentKernelFailsOnClientTokenConfigurationError,
+  testAgentKernelSkipsCancelledInitializationAndCleansUpFailedSessions,
+  testAgentKernelDoesNotReplayAStartedTurnAfterToolChoiceRejection,
+  testAgentKernelReservesTheFinalAnswerWithinBothBudgets,
+  testAgentKernelStopsBeforeDispatchAndClosesTheRunningTraceOnCancellation,
+  testAgentKernelCountsNativeActionsOnceEvenWhenOnlyReportedDuringStreaming,
+  testAgentKernelPreservesDistinctCallIdsBeyondTheDisplayLimit,
+  testAgentKernelRejectsReusedCallIdsBeforeExecutingAnyOfTheNextBatch,
   testAgentKernelEnforcesToolAndRoundLimits,
   testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget,
   testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection,
@@ -1304,6 +1561,11 @@ module.exports = [
   testAgentKernelStopsExactDuplicateToolCallAndFinalizes,
   testAgentKernelAllowsRereadAfterStateChangingTool,
   testAgentKernelAllowsSameToolWithDistinctArgumentsBeyondLegacyRoundCap,
+  testAgentKernelChecksEveryDistinctTargetEvenWhenResultsMatch,
+  testAgentKernelReusesOnlyTheDuplicateAndContinuesWithNewEvidence,
+  testAgentKernelSkipsWritesAfterBlockedPrerequisites,
+  testAgentKernelBoundsPollingPerTaskEvenWhenInterleaved,
+  testAgentKernelRechecksAfterUnconfirmedWriteAndNeverReissuesIt,
   testAgentKernelStopsPollingToolAfterUnchangedResults,
   testAgentKernelRejectsIncompleteToolDescriptorsAndOversizedDefinitions,
   testKernelToolOutputsAreBoundedAt512KiBAndContextIsCompressed,

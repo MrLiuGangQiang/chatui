@@ -7,11 +7,11 @@ const MAX_TOOL_RESULT_CONTEXT_BYTES = contract.AGENT_TOOL_RESULT_CONTEXT_BUDGET;
 const MAX_TOOL_DEFINITION_BYTES = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_IDENTICAL_TOOL_CALLS = 2;
 const MAX_UNCHANGED_TOOL_RESULTS = 2;
-const AGENT_READY_TOOL_NAME = contract.AGENT_READY_TOOL_NAME || 'chatui_ready_to_answer';
+const { AGENT_READY_TOOL_NAME } = contract;
 const AGENT_READY_TOOL_DESCRIPTOR = Object.freeze({
   name: AGENT_READY_TOOL_NAME,
   title: '准备最终回答',
-  description: '仅在已经收集到足够证据、准备直接向用户输出最终回答时调用。调用时不要附带正文；系统会在随后不提供工具的回答轮输出最终回答。',
+  description: '无需继续调用工具时单独调用，不附带正文。下一轮将根据已有证据回答，并明确说明尚未核实的部分。',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 });
 
@@ -51,15 +51,14 @@ function isAbortLike(error, signal) {
     || ['AGENT_CANCELLED', 'JOB_CANCELLED', 'JOB_STOPPED'].includes(String(error?.code || ''));
 }
 
-function waitWithAbort(value, signal) {
-  const promise = Promise.resolve(value);
-  if (!signal) return promise;
+function waitWithAbort(start, signal) {
   if (signal.aborted) return Promise.reject(signal.reason || abortError());
+  let onAbort;
   return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason || abortError());
-    signal.addEventListener?.('abort', onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener?.('abort', onAbort));
-  });
+    onAbort = () => reject(signal.reason || abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(start()).then(resolve, reject);
+  }).finally(() => signal.removeEventListener('abort', onAbort));
 }
 
 function stableStringify(value) {
@@ -352,11 +351,44 @@ function normalizeRoundTools(roundTools = {}) {
   return { functionTools, providerTools };
 }
 
-function nativeToolDisplay(nativeTool = {}) {
-  if (nativeTool && nativeTool.type === 'web_search') {
-    return { capability: 'web_search', label: '联网搜索', toolName: 'web_search', summary: '正在联网搜索' };
+function toolLimitError() {
+  return kernelError('能力调用次数过多，已停止。请缩小问题范围后重试。', 'AGENT_TOOL_LIMIT_EXCEEDED', 502);
+}
+
+function prepareToolCalls(calls, offeredTools, seenCallIds) {
+  const toolMap = new Map(offeredTools.map(tool => [tool.name, tool]));
+  const prepared = [];
+  for (const call of calls) {
+    const callId = typeof call?.callId === 'string' ? call.callId.trim() : '';
+    const name = typeof call?.name === 'string' ? call.name.trim() : '';
+    // Replay joins outputs by full call ID across the run, not by display ID or round.
+    if (!isPlainObject(call) || !callId || callId.length > 256 || seenCallIds.has(callId)
+      || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name) || typeof call.arguments !== 'string') {
+      throw kernelError('模型返回了无效的工具调用，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
+    }
+    seenCallIds.add(callId);
+    const descriptor = toolMap.get(name);
+    if (!descriptor) {
+      throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400);
+    }
+    const parsed = parseToolArguments(call.arguments);
+    if (!parsed.ok) {
+      throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_INVALID_TOOL_ARGUMENTS', 400);
+    }
+    if (name === AGENT_READY_TOOL_NAME) continue;
+    if (prepared.length >= contract.AGENT_MAX_TOOL_CALLS) throw toolLimitError();
+    prepared.push({
+      name,
+      callId,
+      descriptor,
+      args: parsed.value,
+      duplicateKey: `${name}:${stableStringify(parsed.value)}`,
+      reusable: descriptor.risk === 'read' && descriptor.effect === 'none' && descriptor.cachePolicy === 'reuse',
+      selector: descriptor.stage === 'select_capability',
+      polling: descriptor.repeatPolicy === 'polling',
+    });
   }
-  return null;
+  return prepared;
 }
 
 function createAgentKernelErrorFromTool(error, descriptor = {}) {
@@ -445,9 +477,8 @@ async function runAgentKernel({
 
   const artifacts = [];
   const callAttempts = new Map();
-  const lastToolOutputs = new Map();
+  const seenCallIds = new Set();
   const nativeSteps = new Map();
-  const seenNativeToolIds = new Set();
   const toolResultHistory = [];
   let pendingRoundOutputs = null;
   const queueToolResult = (callId, name, output) => {
@@ -462,19 +493,17 @@ async function runAgentKernel({
   let toolCalls = 0;
   let usage = {};
   let session = null;
-  let activeStepId = '';
   let understandingCompleted = false;
   let hasToolActivity = false;
   let forceFinalAnswer = false;
-  let lastActionToolName = '';
-  let finalReplyText = '';
-  let roundTextEmitted = false;
+  let supportsRequiredChoice = true;
+  let roundHasOutput = false;
   let roundEmittedText = '';
   let webSearchOfferedThisRound = false;
   let roundOfferedTools = false;
   let processHistoryText = '';
   let roundCommentaryText = '';
-  const maxProcessText = Math.max(1, Number(contract.AGENT_MAX_TRACE_PROGRESS_TEXT) || 16 * 1024);
+  const maxProcessText = contract.AGENT_MAX_TRACE_PROGRESS_TEXT;
   const clipProcessText = value => {
     const raw = String(value || '');
     return raw.length > maxProcessText ? raw.slice(-maxProcessText) : raw;
@@ -497,7 +526,6 @@ async function runAgentKernel({
     if (!value) return;
     const event = emit({ type: 'text_delta', delta: value });
     if (!event?.delta) return;
-    roundTextEmitted = true;
     roundEmittedText += event.delta;
   };
   const publishTrace = () => {
@@ -512,66 +540,29 @@ async function runAgentKernel({
     trace = { ...trace, progressText: visibleProcessText() };
     publishTrace();
   };
-  const commitRoundCommentary = () => {
-    if (!roundCommentaryText) return false;
+  const commitRoundCommentary = (toolTurn = null) => {
+    const text = toolTurn && !toolTurn.streamedText ? toolTurn.text : '';
+    const appendText = Boolean(text.trim()) && !roundCommentaryText.includes(text.trim());
+    if (!roundCommentaryText && !appendText) return;
     processHistoryText = appendProcessSegment(processHistoryText, roundCommentaryText);
+    if (appendText) processHistoryText = appendProcessSegment(processHistoryText, text);
     roundCommentaryText = '';
     publishProcessProgress();
-    return true;
   };
   const upsertStep = step => {
     trace = contract.upsertAgentTraceStep(trace, step);
   };
-  const findStep = id => (trace.steps || []).find(step => step && step.id === id) || null;
-  const startStep = (id, step) => {
-    activeStepId = id;
-    upsertStep({ id, ...step, status: 'running' });
-    publishTrace();
-    emit({ type: 'stage', stage: step.stage, capability: step.capability || '', label: step.label || '', summary: step.summary, status: 'running' });
-  };
-  const completeStep = (id, summary = '') => {
-    if (!id) return;
-    const current = findStep(id);
-    if (!current) return;
-    upsertStep({
-      ...current,
-      status: 'completed',
-      ...(summary ? { summary } : {}),
-    });
-    if (activeStepId === id) activeStepId = '';
-    publishTrace();
-  };
   const completeUnderstanding = () => {
     if (understandingCompleted) return;
     understandingCompleted = true;
-    completeStep('stage-understand', '已完成理解');
-  };
-  const failActiveStep = () => {
-    if (!activeStepId) return;
-    const current = findStep(activeStepId);
-    activeStepId = '';
-    if (!current) return;
-    upsertStep({ ...current, status: 'failed' });
+    upsertStep({ id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' });
     publishTrace();
   };
-  const failTrace = (status = 'failed') => {
-    trace = contract.normalizeTrace({ ...trace, status });
-    publishTrace();
-  };
-  const invalidateReadCachesAfterMutation = item => {
-    if (!item || item.descriptor?.effect !== 'state_change') return;
-    for (const record of callAttempts.values()) {
-      if (record.succeeded && record.cachePolicy === 'reuse') record.stale = true;
-    }
-    lastToolOutputs.clear();
-    lastActionToolName = '';
-  };
-  const reserveToolStepId = callId => {
-    const raw = String(callId || 'call').trim() || 'call';
-    const base = `tool-${raw}`.slice(0, 64);
+  const reserveStepId = id => {
+    const base = id.slice(0, 64);
     let candidate = base;
     let counter = 2;
-    while (usedStepIds.has(candidate) || findStep(candidate)) {
+    while (usedStepIds.has(candidate)) {
       const suffix = `-${counter}`;
       candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
       counter += 1;
@@ -579,48 +570,52 @@ async function runAgentKernel({
     usedStepIds.add(candidate);
     return candidate;
   };
-
+  const reportTool = ({ descriptor, stepId, callId }, status, summary, display = {}) => {
+    const label = String(display.label || descriptor.title).trim().slice(0, 120) || descriptor.title;
+    const fields = {
+      status,
+      label,
+      capability: String(display.capability || descriptor.capability).trim() || descriptor.capability,
+      serverName: display.serverName || descriptor.serverName,
+      toolName: display.toolName || descriptor.toolName,
+      summary: summary || display.summary || `已完成能力调用：${label}`,
+    };
+    upsertStep({ id: stepId, stage: descriptor.stage, ...fields });
+    publishTrace();
+    const type = status === 'running' ? 'tool_started' : status === 'completed' ? 'tool_finished' : 'tool_failed';
+    emit({ type, callId, ...fields });
+  };
   const handleNativeTool = nativeTool => {
-    const display = nativeToolDisplay(nativeTool);
-    if (!display) throw kernelError('模型返回的原生工具结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
     if (!webSearchOfferedThisRound) {
       throw kernelError('模型返回了当前轮未提供的原生工具，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
     }
-    const rawId = typeof nativeTool.id === 'string' ? nativeTool.id.trim() : '';
-    if (!rawId || rawId.length > 128) throw kernelError('模型返回的原生工具缺少标识，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-    const id = `native-${rawId}`;
-    const phase = typeof nativeTool.phase === 'string' ? nativeTool.phase.trim() : '';
-    if (!['running', 'completed', 'failed'].includes(phase)) {
-      throw kernelError('模型返回的原生工具状态无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
+    const id = typeof nativeTool?.id === 'string' ? nativeTool.id.trim() : '';
+    const status = typeof nativeTool?.phase === 'string' ? nativeTool.phase.trim() : '';
+    if (!isPlainObject(nativeTool) || nativeTool.type !== 'web_search' || !id || id.length > 128
+      || !['running', 'completed', 'failed'].includes(status)) {
+      throw kernelError('模型返回的原生工具结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
     }
-    const status = phase;
-    const existing = nativeSteps.get(id);
-    if (existing && existing.status === status) return;
-    nativeSteps.set(id, { status });
+    // Streaming events and the completed response describe the same action.
+    let step = nativeSteps.get(id);
+    if (!step) {
+      if (toolCalls >= maxToolActions) throw toolLimitError();
+      toolCalls += 1;
+      step = {
+        stepId: reserveStepId(`native-${id}`),
+        callId: `native-${id}`,
+        descriptor: { stage: 'execute_capability', capability: 'web_search', title: '联网搜索', toolName: 'web_search' },
+      };
+      nativeSteps.set(id, step);
+    }
+    if (step.status === status) return;
+    step.status = status;
     const summary = status === 'completed' ? '联网搜索完成' : status === 'failed' ? '联网搜索失败' : '正在联网搜索';
-    upsertStep({
-      id,
-      stage: 'execute_capability',
-      status,
-      capability: display.capability,
-      label: display.label,
-      ...(display.serverName ? { serverName: display.serverName } : {}),
-      ...(display.toolName ? { toolName: display.toolName } : {}),
-      summary,
-    });
-    publishTrace();
-    const eventMeta = {
-      ...(display.serverName ? { serverName: display.serverName } : {}),
-      ...(display.toolName ? { toolName: display.toolName } : {}),
-    };
-    if (status === 'completed') emit({ type: 'tool_finished', callId: id, capability: display.capability, label: display.label, ...eventMeta, summary, status });
-    else if (status === 'failed') emit({ type: 'tool_failed', callId: id, capability: display.capability, label: display.label, ...eventMeta, summary, status });
-    else emit({ type: 'tool_started', callId: id, capability: display.capability, label: display.label, ...eventMeta, summary, status });
+    reportTool(step, status, summary);
   };
 
   const finishReply = result => {
     const confirmedFinalText = String(result.text || '');
-    if (!roundTextEmitted && confirmedFinalText.trim()) {
+    if (!roundEmittedText && confirmedFinalText.trim()) {
       emitTextDelta(confirmedFinalText);
     }
     if (!roundEmittedText.trim() && !artifacts.length) {
@@ -630,7 +625,6 @@ async function runAgentKernel({
         502,
       );
     }
-    finalReplyText += roundEmittedText;
     const reasoning = result.reasoning || '';
     if (!result.streamedReasoning && reasoning) emit({ type: 'reasoning_delta', delta: reasoning });
     completeUnderstanding();
@@ -646,7 +640,7 @@ async function runAgentKernel({
     publishTrace();
     const finalResult = {
       status: 'done',
-      text: finalReplyText,
+      text: roundEmittedText,
       reasoning,
       artifacts,
       trace: contract.normalizeTrace(trace),
@@ -658,64 +652,62 @@ async function runAgentKernel({
     return finalResult;
   };
 
-  session = driver.createSession({
+  const acceptDriverOutput = () => {
+    if (effectiveSignal.aborted || trace.status !== 'running') return false;
+    roundHasOutput = true;
+    return true;
+  };
+  const sessionOptions = {
     request,
     signal: effectiveSignal,
     onTextDelta: (delta, meta = {}) => {
-      if (!delta) return;
+      if (!delta || !acceptDriverOutput()) return;
       const value = String(delta);
       const phase = String(meta?.phase || '').trim().toLowerCase();
-      if (phase === 'commentary') {
-        roundCommentaryText = clipProcessText(`${roundCommentaryText}${value}`);
-        publishProcessProgress();
-        return;
-      }
-      if (forceFinalAnswer || !roundOfferedTools || phase === 'final_answer') {
+      if (phase === 'final_answer' || (phase !== 'commentary' && !roundOfferedTools)) {
         emitTextDelta(value);
         return;
       }
-      // Unphased text in a tool-capable round may precede a function call.
-      // Keep it in the process card; only the dedicated final round can
-      // stream into the message body.
+      // Unphased text in a tool-capable round may still precede a function call.
       roundCommentaryText = clipProcessText(`${roundCommentaryText}${value}`);
       publishProcessProgress();
     },
     onReasoningDelta: delta => {
-      if (!delta) return;
+      if (!delta || !acceptDriverOutput()) return;
       emit({ type: 'reasoning_delta', delta: String(delta) });
     },
-    onNativeTool: handleNativeTool,
-  });
+    onNativeTool(nativeTool) {
+      if (acceptDriverOutput()) handleNativeTool(nativeTool);
+    },
+  };
 
   try {
     throwIfStopped();
-    startStep('stage-understand', {
-      stage: 'understand',
-      summary: '理解你的需求',
-      status: 'running',
-    });
+    session = driver.createSession(sessionOptions);
+    const understanding = { stage: 'understand', summary: '理解你的需求', status: 'running' };
+    upsertStep({ id: 'stage-understand', ...understanding });
+    publishTrace();
+    emit({ type: 'stage', ...understanding });
 
     for (let round = 1; round <= maxModelRounds; round += 1) {
       throwIfStopped();
       modelRounds = round;
-      roundTextEmitted = false;
+      const actionsBeforeTurn = toolCalls;
+      // Never offer an action if there is no budget to execute it and return its result.
+      forceFinalAnswer ||= round === maxModelRounds || toolCalls >= maxToolActions;
+      roundHasOutput = false;
       roundEmittedText = '';
       roundCommentaryText = '';
       roundOfferedTools = false;
-      const listedTools = forceFinalAnswer
-        ? { functionTools: [], providerTools: [] }
-        : await waitWithAbort(toolRuntime.listTools({ request, round }), effectiveSignal);
-      throwIfStopped();
       const roundTools = forceFinalAnswer
         ? { functionTools: [], providerTools: [] }
-        : normalizeRoundTools(listedTools);
-      if (!forceFinalAnswer && roundTools.functionTools.some(tool => tool.name === AGENT_READY_TOOL_NAME)) {
+        : normalizeRoundTools(await waitWithAbort(() => toolRuntime.listTools({ request, round }), effectiveSignal));
+      throwIfStopped();
+      if (roundTools.functionTools.some(tool => tool.name === AGENT_READY_TOOL_NAME)) {
         throw kernelError(`Agent 工具名称重复：${AGENT_READY_TOOL_NAME}`, 'AGENT_TOOL_DUPLICATE', 400);
       }
-      webSearchOfferedThisRound = !forceFinalAnswer
-        && roundTools.providerTools.some(tool => tool && tool.type === 'web_search');
-      roundOfferedTools = !forceFinalAnswer
-        && (roundTools.functionTools.length > 0 || roundTools.providerTools.length > 0);
+      webSearchOfferedThisRound = roundTools.providerTools.some(tool => tool.type === 'web_search');
+      roundOfferedTools = roundTools.functionTools.length > 0 || roundTools.providerTools.length > 0;
       const offeredFunctionTools = roundOfferedTools
         ? [...roundTools.functionTools, AGENT_READY_TOOL_DESCRIPTOR]
         : [];
@@ -724,10 +716,10 @@ async function runAgentKernel({
         ? projectToolResultContext(toolResultHistory)
         : null;
       pendingRoundOutputs = [];
-      const runSessionTurn = requireToolCall => waitWithAbort(session.runTurn({
+      const runSessionTurn = requireToolCall => waitWithAbort(() => session.runTurn({
         round,
         tools: offeredFunctionTools,
-        providerTools: forceFinalAnswer ? [] : roundTools.providerTools,
+        providerTools: roundTools.providerTools,
         functionOutputs,
         historyOutputs,
         signal: effectiveSignal,
@@ -736,23 +728,14 @@ async function runAgentKernel({
         allowEmptyText: artifacts.length > 0,
       }), effectiveSignal);
       let result;
+      const requireChoice = roundOfferedTools && supportsRequiredChoice;
       try {
-        result = await runSessionTurn(roundOfferedTools);
+        result = await runSessionTurn(requireChoice);
       } catch (error) {
         throwIfStopped();
-        if (error?.code === 'AGENT_TOOL_CHOICE_UNSUPPORTED'
-          && roundOfferedTools
-          && !roundTextEmitted
-          && !roundCommentaryText) {
-          try {
-            result = await runSessionTurn(false);
-          } catch (retryError) {
-            throwIfStopped();
-            throw retryError;
-          }
-        } else {
-          throw error;
-        }
+        if (!requireChoice || roundHasOutput || error?.code !== 'AGENT_TOOL_CHOICE_UNSUPPORTED') throw error;
+        supportsRequiredChoice = false;
+        result = await runSessionTurn(false);
       }
       throwIfStopped();
 
@@ -771,303 +754,91 @@ async function runAgentKernel({
       if (!Array.isArray(result.functionCalls)) {
         throw kernelError('模型返回结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
       }
-      const seenCallIds = new Set();
-      const functionCalls = result.functionCalls.map(call => {
-        if (!isPlainObject(call)) {
-          throw kernelError('模型返回了无效的工具调用，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-        }
-        const callId = typeof call.callId === 'string' ? call.callId.trim() : '';
-        const name = typeof call.name === 'string' ? call.name.trim() : '';
-        if (!callId || callId.length > 256 || seenCallIds.has(callId)) {
-          throw kernelError('模型返回了无效的工具调用，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-        }
-        if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name) || typeof call.arguments !== 'string') {
-          throw kernelError('模型返回了无效的工具调用，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-        }
-        seenCallIds.add(callId);
-        return { callId, name, arguments: call.arguments };
-      });
-      const readyCalls = roundOfferedTools
-        ? functionCalls.filter(call => call.name === AGENT_READY_TOOL_NAME)
-        : [];
-      const realFunctionCalls = roundOfferedTools
-        ? functionCalls.filter(call => call.name !== AGENT_READY_TOOL_NAME)
-        : functionCalls;
-      for (const call of readyCalls) {
-        if (!parseToolArguments(call.arguments).ok) {
-          throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_INVALID_TOOL_ARGUMENTS', 400);
-        }
-      }
-
       if (result.nativeTools !== undefined && !Array.isArray(result.nativeTools)) {
         throw kernelError('模型返回的原生工具结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
       }
-      const nativeTools = Array.isArray(result.nativeTools) ? result.nativeTools : [];
-      for (const nativeTool of nativeTools) {
-        if (!isPlainObject(nativeTool)) {
-          throw kernelError('模型返回的原生工具结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-        }
-        const nativeId = typeof nativeTool.id === 'string' ? nativeTool.id.trim() : '';
-        const nativeType = typeof nativeTool.type === 'string' ? nativeTool.type.trim() : '';
-        const nativePhase = typeof nativeTool.phase === 'string' ? nativeTool.phase.trim() : '';
-        if (!nativeId || nativeId.length > 128 || !nativeToolDisplay({ type: nativeType })
-          || !['running', 'completed', 'failed'].includes(nativePhase)) {
-          throw kernelError('模型返回的原生工具结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-        }
-        if (!webSearchOfferedThisRound) {
-          throw kernelError('模型返回了当前轮未提供的原生工具，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-        }
-        if (!seenNativeToolIds.has(nativeId)) {
-          if (toolCalls >= maxToolActions) {
-            throw kernelError('能力调用次数过多，已停止。请缩小问题范围后重试。', 'AGENT_TOOL_LIMIT_EXCEEDED', 502);
-          }
-          toolCalls += 1;
-          seenNativeToolIds.add(nativeId);
-        }
-        handleNativeTool({ ...nativeTool, id: nativeId, type: nativeType, phase: nativePhase });
-      }
+      for (const nativeTool of result.nativeTools || []) handleNativeTool(nativeTool);
       if (result.usage && typeof result.usage === 'object') usage = { ...usage, ...result.usage };
 
-      if (forceFinalAnswer) {
+      const processOnly = roundOfferedTools && !roundEmittedText
+        && (roundCommentaryText || result.streamedText === true);
+      if (!result.functionCalls.length && !processOnly) {
         commitRoundCommentary();
-        if (functionCalls.length) {
-          throw kernelError(
-            contract.AGENT_ERROR_MESSAGES.repeatedToolCall,
-            'AGENT_REPEATED_TOOL_CALL',
-            502,
-          );
-        }
         return finishReply(result);
       }
-
-      if (roundOfferedTools && readyCalls.length && !realFunctionCalls.length) {
-        if (roundTextEmitted) {
-          throw kernelError('AI 同时返回了最终回答和工具调用，无法安全继续，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-        }
-        const roundProcessText = roundCommentaryText;
-        commitRoundCommentary();
-        if (!result.streamedText && String(result.text || '').trim()
-          && !roundProcessText.includes(String(result.text).trim())) {
-          processHistoryText = appendProcessSegment(processHistoryText, result.text);
-          publishProcessProgress();
-        }
-        if (round >= maxModelRounds) {
+      if (forceFinalAnswer) {
+        if (round === maxModelRounds) {
           throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);
         }
-        completeUnderstanding();
+        if (toolCalls >= maxToolActions) throw toolLimitError();
+        throw kernelError(contract.AGENT_ERROR_MESSAGES.repeatedToolCall, 'AGENT_REPEATED_TOOL_CALL', 502);
+      }
+      if (roundEmittedText) {
+        throw kernelError('AI 同时返回了最终回答和工具调用，无法安全继续，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
+      }
+      const preparedCalls = prepareToolCalls(result.functionCalls, offeredFunctionTools, seenCallIds);
+      commitRoundCommentary(result);
+      completeUnderstanding();
+      if (!preparedCalls.length) {
         forceFinalAnswer = true;
         continue;
       }
 
-      if (roundOfferedTools && !realFunctionCalls.length) {
-        if (roundTextEmitted) {
-          commitRoundCommentary();
-          return finishReply(result);
-        }
-        const hadProcessDelta = Boolean(roundCommentaryText) || result.streamedText === true;
-        if (hadProcessDelta) {
-          const roundProcessText = roundCommentaryText;
-          commitRoundCommentary();
-          if (!result.streamedText && String(result.text || '').trim()
-            && !roundProcessText.includes(String(result.text).trim())) {
-            processHistoryText = appendProcessSegment(processHistoryText, result.text);
-            publishProcessProgress();
-          }
-          if (round >= maxModelRounds) {
-            throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);
-          }
-          completeUnderstanding();
-          forceFinalAnswer = true;
-          continue;
-        }
-        commitRoundCommentary();
-        return finishReply(result);
-      }
-
-      if (!roundOfferedTools && !functionCalls.length) {
-        commitRoundCommentary();
-        return finishReply(result);
-      }
-
-      const roundProcessText = roundCommentaryText;
-      processHistoryText = appendProcessSegment(processHistoryText, roundProcessText);
-      const roundText = String(result.text || '');
-      const committedNonStreamingProcessText = !result.streamedText
-        && Boolean(roundText.trim())
-        && !roundProcessText.includes(roundText.trim());
-      if (committedNonStreamingProcessText) {
-        processHistoryText = appendProcessSegment(processHistoryText, roundText);
-      }
-      roundCommentaryText = '';
-      if (roundProcessText || committedNonStreamingProcessText) publishProcessProgress();
-
-      if (roundTextEmitted) {
-        throw kernelError('AI 同时返回了最终回答和工具调用，无法安全继续，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
-      }
-
-      if (round >= maxModelRounds) {
-        throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);
-      }
-
-      completeUnderstanding();
-
+      // Independent reads can skip a blocked call. A batch with side effects must fit
+      // before dispatch and must not continue past a blocked prerequisite.
+      const readOnlyBatch = preparedCalls.every(item => item.reusable);
+      if (!readOnlyBatch && preparedCalls.length > maxToolActions - toolCalls) throw toolLimitError();
       hasToolActivity = true;
-      const toolMap = new Map(roundTools.functionTools.map(tool => [tool.name, tool]));
-      const preparedCalls = realFunctionCalls.map((call, index) => {
-        const name = String(call.name || '').trim();
-        const callId = String(call.callId || '').trim().slice(0, 128);
-        const descriptor = toolMap.get(name);
-        if (!descriptor) {
-          throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400);
-        }
-        const parsed = parseToolArguments(call.arguments);
-        if (!parsed.ok) {
-          throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_INVALID_TOOL_ARGUMENTS', 400);
-        }
-        const args = parsed.value;
-        return {
-          call,
-          index,
-          name,
-          callId,
-          descriptor,
-          args,
-          duplicateKey: `${name}:${stableStringify(args)}`,
-          stepId: reserveToolStepId(callId),
-          title: descriptor.title,
-          stage: descriptor.stage,
-          capability: descriptor.capability,
-          serverName: descriptor.serverName || '',
-          toolName: descriptor.toolName,
-          polling: descriptor.repeatPolicy === 'polling',
-          outputBudgetBytes: Math.min(MAX_TOOL_OUTPUT_BYTES, descriptor.outputBudgetBytes),
-        };
-      });
-
-      let stopRoundCalls = false;
-      let roundBlockedForFinalize = false;
-      let stopReason = '';
-
+      let stopBatch = false;
+      let retrySelection = false;
       for (const item of preparedCalls) {
         throwIfStopped();
-
-        if (stopRoundCalls) {
-          queueToolResult(
-            item.callId,
-            item.name,
-            orchestratorToolFailure(
-              'AGENT_TOOL_LOOP_STOPPED',
-              stopReason || '已停止继续重复调用同一能力，请基于已有结果直接回答。',
-            ),
-          );
-          continue;
-        }
-
-        const previousAttempt = callAttempts.get(item.duplicateKey) || null;
-        const attempt = previousAttempt || {
-          count: 0,
-          firstRound: round,
-          succeeded: false,
-          stale: false,
-          risk: item.descriptor.risk,
-          effect: item.descriptor.effect,
-          cachePolicy: item.descriptor.cachePolicy,
-          cachedContent: '',
-          duplicateCount: 0,
+        const skipCall = output => {
+          queueToolResult(item.callId, item.name, output);
+          stopBatch = !readOnlyBatch;
         };
-        attempt.count += 1;
-        callAttempts.set(item.duplicateKey, attempt);
-
-        if (!item.polling && previousAttempt && item.descriptor.cachePolicy === 'never') {
-          const reason = '该状态变更或外部能力已经调用过，不能自动重复相同调用。请基于已有结果回答，或调整参数后再尝试。';
-          queueToolResult(
-            item.callId,
-            item.name,
-            orchestratorToolFailure('AGENT_REPEATED_TOOL_CALL', reason),
-          );
-          stopRoundCalls = true;
-          roundBlockedForFinalize = true;
-          stopReason = reason;
+        if (stopBatch) {
+          skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '前序调用已停止，本次操作未执行。'));
           continue;
         }
 
-        if (!item.polling && previousAttempt?.succeeded && !previousAttempt.stale) {
-          attempt.duplicateCount += 1;
-          const repeatedAcrossRounds = round > previousAttempt.firstRound;
-          const repeatedTooMany = attempt.duplicateCount > 1;
-          const content = appendToolGuidance(
-            previousAttempt.cachedContent,
+        const previous = callAttempts.get(item.duplicateKey);
+        if (previous && (!previous.reusable || !item.reusable)) {
+          skipCall(orchestratorToolFailure('AGENT_REPEATED_TOOL_CALL', '该状态变更或外部能力已经调用过，不能自动重复相同调用。请基于已有结果回答。'));
+          continue;
+        }
+        if (previous?.content && !item.polling) {
+          skipCall(appendToolGuidance(
+            previous.content,
             '相同工具与参数的结果已经返回，请直接使用已有结果，不要再次调用相同工具。',
-            item.outputBudgetBytes,
-          );
-          queueToolResult(item.callId, item.name, content);
-          const selectorStep = item.stage === 'select_capability';
-          if (repeatedTooMany || (repeatedAcrossRounds && !selectorStep)) {
-            stopRoundCalls = true;
-            roundBlockedForFinalize = true;
-            stopReason = '相同的工具调用已重复出现，已停止继续调用。请基于已有结果直接回答；若仍无法确定，请说明缺少的条件。';
+            item.descriptor.outputBudgetBytes,
+          ));
+          if (item.selector && !previous.reused) retrySelection = true;
+          previous.reused = true;
+          continue;
+        }
+        if (previous?.failures >= MAX_IDENTICAL_TOOL_CALLS) {
+          skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '相同工具调用已多次失败，请基于已有信息回答或说明缺少的条件。'));
+          continue;
+        }
+        if (item.polling && previous?.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
+          skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '该任务连续返回相同结果，请基于已有信息回答或说明缺少的条件。'));
+          continue;
+        }
+        if (toolCalls >= maxToolActions) throw toolLimitError();
+
+        // Only the current selector is reusable. A write can take effect even if its reply is lost.
+        if (item.selector || item.descriptor.effect === 'state_change') {
+          for (const [key, record] of callAttempts) {
+            if (record.reusable && record.selector === item.selector) callAttempts.delete(key);
           }
-          continue;
         }
-
-        if (previousAttempt && !previousAttempt.succeeded && attempt.count > MAX_IDENTICAL_TOOL_CALLS) {
-          queueToolResult(
-            item.callId,
-            item.name,
-            orchestratorToolFailure(
-              'AGENT_TOOL_LOOP_STOPPED',
-              '相同工具调用已多次失败，已停止继续重试。请基于已有信息直接回答；若仍无法确定，请说明缺少的条件。',
-            ),
-          );
-          stopRoundCalls = true;
-          roundBlockedForFinalize = true;
-          stopReason = '相同工具调用已多次失败，已停止继续重试。请基于已有信息直接回答；若仍无法确定，请说明缺少的条件。';
-          continue;
-        }
-
-        const previousOutput = lastToolOutputs.get(item.name);
-        if (previousOutput && lastActionToolName === item.name && previousOutput.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
-          queueToolResult(
-            item.callId,
-            item.name,
-            orchestratorToolFailure(
-              'AGENT_TOOL_NO_PROGRESS',
-              '该能力连续返回相同结果，继续调用无法获得新证据。请直接基于已有结果回答；若仍无法确定，请说明缺少的条件。',
-            ),
-          );
-          stopRoundCalls = true;
-          roundBlockedForFinalize = true;
-          stopReason = '该能力连续返回相同结果，已停止继续调用。请基于已有结果直接回答；若仍无法确定，请说明缺少的条件。';
-          continue;
-        }
-
-        if (toolCalls >= maxToolActions) {
-          throw kernelError('能力调用次数过多，已停止。请缩小问题范围后重试。', 'AGENT_TOOL_LIMIT_EXCEEDED', 502);
-        }
-
+        const attempt = previous || { reusable: item.reusable, selector: item.selector, failures: 0 };
+        callAttempts.set(item.duplicateKey, attempt);
         toolCalls += 1;
-        const runningSummary = `正在调用能力：${item.title}`;
-        upsertStep({
-          id: item.stepId,
-          stage: item.stage,
-          status: 'running',
-          capability: item.capability,
-          label: item.title,
-          ...(item.serverName ? { serverName: item.serverName } : {}),
-          ...(item.toolName ? { toolName: item.toolName } : {}),
-          summary: runningSummary,
-        });
-        publishTrace();
-        emit({
-          type: 'tool_started',
-          callId: item.callId,
-          capability: item.capability,
-          label: item.title,
-          ...(item.serverName ? { serverName: item.serverName } : {}),
-          ...(item.toolName ? { toolName: item.toolName } : {}),
-          summary: runningSummary,
-          status: 'running',
-        });
+        item.stepId = reserveStepId(`tool-${item.callId}`);
+        reportTool(item, 'running', `正在调用能力：${item.descriptor.title}`);
+        throwIfStopped();
 
         const remainingRunMs = runDeadlineAt - Date.now();
         if (remainingRunMs <= 0) {
@@ -1093,7 +864,7 @@ async function runAgentKernel({
         try {
           let execution;
           try {
-            execution = await waitWithAbort(toolRuntime.execute({
+            execution = await waitWithAbort(() => toolRuntime.execute({
               callId: item.callId,
               name: item.name,
               args: item.args,
@@ -1111,138 +882,36 @@ async function runAgentKernel({
             clearTimeout(toolTimer);
             effectiveSignal.removeEventListener('abort', onRunAbort);
           }
-          const normalized = normalizeExecutionResult(execution, item.outputBudgetBytes);
+          const normalized = normalizeExecutionResult(execution, item.descriptor.outputBudgetBytes);
           if (normalized.artifacts.length) artifacts.push(...normalized.artifacts);
-          const display = normalized.display || {};
-          const finishedLabel = String(display.label || item.title).trim().slice(0, 120) || item.title;
-          const finishedSummary = String(display.summary || `已完成能力调用：${finishedLabel}`).trim().slice(0, 240);
-          const finishedCapability = String(display.capability || item.capability).trim() || item.capability;
-          const finishedServerName = String(display.serverName || item.serverName || '').trim().slice(0, 120);
-          const finishedToolName = String(display.toolName || item.toolName || '').trim().slice(0, 120);
-          attempt.succeeded = true;
-          attempt.stale = false;
-          attempt.risk = item.descriptor.risk;
-          attempt.effect = item.descriptor.effect;
-          attempt.cachePolicy = item.descriptor.cachePolicy;
-          attempt.cachedContent = normalized.content;
-          const digest = toolOutputDigest(normalized.content);
-          let unchangedCount = 1;
-          if (item.stage !== 'select_capability') {
-            const priorOutput = lastToolOutputs.get(item.name);
-            const sameToolRun = lastActionToolName === item.name;
-            unchangedCount = sameToolRun && priorOutput && priorOutput.digest === digest
-              ? priorOutput.unchangedCount + 1
-              : 1;
-            lastToolOutputs.set(item.name, { digest, unchangedCount });
-            lastActionToolName = item.name;
-            invalidateReadCachesAfterMutation(item);
-          }
+          attempt.failures = 0;
+          attempt.unchangedCount = attempt.content === normalized.content ? attempt.unchangedCount + 1 : 1;
+          attempt.content = normalized.content;
           let outputContent = normalized.content;
-          if (unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
+          if (item.polling && attempt.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
             outputContent = appendToolGuidance(
               outputContent,
-              '该能力连续返回相同结果，请不要继续重复调用；请基于已有结果回答或改用更合适的能力。',
-              item.outputBudgetBytes,
+              '该任务连续返回相同结果，请不要继续轮询，基于已有结果说明当前状态。',
+              item.descriptor.outputBudgetBytes,
             );
           }
-          upsertStep({
-            id: item.stepId,
-            stage: item.stage,
-            status: 'completed',
-            capability: finishedCapability,
-            label: finishedLabel,
-            ...(finishedServerName ? { serverName: finishedServerName } : {}),
-            ...(finishedToolName ? { toolName: finishedToolName } : {}),
-            summary: finishedSummary,
-          });
-          publishTrace();
-          emit({
-            type: 'tool_finished',
-            callId: item.callId,
-            capability: finishedCapability,
-            label: finishedLabel,
-            ...(finishedServerName ? { serverName: finishedServerName } : {}),
-            ...(finishedToolName ? { toolName: finishedToolName } : {}),
-            summary: finishedSummary,
-            status: 'completed',
-          });
           queueToolResult(item.callId, item.name, outputContent);
+          reportTool(item, 'completed', '', normalized.display || {});
         } catch (error) {
           if (isAbortLike(error, effectiveSignal)) { throwIfStopped(); throw error; }
           if (isFatalToolError(error)) {
-            const wrapped = createAgentKernelErrorFromTool(error, item.descriptor);
-            upsertStep({
-              id: item.stepId,
-              stage: item.stage,
-              status: 'failed',
-              capability: item.capability,
-              label: item.title,
-              ...(item.serverName ? { serverName: item.serverName } : {}),
-              ...(item.toolName ? { toolName: item.toolName } : {}),
-              summary: '能力调用失败',
-            });
-            publishTrace();
-            emit({
-              type: 'tool_failed',
-              callId: item.callId,
-              capability: item.capability,
-              label: item.title,
-              ...(item.serverName ? { serverName: item.serverName } : {}),
-              ...(item.toolName ? { toolName: item.toolName } : {}),
-              summary: '能力调用失败',
-              status: 'failed',
-            });
-            throw wrapped;
+            reportTool(item, 'failed', '能力调用失败');
+            throw createAgentKernelErrorFromTool(error, item.descriptor);
           }
-          const content = safeToolFailure(error);
-          attempt.succeeded = false;
-          attempt.stale = false;
-          const digest = toolOutputDigest(content);
-          let unchangedCount = 1;
-          if (item.stage !== 'select_capability') {
-            const priorOutput = lastToolOutputs.get(item.name);
-            const sameToolRun = lastActionToolName === item.name;
-            unchangedCount = sameToolRun && priorOutput && priorOutput.digest === digest
-              ? priorOutput.unchangedCount + 1
-              : 1;
-            lastToolOutputs.set(item.name, { digest, unchangedCount });
-            lastActionToolName = item.name;
-          }
-          let outputContent = content;
-          if (unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
-            outputContent = appendToolGuidance(
-              outputContent,
-              '该能力连续返回相同结果，请不要继续重复调用；请基于已有结果回答或改用更合适的能力。',
-              item.outputBudgetBytes,
-            );
-          }
-          const failedSummary = String(error?.toolTraceSummary || '能力调用失败，已交回模型处理').trim().slice(0, 240);
-          upsertStep({
-            id: item.stepId,
-            stage: item.stage,
-            status: 'failed',
-            capability: item.capability,
-            label: item.title,
-            ...(item.serverName ? { serverName: item.serverName } : {}),
-            ...(item.toolName ? { toolName: item.toolName } : {}),
-            summary: failedSummary,
-          });
-          publishTrace();
-          emit({
-            type: 'tool_failed',
-            callId: item.callId,
-            capability: item.capability,
-            label: item.title,
-            ...(item.serverName ? { serverName: item.serverName } : {}),
-            ...(item.toolName ? { toolName: item.toolName } : {}),
-            summary: failedSummary,
-            status: 'failed',
-          });
-          queueToolResult(item.callId, item.name, outputContent);
+          attempt.failures += 1;
+          attempt.content = '';
+          attempt.unchangedCount = 0;
+          reportTool(item, 'failed', error?.toolTraceSummary || '能力调用失败，已交回模型处理');
+          queueToolResult(item.callId, item.name, safeToolFailure(error));
         }
       }
 
-      if (roundBlockedForFinalize) forceFinalAnswer = true;
+      forceFinalAnswer = stopBatch || (toolCalls === actionsBeforeTurn && !retrySelection);
     }
 
     throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);
@@ -1255,13 +924,11 @@ async function runAgentKernel({
       : cancelled
         ? abortError('任务已停止')
         : (error instanceof Error ? error : kernelError('任务失败，请稍后重试。', 'AGENT_FAILED', 502));
-    failActiveStep();
-    failTrace(cancelled ? 'cancelled' : 'failed');
-    emit({
-      type: cancelled ? 'cancelled' : 'failed',
-      summary: cancelled ? '任务已停止' : kernelFailureSummary(failure),
-      status: 'failed',
-    });
+    const summary = cancelled ? '任务已停止' : kernelFailureSummary(failure);
+    const steps = trace.steps.map(step => step.status === 'running' ? { ...step, status: 'failed', summary } : step);
+    trace = contract.normalizeTrace({ ...trace, steps, status: cancelled ? 'cancelled' : 'failed' });
+    publishTrace();
+    emit({ type: cancelled ? 'cancelled' : 'failed', summary, status: 'failed' });
     throw failure;
   } finally {
     clearTimeout(timeoutHandle);

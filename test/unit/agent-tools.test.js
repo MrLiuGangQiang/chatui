@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const contract = require('../../shared/agent-contract');
+const { runAgentKernel } = require('../../server/services/agent/kernel.service');
 const { createMcpToolAdapter, namespacedToolName, SELECT_SERVER_TOOL, mcpFailureFrom } = require('../../server/services/agent/tools/mcp.tool');
 const {
   validateImageRunArgs,
@@ -299,6 +300,38 @@ async function testMcpMultipleServersReplaceActiveBatchWhenSwitching() {
   descriptors = await adapter.listTools();
   assert.strictEqual(descriptors.length, 71);
   assert.ok(descriptors.some(item => item.name === 'mcp__orders__order_001'));
+}
+
+async function testAgentKernelReselectsMcpServerAfterSwitchingAway() {
+  const { request, adapter, service } = makeLargeMultiServerFixture();
+  const selections = ['orders', 'crm', 'orders'];
+  const result = await runAgentKernel({
+    request,
+    toolRuntime: adapter,
+    driver: {
+      createSession() {
+        return {
+          runTurn({ round, tools }) {
+            const server = selections[round - 1];
+            if (server) {
+              return { text: '', functionCalls: [{
+                callId: `select_${round}`, name: SELECT_SERVER_TOOL, arguments: JSON.stringify({ server_id: server }),
+              }] };
+            }
+            if (round === 4) {
+              const name = 'mcp__orders__order_001';
+              assert.ok(tools.some(item => item.name === name), 'returning to orders must restore its live tool batch');
+              assert.ok(!tools.some(item => item.name === 'mcp__crm__customer_001'));
+              return { text: '', functionCalls: [{ callId: 'order', name, arguments: '{}' }] };
+            }
+            return { text: '已查询订单', functionCalls: [] };
+          },
+        };
+      },
+    },
+  });
+  assert.strictEqual(result.toolCalls, 4);
+  assert.deepStrictEqual(service.calls.map(call => call.toolId), ['orders:order_001']);
 }
 
 async function testMcpRepeatSelectionOfActiveBatchReturnsGuidanceWithoutReset() {
@@ -791,6 +824,7 @@ module.exports = [
   testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhenOverBudget,
   testMcpSelectedServerToolsKeepGuidanceFirstAndMarkPollingTools,
   testMcpMultipleServersReplaceActiveBatchWhenSwitching,
+  testAgentKernelReselectsMcpServerAfterSwitchingAway,
   testMcpRepeatSelectionOfActiveBatchReturnsGuidanceWithoutReset,
   testMcpLargeSingleServerLoadsBatchesAcrossRounds,
   testMcpBatchRejectsInvalidCursorAndStaleTools,

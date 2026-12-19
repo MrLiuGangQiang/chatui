@@ -1023,18 +1023,6 @@ async function testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAns
     }),
   ].join('');
   const secondStream = [
-    sseEvent({ type: 'response.output_item.added', item: { id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '' } }),
-    sseEvent({ type: 'response.function_call_arguments.delta', item_id: 'fc_ready', delta: '{}' }),
-    sseEvent({ type: 'response.output_item.done', item: { id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '{}' } }),
-    sseEvent({
-      type: 'response.completed',
-      response: {
-        status: 'completed',
-        output: [{ id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '{}' }],
-      },
-    }),
-  ].join('');
-  const thirdStream = [
     sseEvent({ type: 'response.output_text.delta', delta: '最终回答。' }),
     sseEvent({
       type: 'response.completed',
@@ -1049,7 +1037,6 @@ async function testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAns
     upstreamFetch: mockUpstreamHandler([
       streamResponse(firstStream),
       streamResponse(secondStream),
-      streamResponse(thirdStream),
     ], calls),
   });
   const result = await runAgentKernel({
@@ -1081,21 +1068,19 @@ async function testAgentKernelWithResponsesDriverKeepsToolNarrationOutOfFinalAns
     onEvent: event => events.push(event),
   });
 
-  assert.strictEqual(calls.length, 3);
-  assert.strictEqual(calls[0].body.tool_choice, 'required');
-  assert.ok(calls[0].body.tools.some(tool => tool.name === contract.AGENT_READY_TOOL_NAME));
-  assert.strictEqual(calls[1].body.tool_choice, 'required');
-  assert.strictEqual(Object.hasOwn(calls[2].body, 'tools'), false, 'the final round must not offer tools');
-  assert.strictEqual(Object.hasOwn(calls[2].body, 'tool_choice'), false, 'the final round must not force a tool call');
-  assert.ok(calls[2].body.input[0].content.includes(AGENT_FINALIZE_NOTICE));
-  assert.ok(!calls[2].body.input.some(item => item.call_id === 'call_ready'), 'handoff calls must never be replayed upstream');
+  assert.strictEqual(calls.length, 2);
+  for (const { body } of calls) {
+    assert.ok(!Object.hasOwn(body, 'tool_choice'));
+    assert.deepStrictEqual(body.tools.map(tool => tool.name), ['mcp__orders__query']);
+  }
+  assert.ok(calls[1].body.input.some(item => item.type === 'function_call_output' && item.call_id === 'call_query'));
   assert.deepStrictEqual(
     events.filter(event => event.type === 'text_delta').map(event => event.delta),
     ['最终回答。'],
-    'only the dedicated final round may emit assistant body text',
+    'only a confirmed answer may emit assistant body text',
   );
   assert.strictEqual(result.text, '最终回答。');
-  assert.strictEqual(result.rounds, 3);
+  assert.strictEqual(result.rounds, 2);
   assert.strictEqual(result.toolCalls, 1);
   assert.strictEqual(result.trace.progressText, '我先查一下。');
 }
@@ -1212,15 +1197,8 @@ async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsml
       },
     }),
   ].join('');
-  const secondStream = sseEvent({
-    type: 'response.completed',
-    response: {
-      status: 'completed',
-      output: [{ id: 'fc_ready', type: 'function_call', call_id: 'call_ready', name: 'chatui_ready_to_answer', arguments: '{}' }],
-    },
-  });
   const rawDsml = '\n<｜DSML｜function_calls>\n<｜DSML｜invoke name="chatui_ready_to_answer">\n<｜DSML｜parameter name="prompt" string="true">cat</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>\n';
-  const thirdStream = [
+  const secondStream = [
     sseEvent({ type: 'response.output_text.delta', delta: rawDsml.slice(0, 4) }),
     sseEvent({ type: 'response.output_text.delta', delta: rawDsml.slice(4, 20) }),
     sseEvent({ type: 'response.output_text.delta', delta: rawDsml.slice(20) }),
@@ -1237,7 +1215,6 @@ async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsml
     upstreamFetch: mockUpstreamHandler([
       streamResponse(firstStream),
       streamResponse(secondStream),
-      streamResponse(thirdStream),
     ], calls),
   });
   const imageTool = {
@@ -1271,7 +1248,7 @@ async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsml
     onEvent: event => events.push(event),
   });
 
-  assert.strictEqual(calls.length, 3);
+  assert.strictEqual(calls.length, 2);
   assert.strictEqual(result.status, 'done');
   assert.strictEqual(result.text, '', 'a DSML-only final reply must not become user-visible text');
   assert.strictEqual(result.artifacts.length, 1);

@@ -95,19 +95,15 @@ async function testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot(
     createDriver: () => fakeDriver(async ({ onTextDelta, onReasoningDelta, functionOutputs, finalize, requireToolCall }) => {
       turn += 1;
       if (turn === 1) {
-        assert.strictEqual(requireToolCall, true);
+        assert.notStrictEqual(requireToolCall, true);
         onTextDelta('我先查一下。', { phase: 'commentary' });
         return { text: '我先查一下。', streamedText: true, functionCalls: [{ callId: 'call_1', name: 'mcp__orders__query', arguments: '{"id":"42"}' }] };
       }
-      if (turn === 2) {
-        assert.strictEqual(functionOutputs[0].callId, 'call_1');
-        assert.strictEqual(finalize, false);
-        return { text: '', streamedText: false, functionCalls: [{ callId: 'call_ready', name: contract.AGENT_READY_TOOL_NAME, arguments: '{}' }] };
-      }
-      assert.strictEqual(finalize, true);
+      assert.strictEqual(functionOutputs[0].callId, 'call_1');
+      assert.strictEqual(finalize, false);
       onReasoningDelta('已拿到结果。');
-      onTextDelta('订单');
-      onTextDelta('已经发货。');
+      onTextDelta('订单', { phase: 'final_answer' });
+      onTextDelta('已经发货。', { phase: 'final_answer' });
       return { text: '订单已经发货。', reasoning: '已拿到结果。', streamedText: true, streamedReasoning: true, functionCalls: [] };
     }),
     createRuntime: ({ artifacts }) => {
@@ -151,7 +147,7 @@ async function testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot(
     'tool-round narration must never enter the message body, even transiently',
   );
   assert.ok(liveProgress.every(text => !text.includes('订单')), 'final answer must never stream into the process card');
-  assert.ok(liveContents.includes('订单'), 'unphased final answer text must start streaming before the round completes');
+  assert.ok(liveContents.includes('订单'), 'explicit final answer text must start streaming before the round completes');
   assert.ok(
     liveStates.some(state => state.runningTool && state.content === ''),
     'tool-round narration must clear once the running tool trace appears',
@@ -162,7 +158,7 @@ async function testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot(
     'tool-round narration must not remain concatenated with the final answer',
   );
   assert.strictEqual(result.data.choices[0].message.reasoning_content, '已拿到结果。');
-  assert.strictEqual(result.rounds, 3, 'the final answer must come from the dedicated tool-free round');
+  assert.strictEqual(result.rounds, 2, 'one lookup and its answer need no separate handoff');
   assert.strictEqual(result.toolCalls, 1);
   assert.strictEqual(result.agentTrace.status, 'ready');
   assert.strictEqual(result.agentTrace.progressText, '我先查一下。');

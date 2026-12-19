@@ -95,6 +95,88 @@ async function testAgentKernelStreamsDirectAnswerWithoutExtraRound() {
   assert.ok(traces.length > 0);
 }
 
+async function testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff() {
+  const events = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, onTextDelta }) => {
+      assert.strictEqual(round, 1, 'a complete text response must not be generated again');
+      onTextDelta('最终');
+      onTextDelta('回答');
+      return { text: '最终回答', streamedText: true, functionCalls: [] };
+    }),
+    toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('no tool needed') },
+    onTrace: trace => events.push(trace),
+  });
+  assert.strictEqual(result.text, '最终回答');
+  assert.strictEqual(result.toolCalls, 0);
+  assert.ok(events.every(trace => !trace.progressText), 'the answer must not be duplicated in the process card');
+}
+
+async function testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate() {
+  const deltas = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ onTextDelta }) => {
+      onTextDelta('前缀');
+      onTextDelta('后缀', { phase: 'final_answer' });
+      return { text: '前缀后缀', streamedText: true, functionCalls: [] };
+    }),
+    toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('no tool needed') },
+    onEvent: event => { if (event.type === 'text_delta') deltas.push(event.delta); },
+  });
+  assert.strictEqual(result.text, '前缀后缀');
+  assert.strictEqual(deltas.join(''), result.text);
+}
+
+async function testAgentKernelTimeoutStopsDependentWriteInTheSameBatch() {
+  const executed = [];
+  await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, finalize, functionOutputs }) => {
+      if (round === 1) return { text: '', functionCalls: [toolCall('read', 'lookup'), toolCall('write', 'update')] };
+      assert.strictEqual(finalize, true);
+      assert.strictEqual(JSON.parse(functionOutputs[1].output).error.code, 'AGENT_TOOL_LOOP_STOPPED');
+      return { text: '查询超时，未执行更新', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup'), tool('update', { risk: 'write' })],
+      execute({ name }) {
+        executed.push(name);
+        throw Object.assign(new Error('timeout'), { code: 'PLUGIN_TIMEOUT' });
+      },
+    },
+  });
+  assert.deepStrictEqual(executed, ['lookup']);
+}
+
+async function testAgentKernelTimesOutPollingOnceWithoutWaitingAgainOrBlockingOtherTasks() {
+  const polled = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs }) => {
+      const poll = (id, waitSeconds) => toolCall('poll_' + round + id, 'progress', { taskId: id, waitSeconds });
+      if (round === 1) return { text: '', functionCalls: [poll('a', 45), poll('b', 30)] };
+      if (round === 2) return { text: '', functionCalls: [poll('a', 30), poll('b', 45)] };
+      assert.strictEqual(JSON.parse(functionOutputs[0].output).ok, false);
+      assert.strictEqual(functionOutputs[1].output, 'done');
+      return { text: 'A 超时，B 已完成', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('progress', { repeatPolicy: 'polling', inputSchema: {
+        type: 'object', properties: { taskId: { type: 'string' }, waitSeconds: { type: 'integer' } },
+      } })],
+      execute({ args }) {
+        polled.push(args.taskId);
+        if (args.taskId === 'a') throw Object.assign(new Error('timeout'), { code: 'PLUGIN_TIMEOUT' });
+        return args.waitSeconds === 45 ? 'done' : 'pending';
+      },
+    },
+  });
+  assert.deepStrictEqual(polled, ['a', 'b', 'b']);
+  assert.strictEqual(result.trace.steps.filter(step => step.status === 'failed').length, 1);
+}
+
 async function testAgentKernelLoopsThroughToolCallsAndFeedsOutputsBack() {
   const calls = [];
   const executions = [];
@@ -194,161 +276,73 @@ async function testAgentKernelDropsToolRoundTextFromFinalReply() {
   assert.ok(!result.trace.progressText.includes('最终'), 'final answer text must not be stored as process narration');
 }
 
-async function testAgentKernelKeepsUnphasedToolPhaseTextInCardAndStreamsDedicatedFinalRound() {
+async function testAgentKernelClassifiesUnphasedTextByCompletedFunctionCalls() {
   const events = [];
   const traces = [];
-  const progressAfterPreamble = [];
-  const bodyTextCounts = [];
-  let turn = 0;
   const result = await runAgentKernel({
-    request: makeRequest({ messages: [{ role: 'user', content: '查一下这几张单的创建人' }] }),
-    driver: fakeDriver(async input => {
-      turn += 1;
-      if (input.finalize !== true) {
-        assert.strictEqual(input.requireToolCall, true, 'tool phases must require a tool decision');
-        assert.ok(
-          input.tools.some(item => item.name === 'chatui_ready_to_answer'),
-          'tool phases must offer the final-answer handoff tool',
-        );
+    request: makeRequest(),
+    driver: fakeDriver(({ round, tools, onTextDelta, functionOutputs, requireToolCall }) => {
+      assert.notStrictEqual(requireToolCall, true);
+      assert.deepStrictEqual(tools.map(item => item.name), ['lookup']);
+      if (round === 1) {
+        onTextDelta('我先查询。');
+        assert.ok(!events.some(event => event.type === 'text_delta'));
+        return { text: '我先查询。', streamedText: true, functionCalls: [toolCall('query', 'lookup')] };
       }
-      if (turn === 1) {
-        input.onTextDelta('我先查一下这几张单的创建人信息。');
-        progressAfterPreamble.push(traces.at(-1)?.progressText || '');
-        bodyTextCounts.push(events.filter(event => event.type === 'text_delta').length);
-        return {
-          text: '我先查一下这几张单的创建人信息。',
-          streamedText: true,
-          functionCalls: [{ callId: 'call_query', name: 'mcp__authinex__query_tickets', arguments: '{}' }],
-        };
-      }
-      if (turn === 2) {
-        return {
-          text: '',
-          streamedText: false,
-          functionCalls: [{ callId: 'call_ready', name: 'chatui_ready_to_answer', arguments: '{}' }],
-        };
-      }
-      assert.strictEqual(input.finalize, true, 'the final answer must be produced in a tool-free round');
-      assert.strictEqual(input.tools.length, 0, 'the final answer round must not offer tools');
-      input.onTextDelta('两张相关单的提单人信息如下。');
-      bodyTextCounts.push(events.filter(event => event.type === 'text_delta').length);
-      return { text: '两张相关单的提单人信息如下。', streamedText: true, functionCalls: [] };
+      assert.strictEqual(functionOutputs[0].output, 'found');
+      assert.strictEqual(traces.at(-1).progressText, '我先查询。');
+      onTextDelta('已查到。');
+      return { text: '已查到。', streamedText: true, functionCalls: [] };
     }),
-    toolRuntime: {
-      listTools() { return [tool('mcp__authinex__query_tickets')]; },
-      async execute() {
-        return { content: '[]', display: { capability: 'mcp', label: '查询工单', summary: '已完成能力调用：查询工单' } };
-      },
-    },
+    toolRuntime: { listTools: () => [tool('lookup')], execute: () => 'found' },
     onEvent: event => events.push(event),
     onTrace: trace => traces.push(trace),
   });
+  assert.strictEqual(result.text, '已查到。');
+  assert.strictEqual(result.rounds, 2);
+  assert.strictEqual(result.toolCalls, 1);
+  assert.strictEqual(result.trace.progressText, '我先查询。');
+  assert.ok(!traces.some(trace => trace.progressText?.includes('已查到')));
+  assert.deepStrictEqual(events.filter(event => event.type === 'text_delta').map(event => event.delta), ['已查到。']);
+}
 
-  assert.strictEqual(result.text, '两张相关单的提单人信息如下。');
-  assert.strictEqual(result.rounds, 3);
-  assert.strictEqual(result.toolCalls, 1, 'the handoff tool must not count as a real tool call');
-  assert.deepStrictEqual(bodyTextCounts, [0, 1], 'tool-phase narration must never reach the message body');
-  assert.ok(progressAfterPreamble[0].includes('我先查一下'), 'tool-phase narration must stay in the process card');
-  assert.strictEqual(result.trace.progressText, '我先查一下这几张单的创建人信息。');
-  assert.deepStrictEqual(
-    events.filter(event => event.type === 'text_delta').map(event => event.delta),
-    ['两张相关单的提单人信息如下。'],
-    'only the dedicated final round may emit body text',
-  );
-}
-async function testAgentKernelForcesFinalRoundWhenToolPhaseReturnsOnlyText() {
-  const events = [];
-  let turn = 0;
-  const result = await runAgentKernel({
+async function testAgentKernelRejectsUnofferedHandoffBeforeExecutingOtherCalls() {
+  await assert.rejects(runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(async input => {
-      turn += 1;
-      if (turn === 1) {
-        input.onTextDelta('我先查一下。');
-        return { text: '我先查一下。', streamedText: true, functionCalls: [] };
-      }
-      assert.strictEqual(input.finalize, true);
-      input.onTextDelta('最终回答。');
-      return { text: '最终回答。', streamedText: true, functionCalls: [] };
-    }),
-    toolRuntime: {
-      listTools() { return [tool('mcp__x__search')]; },
-      async execute() { throw new Error('no tools should run'); },
-    },
-    onEvent: event => events.push(event),
-  });
-  assert.strictEqual(result.text, '最终回答。');
-  assert.strictEqual(result.trace.progressText, '我先查一下。');
-  assert.deepStrictEqual(
-    events.filter(event => event.type === 'text_delta').map(event => event.delta),
-    ['最终回答。'],
-    'text returned in a tool phase must not stream into the message body',
-  );
+    driver: fakeDriver(() => ({ text: '', functionCalls: [
+      toolCall('first', 'lookup'), toolCall('ready', contract.AGENT_READY_TOOL_NAME),
+    ] })),
+    toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('invalid batch') },
+  }), { code: 'AGENT_TOOL_NOT_FOUND' });
 }
-async function testAgentKernelRetriesToolRoundWithoutRequiredToolChoice() {
-  const events = [];
-  const choices = [];
-  const result = await runAgentKernel({
+
+async function testAgentKernelDoesNotRetryAnUnsupportedToolRequest() {
+  let requests = 0;
+  await assert.rejects(runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(async input => {
-      choices.push(input.requireToolCall);
-      if (input.requireToolCall === true) {
-        const error = new Error('tool_choice required is unsupported');
-        error.code = 'AGENT_TOOL_CHOICE_UNSUPPORTED';
-        throw error;
-      }
-      if (input.finalize === true) {
-        input.onTextDelta('最终回答。');
-        return { text: '最终回答。', streamedText: true, functionCalls: [] };
-      }
-      if (input.round === 1) return { text: '', functionCalls: [toolCall('search', 'mcp__x__search')] };
-      assert.strictEqual(input.functionOutputs[0].output, 'found');
-      return {
-        text: '',
-        streamedText: false,
-        functionCalls: [{ callId: 'call_ready', name: 'chatui_ready_to_answer', arguments: '{}' }],
-      };
+    driver: fakeDriver(({ requireToolCall }) => {
+      requests += 1;
+      assert.notStrictEqual(requireToolCall, true);
+      throw Object.assign(new Error('unsupported'), { code: 'AGENT_TOOL_CHOICE_UNSUPPORTED' });
     }),
-    toolRuntime: {
-      listTools() { return [tool('mcp__x__search')]; },
-      execute: () => 'found',
-    },
-    onEvent: event => events.push(event),
-  });
-  assert.deepStrictEqual(choices, [true, false, false, false], 'a rejected tool_choice must not be probed again in the same run');
-  assert.strictEqual(result.text, '最终回答。');
-  assert.deepStrictEqual(
-    events.filter(event => event.type === 'text_delta').map(event => event.delta),
-    ['最终回答。'],
-  );
+    toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('no tools') },
+  }), { code: 'AGENT_TOOL_CHOICE_UNSUPPORTED' });
+  assert.strictEqual(requests, 1);
 }
 
 async function testAgentKernelPreservesLargeUnphasedFinalTextInToolCapableRound() {
   const largeText = 'a'.repeat(300 * 1024);
-  let turn = 0;
   const result = await runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(async input => {
-      turn += 1;
-      if (turn === 1) {
-        return {
-          text: '',
-          streamedText: false,
-          functionCalls: [{ callId: 'call_ready', name: 'chatui_ready_to_answer', arguments: '{}' }],
-        };
-      }
-      assert.strictEqual(input.finalize, true);
-      input.onTextDelta(largeText);
+    driver: fakeDriver(({ onTextDelta }) => {
+      onTextDelta(largeText);
       return { text: largeText, functionCalls: [], streamedText: true };
     }),
-    toolRuntime: {
-      listTools() { return [tool('mcp__x__search')]; },
-      async execute() { throw new Error('no tools'); },
-    },
-    onEvent: () => {},
+    toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('no tools') },
   });
-  assert.strictEqual(result.text.length, largeText.length, 'large final answers must not be truncated by tool-phase limits');
+  assert.strictEqual(result.rounds, 1);
   assert.strictEqual(result.text, largeText);
+  assert.strictEqual(result.trace.progressText, undefined);
 }
 
 async function testAgentKernelStreamsUnphasedFinalAnswerWhenNoToolsAreOffered() {
@@ -646,7 +640,8 @@ async function testAgentKernelReservesTheFinalAnswerWithinBothBudgets() {
       driver: fakeDriver(({ round, tools, providerTools, finalize, requireToolCall, functionOutputs }) => {
         if (round === 1) return { text: '', functionCalls: [toolCall('query', 'lookup')] };
         assert.strictEqual(finalize, true);
-        assert.deepStrictEqual([tools, providerTools, requireToolCall], [[], [], false]);
+        assert.deepStrictEqual([tools, providerTools], [[], []]);
+        assert.notStrictEqual(requireToolCall, true);
         assert.strictEqual(functionOutputs[0].output, 'found');
         return { text: '已查到', functionCalls: [] };
       }),
@@ -995,7 +990,7 @@ async function testAgentKernelAllowsSameToolWithDistinctArgumentsBeyondLegacyRou
       }
       assert.strictEqual(input.finalize, false, 'the answer after repeated same-tool calls must still be a normal tool-capable turn');
       assert.ok(input.tools.some(item => item.name === 'search_java'), 'the real tool must remain available until the model answers normally');
-      assert.ok(input.tools.some(item => item.name === contract.AGENT_READY_TOOL_NAME), 'tool phases must also offer the final-answer handoff');
+      assert.deepStrictEqual(input.tools.map(item => item.name), ['search_java']);
       finalized = true;
       return { text: '已基于六次检索回答。', functionCalls: [] };
     }),
@@ -1086,9 +1081,9 @@ async function testAgentKernelBoundsPollingPerTaskEvenWhenInterleaved() {
   await runAgentKernel({
     request: makeRequest(),
     driver: fakeDriver(({ round, functionOutputs, finalize }) => {
-      if (round <= 3) return { text: '', functionCalls: ['a', 'b'].map(task => toolCall(`${task}_${round}`, 'poll', { task })) };
+      if (round <= 2) return { text: '', functionCalls: ['a', 'b'].map(task => toolCall(`${task}_${round}`, 'poll', { task })) };
       assert.strictEqual(finalize, true);
-      assert.ok(functionOutputs.every(item => JSON.parse(item.output).error.code === 'AGENT_TOOL_NO_PROGRESS'));
+      assert.ok(functionOutputs.every(item => item.output.includes('不要继续轮询')));
       return { text: '任务仍在处理中', functionCalls: [] };
     }),
     toolRuntime: {
@@ -1130,10 +1125,10 @@ async function testAgentKernelStopsPollingToolAfterUnchangedResults() {
     request: makeRequest({ messages: [{ role: 'user', content: '查任务状态' }] }),
     driver: fakeDriver(async input => {
       turn += 1;
-      if (turn <= MAX_UNCHANGED_TOOL_RESULTS + 1) {
+      if (turn <= MAX_UNCHANGED_TOOL_RESULTS) {
         return {
           text: '',
-          functionCalls: [{ callId: 'poll_' + turn, name: 'task_status', arguments: '{"taskId":"ask:1","waitSeconds":45}' }],
+          functionCalls: [{ callId: 'poll_' + turn, name: 'task_status', arguments: JSON.stringify({ taskId: 'ask:1', waitSeconds: turn === 1 ? 45 : 30 }) }],
         };
       }
       assert.strictEqual(input.finalize, true);
@@ -1163,7 +1158,7 @@ async function testAgentKernelStopsPollingToolAfterUnchangedResults() {
   assert.strictEqual(finalized, true);
   assert.strictEqual(result.toolCalls, MAX_UNCHANGED_TOOL_RESULTS);
   assert.strictEqual(executions, MAX_UNCHANGED_TOOL_RESULTS);
-  assert.strictEqual(result.rounds, MAX_UNCHANGED_TOOL_RESULTS + 2);
+  assert.strictEqual(result.rounds, MAX_UNCHANGED_TOOL_RESULTS + 1);
   assert.strictEqual(result.text, '任务仍在处理中。');
 }
 
@@ -1399,6 +1394,7 @@ async function testAgentKernelToolTimeoutReturnsNonFatalFailureToModel() {
       if (turn === 1) {
         return { text: '', functionCalls: [{ callId: 'slow_1', name: 'slow_tool', arguments: '{}' }] };
       }
+      assert.strictEqual(input.finalize, true, 'do not ask for another tool decision after a timeout');
       secondOutputs = input.functionOutputs;
       return { text: '工具超时后已改为说明当前情况。', functionCalls: [] };
     }),
@@ -1528,12 +1524,16 @@ async function testAgentKernelAllowsEmptyFinalTextOnlyWhenArtifactsExist() {
 }
 
 module.exports = [
+  testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff,
+  testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate,
+  testAgentKernelTimeoutStopsDependentWriteInTheSameBatch,
+  testAgentKernelTimesOutPollingOnceWithoutWaitingAgainOrBlockingOtherTasks,
   testAgentKernelStreamsDirectAnswerWithoutExtraRound,
   testAgentKernelLoopsThroughToolCallsAndFeedsOutputsBack,
   testAgentKernelDropsToolRoundTextFromFinalReply,
-  testAgentKernelKeepsUnphasedToolPhaseTextInCardAndStreamsDedicatedFinalRound,
-  testAgentKernelForcesFinalRoundWhenToolPhaseReturnsOnlyText,
-  testAgentKernelRetriesToolRoundWithoutRequiredToolChoice,
+  testAgentKernelClassifiesUnphasedTextByCompletedFunctionCalls,
+  testAgentKernelRejectsUnofferedHandoffBeforeExecutingOtherCalls,
+  testAgentKernelDoesNotRetryAnUnsupportedToolRequest,
   testAgentKernelPreservesLargeUnphasedFinalTextInToolCapableRound,
   testAgentKernelStreamsUnphasedFinalAnswerWhenNoToolsAreOffered,
   testAgentKernelRoutesExplicitCommentaryIntoProcessTrace,

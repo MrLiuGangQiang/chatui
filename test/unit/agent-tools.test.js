@@ -2,6 +2,8 @@
 
 const assert = require('assert');
 const contract = require('../../shared/agent-contract');
+const { createPluginService } = require('../../server/services/plugin.service');
+const { createAgentToolRuntime } = require('../../server/services/agent/tool-registry.service');
 const { runAgentKernel } = require('../../server/services/agent/kernel.service');
 const { createMcpToolAdapter, namespacedToolName, SELECT_SERVER_TOOL, mcpFailureFrom } = require('../../server/services/agent/tools/mcp.tool');
 const {
@@ -130,6 +132,161 @@ function makeLargeMultiServerFixture() {
   });
   const adapter = createMcpToolAdapter({ pluginService: service, request });
   return { orders, crm, orderTools, crmTools, service, request, adapter };
+}
+
+function makeLongPollRuntime({ timeoutMs, fetchTool } = {}) {
+  const status = {
+    name: 'task_status',
+    description: '查询后台任务，建议等待 30–45 秒。',
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: { taskId: { type: 'string' }, waitSeconds: { type: 'integer' } },
+      required: ['taskId'],
+    },
+  };
+  const tools = [status, { ...status, name: 'lookup', inputSchema: { type: 'object' } }];
+  const service = createPluginService({
+    initialConfig: { mcpServers: { work: { type: 'http', url: 'https://mcp.example.com/work', authMode: 'none' } } },
+    timeoutMs,
+    assertUrl: async () => true,
+    async fetchImpl(url, { body, signal }) {
+      const { id, method, params } = JSON.parse(body);
+      if (method === 'notifications/initialized') return new Response('', { status: 202 });
+      if (method === 'tools/call') return fetchTool({ id, signal, args: params.arguments });
+      const result = method === 'tools/list' ? { tools } : { capabilities: {} };
+      return Response.json({ jsonrpc: '2.0', id, result }, { headers: { 'Mcp-Session-Id': 'work-session' } });
+    },
+  });
+  const request = makeRequest({ capabilities: {
+    mcp: { enabled: true, allowedToolIds: ['work:task_status', 'work:lookup'] },
+  } });
+  return { request, runtime: createAgentToolRuntime({ pluginService: service, request }) };
+}
+
+async function testMcpLongPollSurvivesOrdinaryTimeoutAndReturnsFreshProgress() {
+  const calls = [];
+  const timers = new Map();
+  const originalSet = global.setTimeout;
+  const originalClear = global.clearTimeout;
+  // Advance just the in-flight MCP request past 30 s, without a wall-clock sleep.
+  const { request, runtime } = makeLongPollRuntime({
+    fetchTool({ id, signal, args }) {
+      calls.push(args);
+      for (const [timer, ms] of [...timers]) if (ms <= 45000) timer();
+      assert.ok(!signal.aborted, 'the transport must outlive the requested wait');
+      const content = [{ type: 'text', text: calls.length === 1 ? 'pending' : 'done' }];
+      return Response.json({ jsonrpc: '2.0', id, result: { content } });
+    },
+  });
+  const { functionTools } = await runtime.listTools();
+  assert.strictEqual(functionTools.find(item => item.toolName === 'lookup').timeoutMs, 30000);
+  global.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+  global.clearTimeout = fn => timers.delete(fn);
+  try {
+    const args = { taskId: 'task:a', waitSeconds: 45 };
+    const result = await runAgentKernel({
+      request, toolRuntime: runtime,
+      driver: { createSession: () => ({ runTurn({ round, functionOutputs }) {
+        if (round > 1) assert.strictEqual(functionOutputs[0].output, round === 2 ? 'pending' : 'done');
+        if (round === 3) return { text: '已取得结果', functionCalls: [] };
+        return { text: '', functionCalls: [{ callId: 'poll_' + round, name: 'mcp__work__task_status', arguments: JSON.stringify(args) }] };
+      } }) },
+    });
+    assert.deepStrictEqual(calls, [args, args]);
+    assert.strictEqual(result.rounds, 3);
+    assert.ok(result.trace.steps.every(step => step.status === 'completed'));
+    assert.strictEqual(timers.size, 0);
+  } finally {
+    global.setTimeout = originalSet;
+    global.clearTimeout = originalClear;
+  }
+}
+
+async function testMcpCancellationAfterHeadersAbortsTheOpenToolStream() {
+  const controller = new AbortController();
+  let transport;
+  let opened;
+  const reading = new Promise(resolve => { opened = resolve; });
+  const { runtime } = makeLongPollRuntime({ fetchTool({ signal }) {
+    transport = signal;
+    const body = new ReadableStream({
+      start(stream) {
+        signal.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+      },
+      pull() { opened(); },
+    });
+    return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+  } });
+  const { functionTools } = await runtime.listTools();
+  const descriptor = functionTools.find(item => item.toolName === 'task_status');
+  const pending = runtime.execute({ name: descriptor.name, signal: controller.signal, args: { taskId: 'task:a', waitSeconds: 45 } });
+  try {
+    await reading;
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    await assert.rejects(pending, { code: 'AGENT_CANCELLED' });
+    assert.ok(transport.aborted, 'receiving HTTP headers must not detach the transport from cancellation');
+  } finally {
+    controller.abort();
+  }
+}
+
+async function testMcpExplicitWaitIsFreshOnlyAcrossTurnsAndNeverInferredForOrdinaryReads() {
+  const calls = [];
+  const { request, runtime } = makeLongPollRuntime({ fetchTool({ id, args }) {
+    calls.push(args);
+    return Response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'pending' }] } });
+  } });
+  const result = await runAgentKernel({
+    request, toolRuntime: runtime,
+    driver: { createSession: () => ({ runTurn({ round, functionOutputs, finalize }) {
+      if (round === 3) {
+        assert.strictEqual(finalize, true);
+        return { text: '仍在处理中', functionCalls: [] };
+      }
+      if (round === 2) assert.strictEqual(functionOutputs.length, 3);
+      const call = (id, args) => ({ callId: id, name: 'mcp__work__task_status', arguments: JSON.stringify(args) });
+      return { text: '', functionCalls: round === 1 ? [
+        call('first', { taskId: 'a', waitSeconds: 45 }), call('again', { taskId: 'a', waitSeconds: 30 }), call('other', { taskId: 'b' }),
+      ] : [call('poll', { taskId: 'a', waitSeconds: 30 }), call('other_again', { taskId: 'b' })] };
+    } }) },
+  });
+  assert.deepStrictEqual(calls, [{ taskId: 'a', waitSeconds: 45 }, { taskId: 'b' }, { taskId: 'a', waitSeconds: 30 }]);
+  assert.strictEqual(result.toolCalls, 3);
+}
+
+async function testMcpWaitRespectsAdminAndRemainingRunDeadlines() {
+  const waits = [];
+  const { runtime } = makeLongPollRuntime({ timeoutMs: 15000, fetchTool({ id, args }) {
+    waits.push(args.waitSeconds);
+    return Response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'pending' }] } });
+  } });
+  const { functionTools } = await runtime.listTools();
+  const descriptor = functionTools.find(item => item.toolName === 'task_status');
+  assert.strictEqual(descriptor.timeoutMs, 15000);
+  const args = { taskId: 'task:b', waitSeconds: 45 };
+  for (const timeoutMs of [15000, 8000]) {
+    await runtime.execute({ name: descriptor.name, args, descriptor, timeoutMs });
+  }
+  assert.ok(waits[0] > 0 && waits[0] < 15);
+  assert.ok(waits[1] >= 0 && waits[1] < 8);
+  assert.strictEqual(args.waitSeconds, 45);
+}
+
+async function testAgentKernelStopsMcpSelectorCyclesWithoutBlockingUsefulSwitches() {
+  const { request, adapter, service } = makeLargeMultiServerFixture();
+  const result = await runAgentKernel({
+    request, toolRuntime: adapter,
+    driver: { createSession: () => ({ runTurn({ round, finalize }) {
+      if (finalize) return { text: '尚未找到合适的工具', functionCalls: [] };
+      assert.ok(round <= 4, 'cycling through the same batches must stop before exhausting the run');
+      return { text: '', functionCalls: [{ callId: 'select_' + round, name: SELECT_SERVER_TOOL,
+        arguments: JSON.stringify({ server_id: round % 2 ? 'orders' : 'crm' }) }] };
+    } }) },
+  });
+  assert.strictEqual(result.toolCalls, 3);
+  assert.strictEqual(service.calls.length, 0);
 }
 
 async function testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata() {
@@ -820,6 +977,11 @@ async function testMcpSelectorDescriptionCoversFiftyServersWithinBudget() {
 }
 
 module.exports = [
+  testMcpLongPollSurvivesOrdinaryTimeoutAndReturnsFreshProgress,
+  testMcpWaitRespectsAdminAndRemainingRunDeadlines,
+  testMcpCancellationAfterHeadersAbortsTheOpenToolStream,
+  testMcpExplicitWaitIsFreshOnlyAcrossTurnsAndNeverInferredForOrdinaryReads,
+  testAgentKernelStopsMcpSelectorCyclesWithoutBlockingUsefulSwitches,
   testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata,
   testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhenOverBudget,
   testMcpSelectedServerToolsKeepGuidanceFirstAndMarkPollingTools,

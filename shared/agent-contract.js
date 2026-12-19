@@ -18,6 +18,8 @@
   const AGENT_MCP_TOOL_BATCH_SIZE = 128;
   const AGENT_READY_TOOL_NAME = 'chatui_ready_to_answer';
   const AGENT_MCP_TOOLS_PER_TURN = 128;
+  const AGENT_MCP_TIMEOUT_DEFAULT_MS = 30 * 1000;
+  const AGENT_MCP_TIMEOUT_MAX_MS = 120 * 1000;
   const AGENT_TOOL_DEFINITION_BUDGET = 512 * 1024;
   const AGENT_TOOL_OUTPUT_BUDGET = 512 * 1024;
   const AGENT_TOOL_RESULT_CONTEXT_BUDGET = 512 * 1024;
@@ -135,6 +137,12 @@
       bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
     }
     return bytes;
+  }
+
+  // An optional wait is a transport control only for read-only tools that declare it.
+  function supportsMcpWait(tool) {
+    return tool?.risk === 'read' && tool.inputSchema?.properties?.waitSeconds?.type === 'integer'
+      && !tool.inputSchema.required?.includes('waitSeconds');
   }
 
   function assertAgentToolDescriptor(descriptor) {
@@ -646,6 +654,8 @@
     AGENT_MAX_TOOL_ACTIONS,
     AGENT_MCP_TOOL_BATCH_SIZE,
     AGENT_MCP_TOOLS_PER_TURN,
+    AGENT_MCP_TIMEOUT_DEFAULT_MS,
+    AGENT_MCP_TIMEOUT_MAX_MS,
     AGENT_TOOL_DEFINITION_BUDGET,
     AGENT_TOOL_OUTPUT_BUDGET,
     AGENT_TOOL_RESULT_CONTEXT_BUDGET,
@@ -675,6 +685,7 @@
     parseHistoryResourceMarker,
     normalizeMode,
     utf8ByteLength,
+    supportsMcpWait,
     assertAgentToolDescriptor,
     serializedResponsesTool,
     responsesToolsByteLength,

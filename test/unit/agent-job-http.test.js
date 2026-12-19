@@ -188,7 +188,8 @@ async function testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt() {
     assert.strictEqual(job.request, null);
     assert.deepStrictEqual(job.resources, []);
     assert.ok(job.agentTrace.steps.some(step => step.label === '生成图片'));
-    assert.ok(upstreamCalls.some(url => url.endsWith('/images/generations')));
+    assert.strictEqual(responseTurn, 2, 'a completed image answer must not be generated a second time');
+    assert.strictEqual(upstreamCalls.filter(url => url.endsWith('/images/generations')).length, 1);
 
     const fetched = await request(port, `/api/agent-jobs/${jobId}`, { headers: { Cookie: cookie } });
     assert.strictEqual(fetched.status, 200);

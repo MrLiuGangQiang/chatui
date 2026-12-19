@@ -93,6 +93,7 @@ function createAgentToolRuntime({
         name,
         args: call.args,
         signal: call.signal,
+        timeoutMs: call.timeoutMs,
         request: call.request,
         round: call.round,
       });

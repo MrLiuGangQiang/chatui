@@ -8,12 +8,6 @@ const MAX_TOOL_DEFINITION_BYTES = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_IDENTICAL_TOOL_CALLS = 2;
 const MAX_UNCHANGED_TOOL_RESULTS = 2;
 const { AGENT_READY_TOOL_NAME } = contract;
-const AGENT_READY_TOOL_DESCRIPTOR = Object.freeze({
-  name: AGENT_READY_TOOL_NAME,
-  title: '准备最终回答',
-  description: '无需继续调用工具时单独调用，不附带正文。下一轮将根据已有证据回答，并明确说明尚未核实的部分。',
-  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-});
 
 function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -375,17 +369,24 @@ function prepareToolCalls(calls, offeredTools, seenCallIds) {
     if (!parsed.ok) {
       throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_INVALID_TOOL_ARGUMENTS', 400);
     }
-    if (name === AGENT_READY_TOOL_NAME) continue;
+    const reusable = descriptor.risk === 'read' && descriptor.effect === 'none' && descriptor.cachePolicy === 'reuse';
+    const polling = reusable && descriptor.repeatPolicy === 'polling';
+    // A requested blocking read needs a fresh result, not a cached snapshot.
+    // Waiting changes latency, not the identity of the task being read.
+    const waitable = reusable && (polling || descriptor.source === 'mcp') && contract.supportsMcpWait(descriptor);
+    const { waitSeconds, ...target } = parsed.value;
+    const hasWait = waitable && Number.isSafeInteger(waitSeconds) && waitSeconds >= 0;
+    const identity = hasWait ? target : parsed.value;
     if (prepared.length >= contract.AGENT_MAX_TOOL_CALLS) throw toolLimitError();
     prepared.push({
       name,
       callId,
       descriptor,
       args: parsed.value,
-      duplicateKey: `${name}:${stableStringify(parsed.value)}`,
-      reusable: descriptor.risk === 'read' && descriptor.effect === 'none' && descriptor.cachePolicy === 'reuse',
+      duplicateKey: `${name}:${stableStringify(identity)}`,
+      reusable,
       selector: descriptor.stage === 'select_capability',
-      polling: descriptor.repeatPolicy === 'polling',
+      freshRead: polling || (hasWait && waitSeconds > 0 && !descriptor.repeatPolicy),
     });
   }
   return prepared;
@@ -477,6 +478,8 @@ async function runAgentKernel({
 
   const artifacts = [];
   const callAttempts = new Map();
+  const selectionTransitions = new Set();
+  let lastSelection = '';
   const seenCallIds = new Set();
   const nativeSteps = new Map();
   const toolResultHistory = [];
@@ -496,11 +499,9 @@ async function runAgentKernel({
   let understandingCompleted = false;
   let hasToolActivity = false;
   let forceFinalAnswer = false;
-  let supportsRequiredChoice = true;
-  let roundHasOutput = false;
   let roundEmittedText = '';
   let webSearchOfferedThisRound = false;
-  let roundOfferedTools = false;
+  let textMode = 'stream';
   let processHistoryText = '';
   let roundCommentaryText = '';
   const maxProcessText = contract.AGENT_MAX_TRACE_PROGRESS_TEXT;
@@ -541,7 +542,7 @@ async function runAgentKernel({
     publishTrace();
   };
   const commitRoundCommentary = (toolTurn = null) => {
-    const text = toolTurn && !toolTurn.streamedText ? toolTurn.text : '';
+    const text = toolTurn?.text || '';
     const appendText = Boolean(text.trim()) && !roundCommentaryText.includes(text.trim());
     if (!roundCommentaryText && !appendText) return;
     processHistoryText = appendProcessSegment(processHistoryText, roundCommentaryText);
@@ -652,11 +653,7 @@ async function runAgentKernel({
     return finalResult;
   };
 
-  const acceptDriverOutput = () => {
-    if (effectiveSignal.aborted || trace.status !== 'running') return false;
-    roundHasOutput = true;
-    return true;
-  };
+  const acceptDriverOutput = () => !effectiveSignal.aborted && trace.status === 'running';
   const sessionOptions = {
     request,
     signal: effectiveSignal,
@@ -664,13 +661,15 @@ async function runAgentKernel({
       if (!delta || !acceptDriverOutput()) return;
       const value = String(delta);
       const phase = String(meta?.phase || '').trim().toLowerCase();
-      if (phase === 'final_answer' || (phase !== 'commentary' && !roundOfferedTools)) {
-        emitTextDelta(value);
+      if (phase === 'commentary') {
+        roundCommentaryText = clipProcessText(roundCommentaryText + value);
+        publishProcessProgress();
         return;
       }
-      // Unphased text in a tool-capable round may still precede a function call.
-      roundCommentaryText = clipProcessText(`${roundCommentaryText}${value}`);
-      publishProcessProgress();
+      // When local calls are possible, only the completed response disambiguates
+      // unphased text. The driver already holds it, including any source links.
+      if (textMode === 'undecided') textMode = phase === 'final_answer' ? 'stream' : 'defer';
+      if (textMode === 'stream') emitTextDelta(value);
     },
     onReasoningDelta: delta => {
       if (!delta || !acceptDriverOutput()) return;
@@ -695,10 +694,8 @@ async function runAgentKernel({
       const actionsBeforeTurn = toolCalls;
       // Never offer an action if there is no budget to execute it and return its result.
       forceFinalAnswer ||= round === maxModelRounds || toolCalls >= maxToolActions;
-      roundHasOutput = false;
       roundEmittedText = '';
       roundCommentaryText = '';
-      roundOfferedTools = false;
       const roundTools = forceFinalAnswer
         ? { functionTools: [], providerTools: [] }
         : normalizeRoundTools(await waitWithAbort(() => toolRuntime.listTools({ request, round }), effectiveSignal));
@@ -707,36 +704,22 @@ async function runAgentKernel({
         throw kernelError(`Agent 工具名称重复：${AGENT_READY_TOOL_NAME}`, 'AGENT_TOOL_DUPLICATE', 400);
       }
       webSearchOfferedThisRound = roundTools.providerTools.some(tool => tool.type === 'web_search');
-      roundOfferedTools = roundTools.functionTools.length > 0 || roundTools.providerTools.length > 0;
-      const offeredFunctionTools = roundOfferedTools
-        ? [...roundTools.functionTools, AGENT_READY_TOOL_DESCRIPTOR]
-        : [];
+      textMode = roundTools.functionTools.length ? 'undecided' : 'stream';
       const functionOutputs = Array.isArray(pendingRoundOutputs) ? pendingRoundOutputs : null;
       const historyOutputs = toolResultHistory.length
         ? projectToolResultContext(toolResultHistory)
         : null;
       pendingRoundOutputs = [];
-      const runSessionTurn = requireToolCall => waitWithAbort(() => session.runTurn({
+      const result = await waitWithAbort(() => session.runTurn({
         round,
-        tools: offeredFunctionTools,
+        tools: roundTools.functionTools,
         providerTools: roundTools.providerTools,
         functionOutputs,
         historyOutputs,
         signal: effectiveSignal,
         finalize: forceFinalAnswer,
-        requireToolCall,
         allowEmptyText: artifacts.length > 0,
       }), effectiveSignal);
-      let result;
-      const requireChoice = roundOfferedTools && supportsRequiredChoice;
-      try {
-        result = await runSessionTurn(requireChoice);
-      } catch (error) {
-        throwIfStopped();
-        if (!requireChoice || roundHasOutput || error?.code !== 'AGENT_TOOL_CHOICE_UNSUPPORTED') throw error;
-        supportsRequiredChoice = false;
-        result = await runSessionTurn(false);
-      }
       throwIfStopped();
 
       if (!isPlainObject(result)) {
@@ -760,9 +743,7 @@ async function runAgentKernel({
       for (const nativeTool of result.nativeTools || []) handleNativeTool(nativeTool);
       if (result.usage && typeof result.usage === 'object') usage = { ...usage, ...result.usage };
 
-      const processOnly = roundOfferedTools && !roundEmittedText
-        && (roundCommentaryText || result.streamedText === true);
-      if (!result.functionCalls.length && !processOnly) {
+      if (!result.functionCalls.length) {
         commitRoundCommentary();
         return finishReply(result);
       }
@@ -776,13 +757,9 @@ async function runAgentKernel({
       if (roundEmittedText) {
         throw kernelError('AI 同时返回了最终回答和工具调用，无法安全继续，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
       }
-      const preparedCalls = prepareToolCalls(result.functionCalls, offeredFunctionTools, seenCallIds);
+      const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds);
       commitRoundCommentary(result);
       completeUnderstanding();
-      if (!preparedCalls.length) {
-        forceFinalAnswer = true;
-        continue;
-      }
 
       // Independent reads can skip a blocked call. A batch with side effects must fit
       // before dispatch and must not continue past a blocked prerequisite.
@@ -790,7 +767,7 @@ async function runAgentKernel({
       if (!readOnlyBatch && preparedCalls.length > maxToolActions - toolCalls) throw toolLimitError();
       hasToolActivity = true;
       let stopBatch = false;
-      let retrySelection = false;
+      let canContinue = toolCalls > actionsBeforeTurn;
       for (const item of preparedCalls) {
         throwIfStopped();
         const skipCall = output => {
@@ -807,23 +784,44 @@ async function runAgentKernel({
           skipCall(orchestratorToolFailure('AGENT_REPEATED_TOOL_CALL', '该状态变更或外部能力已经调用过，不能自动重复相同调用。请基于已有结果回答。'));
           continue;
         }
-        if (previous?.content && !item.polling) {
+        if (previous?.content && item.freshRead && previous.round === round) {
+          skipCall(previous.content);
+          continue;
+        }
+        if (previous?.content && !item.freshRead) {
           skipCall(appendToolGuidance(
             previous.content,
             '相同工具与参数的结果已经返回，请直接使用已有结果，不要再次调用相同工具。',
             item.descriptor.outputBudgetBytes,
           ));
-          if (item.selector && !previous.reused) retrySelection = true;
+          if (item.selector && !previous.reused) canContinue = true;
           previous.reused = true;
+          continue;
+        }
+        if (previous?.timedOut) {
+          skipCall(orchestratorToolFailure('AGENT_TOOL_TIMEOUT', '该调用已超时，未重复执行。请说明尚未确认的结果。'));
           continue;
         }
         if (previous?.failures >= MAX_IDENTICAL_TOOL_CALLS) {
           skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '相同工具调用已多次失败，请基于已有信息回答或说明缺少的条件。'));
           continue;
         }
-        if (item.polling && previous?.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
+        if (item.freshRead && previous?.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
           skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '该任务连续返回相同结果，请基于已有信息回答或说明缺少的条件。'));
           continue;
+        }
+        if (item.selector) {
+          // A → B → A may restore the right batch. Repeating A → B without
+          // executing a business tool in between provides no new evidence.
+          const transition = JSON.stringify([lastSelection, item.duplicateKey]);
+          if (selectionTransitions.has(transition)) {
+            skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '没有获得新的工具或结果，请根据已有信息回答。'));
+            continue;
+          }
+          selectionTransitions.add(transition);
+          lastSelection = item.duplicateKey;
+        } else {
+          selectionTransitions.clear();
         }
         if (toolCalls >= maxToolActions) throw toolLimitError();
 
@@ -834,6 +832,7 @@ async function runAgentKernel({
           }
         }
         const attempt = previous || { reusable: item.reusable, selector: item.selector, failures: 0 };
+        attempt.round = round;
         callAttempts.set(item.duplicateKey, attempt);
         toolCalls += 1;
         item.stepId = reserveStepId(`tool-${item.callId}`);
@@ -857,8 +856,8 @@ async function runAgentKernel({
         else effectiveSignal.addEventListener('abort', onRunAbort, { once: true });
         const toolTimer = setTimeout(() => {
           toolTimeoutError = kernelError('能力调用超时，已停止本次能力调用。', 'AGENT_TOOL_TIMEOUT', 504, { fatal: false });
-          toolTimeoutError.toolMessage = '该能力调用超时，请缩小查询范围或稍后重试。';
-          toolTimeoutError.toolTraceSummary = '能力调用超时，已交回模型处理';
+          toolTimeoutError.toolMessage = '本次调用超时，结果尚未确认。不要重复提交任务。';
+          toolTimeoutError.toolTraceSummary = '等待超时，尚未确认结果';
           if (!toolController.signal.aborted) toolController.abort(toolTimeoutError);
         }, Math.floor(toolTimeoutMs));
         try {
@@ -888,12 +887,14 @@ async function runAgentKernel({
           attempt.unchangedCount = attempt.content === normalized.content ? attempt.unchangedCount + 1 : 1;
           attempt.content = normalized.content;
           let outputContent = normalized.content;
-          if (item.polling && attempt.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
+          if (item.freshRead && attempt.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
             outputContent = appendToolGuidance(
               outputContent,
               '该任务连续返回相同结果，请不要继续轮询，基于已有结果说明当前状态。',
               item.descriptor.outputBudgetBytes,
             );
+          } else {
+            canContinue = true;
           }
           queueToolResult(item.callId, item.name, outputContent);
           reportTool(item, 'completed', '', normalized.display || {});
@@ -903,7 +904,10 @@ async function runAgentKernel({
             reportTool(item, 'failed', '能力调用失败');
             throw createAgentKernelErrorFromTool(error, item.descriptor);
           }
+          attempt.timedOut = error?.code === 'AGENT_TOOL_TIMEOUT' || error?.code === 'PLUGIN_TIMEOUT';
           attempt.failures += 1;
+          if (!attempt.timedOut && attempt.failures < MAX_IDENTICAL_TOOL_CALLS) canContinue = true;
+          if (attempt.timedOut && !readOnlyBatch) stopBatch = true;
           attempt.content = '';
           attempt.unchangedCount = 0;
           reportTool(item, 'failed', error?.toolTraceSummary || '能力调用失败，已交回模型处理');
@@ -911,7 +915,7 @@ async function runAgentKernel({
         }
       }
 
-      forceFinalAnswer = stopBatch || (toolCalls === actionsBeforeTurn && !retrySelection);
+      forceFinalAnswer = stopBatch || !canContinue;
     }
 
     throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);

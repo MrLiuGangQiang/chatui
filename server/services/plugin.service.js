@@ -6,9 +6,10 @@ const path = require('path');
 const { Agent } = require('undici');
 const { createPublicLookup, assertResolvedUpstreamUrl, privateUpstreamAllowed } = require('../security/url-policy');
 const pluginContract = require('../../shared/plugin-contract');
+const { AGENT_MCP_TIMEOUT_DEFAULT_MS, AGENT_MCP_TIMEOUT_MAX_MS, supportsMcpWait } = require('../../shared/agent-contract');
 const { withChatuiUserAgent } = require('../proxy/headers');
 
-const DEFAULT_TIMEOUT_MS = 30 * 1000;
+const MCP_WAIT_GRACE_MS = 5000;
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 10 * 1000;
 const DEFAULT_DISCOVERY_REFRESH_TIMEOUT_MS = 30 * 1000;
 const DEFAULT_DISCOVERY_CONCURRENCY = 4;
@@ -479,7 +480,8 @@ function createPluginService(options = {}) {
   const assertUrl = options.assertUrl || assertResolvedUpstreamUrl;
   const fetchImpl = options.fetchImpl || fetch;
   const configPath = options.configPath || '';
-  const timeoutMs = Math.max(1000, Math.min(Number(options.timeoutMs || DEFAULT_TIMEOUT_MS), 120000));
+  const timeoutMs = boundedOption(options.timeoutMs, AGENT_MCP_TIMEOUT_DEFAULT_MS, 1000, AGENT_MCP_TIMEOUT_MAX_MS);
+  const waitLimitMs = options.timeoutMs == null ? AGENT_MCP_TIMEOUT_MAX_MS : timeoutMs;
   const discoveryTimeoutMs = boundedOption(options.discoveryTimeoutMs, DEFAULT_DISCOVERY_TIMEOUT_MS, 1000, 120000);
   const discoveryRefreshTimeoutMs = boundedOption(
     options.discoveryRefreshTimeoutMs,
@@ -572,7 +574,7 @@ function createPluginService(options = {}) {
       const key = `${pluginId}:${toolName}`;
       if (!plugin || !tool || seen.has(key)) continue;
       seen.add(key);
-      selected.push({ plugin, tool, toolId: key });
+      selected.push({ plugin, tool, toolId: key, timeoutMs: supportsMcpWait(tool) ? waitLimitMs : timeoutMs });
     }
     return selected;
   }
@@ -597,7 +599,7 @@ function createPluginService(options = {}) {
     const sessionId = mcpSessions.get(authContext.sessionKey) || '';
     const requestTimeoutMs = Number(context.requestTimeoutMs) || timeoutMs;
     const requestId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    const response = await requestWithTimeout(signal => safeFetch(plugin.serverUrl, {
+    const run = signal => safeFetch(plugin.serverUrl, {
       method: 'POST',
       headers: {
         ...(plugin.extraHeaders || {}),
@@ -608,16 +610,22 @@ function createPluginService(options = {}) {
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }),
       signal,
-    }, fetchImpl, assertUrl), {
+    }, fetchImpl, assertUrl).then(response => readRpcResult(response, plugin, method, requestId, authContext.sessionKey));
+    // callTool owns a single deadline spanning session setup and the call body.
+    if (method === 'tools/call') return run(authContext.signal);
+    return requestWithTimeout(run, {
       timeoutMs: requestTimeoutMs,
       signal: authContext.signal,
       timeoutCode: String(context.timeoutCode || 'PLUGIN_TIMEOUT'),
       abortedCode: String(context.abortedCode || 'PLUGIN_ABORTED'),
     });
+  }
+
+  async function readRpcResult(response, plugin, method, requestId, sessionKey) {
     if (!response?.ok) {
       const raw = await readBoundedText(response).catch(() => '');
       if (response.status === 401 || response.status === 403) {
-        mcpSessions.delete(authContext.sessionKey);
+        mcpSessions.delete(sessionKey);
         const message = response.status === 403
           ? `MCP 插件 ${plugin.label} 无权访问，请确认 Token 和账号权限后重试`
           : `MCP 插件 ${plugin.label} 鉴权失败，请确认 Token 有效后重试`;
@@ -632,7 +640,7 @@ function createPluginService(options = {}) {
     const responseLimit = method === 'tools/call' ? MAX_TOOL_CALL_RESPONSE_BYTES : MAX_RESULT_BYTES;
     const message = await readMcpRpcMessage(response, requestId, { maxBytes: responseLimit });
     const nextSession = response.headers.get('mcp-session-id');
-    if (nextSession) mcpSessions.set(authContext.sessionKey, nextSession);
+    if (nextSession) mcpSessions.set(sessionKey, nextSession);
     if (!isPlainObject(message)) {
       throw pluginError('MCP 服务返回了无效 JSON-RPC 响应', 'MCP_RESPONSE_INVALID', 502);
     }
@@ -720,20 +728,6 @@ function createPluginService(options = {}) {
       cursor = nextCursor;
     }
     return tools;
-  }
-
-  async function mcpTool(plugin, allowedTool, context = {}) {
-    if (!allowedTool?.name) throw pluginError(`MCP 插件 ${plugin.label} 没有授权工具`, 'MCP_TOOL_NOT_FOUND', 400);
-    const inputSchema = pluginContract.normalizeJsonSchema(allowedTool.inputSchema);
-    if (!inputSchema) throw pluginError(`MCP 插件 ${plugin.label} 的工具 Schema 无效`, 'MCP_TOOL_SCHEMA_INVALID', 502);
-    const authContext = await ensureMcpSession(plugin, context);
-    return {
-      authContext,
-      tool: {
-        ...allowedTool,
-        inputSchema,
-      },
-    };
   }
 
   function cacheUsable() {
@@ -957,29 +951,27 @@ function createPluginService(options = {}) {
   async function callTool(toolId, args = {}, context = {}) {
     const [selected] = resolveSelectedTools([toolId]);
     if (!selected) throw pluginError('插件工具不存在或未启用', 'PLUGIN_TOOL_NOT_FOUND', 404);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const linkedAbort = () => controller.abort();
-    context.signal?.addEventListener('abort', linkedAbort, { once: true });
-    try {
-      const authContext = callAuthContext(selected.plugin, context);
-      const toolResult = await mcpTool(selected.plugin, selected.tool, { ...authContext, signal: controller.signal });
-      const failure = pluginContract.validateArguments(args, toolResult.tool.inputSchema);
-      if (failure) throw pluginError(failure, 'PLUGIN_ARGUMENT_INVALID', 400);
-      const result = await mcpRpc(selected.plugin, 'tools/call', { name: toolResult.tool.name, arguments: args }, {
-        ...toolResult.authContext,
-        signal: controller.signal,
-      });
+    const authContext = callAuthContext(selected.plugin, context);
+    const failure = pluginContract.validateArguments(args, selected.tool.inputSchema);
+    if (failure) throw pluginError(failure, 'PLUGIN_ARGUMENT_INVALID', 400);
+    const wait = supportsMcpWait(selected.tool) && Number.isSafeInteger(args.waitSeconds) && args.waitSeconds > 0
+      ? args.waitSeconds : 0;
+    // The server's blocking wait is not transport overhead. Neither the operator's cap
+    // nor the remaining Agent budget may be extended by model-supplied arguments.
+    const callMs = Math.min(selected.timeoutMs, timeoutMs + wait * 1000, context.timeoutMs ?? selected.timeoutMs);
+    const deadline = Date.now() + callMs;
+    return requestWithTimeout(async signal => {
+      const session = await ensureMcpSession(selected.plugin, { ...authContext, signal });
+      const maxWait = Math.max(0, Math.floor((deadline - Date.now() - MCP_WAIT_GRACE_MS) / 1000));
+      const params = wait > maxWait ? { ...args, waitSeconds: maxWait } : args;
+      if (params !== args && pluginContract.validateArguments(params, selected.tool.inputSchema)) {
+        throw pluginError('剩余时间不足以完成工具等待', 'PLUGIN_TIMEOUT', 504);
+      }
+      const result = await mcpRpc(selected.plugin, 'tools/call', { name: selected.tool.name, arguments: params }, session);
       if (!isPlainObject(result)) throw pluginError('MCP 工具返回结果无效', 'MCP_RESPONSE_INVALID', 502);
       if (result.isError === true) throw pluginError(`MCP 插件 ${selected.plugin.label} 工具执行失败`, 'MCP_TOOL_ERROR', 502);
-      return { pluginId: selected.plugin.id, toolName: toolResult.tool.name, content: mcpToolResult(result) };
-    } catch (error) {
-      if (error?.name === 'AbortError') throw pluginError('插件调用超时或已被停止', 'PLUGIN_TIMEOUT', 504);
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      context.signal?.removeEventListener('abort', linkedAbort);
-    }
+      return { pluginId: selected.plugin.id, toolName: selected.tool.name, content: mcpToolResult(result) };
+    }, { timeoutMs: callMs, signal: context.signal });
   }
 
   function adminServers() {

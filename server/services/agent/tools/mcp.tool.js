@@ -13,7 +13,7 @@ const MAX_SELECTOR_DESCRIPTION = contract.MCP_SELECTOR_DESCRIPTION_MAX;
 const MAX_BUSINESS_TEXT = 900;
 const MAX_TOOL_BUSINESS_TEXT_COMPACT = 200;
 const MAX_TOOL_BUSINESS_TEXT = 360;
-const MCP_TOOL_TIMEOUT_MS = 30 * 1000;
+const MCP_TOOL_TIMEOUT_MS = contract.AGENT_MCP_TIMEOUT_DEFAULT_MS;
 const MCP_TOOL_OUTPUT_BUDGET_BYTES = contract.AGENT_TOOL_OUTPUT_BUDGET;
 
 function isPlainObject(value) {
@@ -208,7 +208,14 @@ function mcpFailureFrom(error, serverLabel = '') {
       },
     );
   }
-  if (code === 'PLUGIN_TIMEOUT' || code === 'PLUGIN_HTTP_ERROR' || code === 'MCP_HTTP_ERROR' || code === 'MCP_TOOL_ERROR') {
+  if (code === 'PLUGIN_TIMEOUT') {
+    return mcpToolError('能力调用超时。', code, 504, {
+      fatal: false,
+      toolMessage: '本次等待超时，无法确认执行结果。不要重复提交任务，请说明尚未确认的状态。',
+      toolTraceSummary: '等待超时，尚未确认结果',
+    });
+  }
+  if (code === 'PLUGIN_HTTP_ERROR' || code === 'MCP_HTTP_ERROR' || code === 'MCP_TOOL_ERROR') {
     return mcpToolError(
       '能力调用暂时失败，请根据现有信息继续处理或向用户说明。',
       code,
@@ -316,7 +323,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       risk: entry.risk,
       effect: entry.risk === 'read' ? 'none' : 'state_change',
       cachePolicy: entry.risk === 'read' ? 'reuse' : 'never',
-      timeoutMs: MCP_TOOL_TIMEOUT_MS,
+      timeoutMs: entry.timeoutMs,
       outputBudgetBytes: MCP_TOOL_OUTPUT_BUDGET_BYTES,
       capability: 'mcp',
       stage: 'execute_capability',
@@ -545,6 +552,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
         usedNames.add(modelName);
         const entry = {
           serverId,
+          timeoutMs: selectedItem.timeoutMs ?? MCP_TOOL_TIMEOUT_MS,
           serverLabel: label,
           connectionId: server.connectionId,
           businessDescriptionText,
@@ -595,7 +603,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
     return exposurePlan(current, reservedFunctionTools, reservedProviderTools).descriptors;
   }
 
-  async function execute({ name = '', args = {}, signal = null } = {}) {
+  async function execute({ name = '', args = {}, signal = null, timeoutMs } = {}) {
     if (!isPlainObject(args)) {
       throw mcpToolError('工具参数必须是 JSON 对象。', 'PLUGIN_ARGUMENT_INVALID', 400, {
         fatal: false,
@@ -734,6 +742,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
     try {
       result = await pluginService.callTool(entry.toolId, args, {
         signal,
+        timeoutMs,
         clientToken,
       });
     } catch (error) {

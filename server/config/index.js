@@ -36,8 +36,8 @@ const APP_VERSION = readVersion({ root: ROOT });
 const { createBuildIdentity } = require('../build-identity');
 const BUILD_IDENTITY = createBuildIdentity({ root: ROOT, version: APP_VERSION });
 
-const DEFAULT_PLUGIN_TIMEOUT_MS = 30 * 1000;
-const PLUGIN_TIMEOUT_MS = Math.max(1000, Math.min(Number(process.env.CHATUI_PLUGIN_TIMEOUT_MS || DEFAULT_PLUGIN_TIMEOUT_MS), 120000));
+// The plugin service distinguishes an explicit operator limit from the ordinary RPC default.
+const PLUGIN_TIMEOUT_MS = process.env.CHATUI_PLUGIN_TIMEOUT_MS || undefined;
 
 const readPublicConfig = createPublicConfigReader({ root: ROOT, contextWindowTokens: CONTEXT_WINDOW_TOKENS, contextSummarizeOmitted: CONTEXT_SUMMARIZE_OMITTED });
 

@@ -307,6 +307,10 @@ function testAgentWorkflowReceivesArtifactServiceDependencies() {
     wiring.includes('disposeManagedJob'),
     'Agent workflow must dispose the consumed server job so memory is released without waiting for TTL cleanup',
   );
+  assert.ok(
+    wiring.includes('restoreUserAttachmentsFromContext'),
+    'Agent workflow must receive the attachment restore dependency for historical file turns',
+  );
 }
 
 

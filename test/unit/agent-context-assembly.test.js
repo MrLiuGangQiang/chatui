@@ -1,0 +1,297 @@
+'use strict';
+
+const assert = require('assert');
+const JSZip = require('jszip');
+const contract = require('../../shared/agent-contract');
+const agentWorkflow = require('../../client/app/agent-workflow');
+const { prepareAgentRequestForModel } = require('../../server/services/agent/document-text.service');
+const { buildAgentInput } = require('../../server/services/agent/responses-driver.service');
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const TERMINAL_DATA_URL = 'data:image/png;base64,iVBORw0KGgoVEVSTUlOQUw=';
+
+async function docxDataUrl(text) {
+  const zip = new JSZip();
+  zip.file('word/document.xml', [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>',
+    `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`,
+    '</w:body></w:document>',
+  ].join(''));
+  const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  return `data:${DOCX_MIME};base64,${buffer.toString('base64')}`;
+}
+
+function imageContext(name, referenceId, messageId) {
+  return JSON.stringify({
+    target: 'uploaded',
+    referenceId,
+    attachments: [{
+      id: `img_${referenceId}_1`,
+      name,
+      type: 'image/png',
+      src: `indexeddb://${messageId}-${name}`,
+      referenceId,
+      sourceIndex: 1,
+      ordinal: 1,
+    }],
+  });
+}
+
+function attachmentContext(names) {
+  return JSON.stringify({
+    attachments: names.map((name, index) => ({
+      id: `att_${index + 1}`,
+      name,
+      type: name.endsWith('.docx') ? DOCX_MIME : 'image/png',
+      size: name.endsWith('.docx') ? 1024 : 128,
+      src: `indexeddb://attachment-${index + 1}-${name}`,
+      persistedSrc: `indexeddb://attachment-${index + 1}-${name}`,
+      ...(name.endsWith('.docx') ? { inputFile: true, text: '' } : {}),
+    })),
+  });
+}
+
+function buildSession(messageCount) {
+  const messages = Array.from({ length: messageCount }, (_, index) => index % 2 === 0
+    ? { role: 'user', content: `用户问题 ${index}`, rawText: `用户问题 ${index}`, messageIndex: String(index) }
+    : { role: 'assistant', content: `助手回答 ${index}`, rawText: `助手回答 ${index}`, responseIndex: String(index) });
+  return { id: 'session-context-assembly', messages, display: [] };
+}
+
+function makeDeps(session, { uploadedContext = null, docDataUrl = '', terminalScreenshotSeen } = {}) {
+  const state = {
+    activeSessionId: session.id,
+    sessions: [session],
+    messages: session.messages,
+    models: ['gpt-test'],
+    activeRuns: new Map(),
+    stoppedSessions: new Map(),
+    resumingJobs: new Set(),
+    followingAgentJobs: new Set(),
+    disposedSessionIds: new Set(),
+    pageUnloading: false,
+    autoMode: true,
+    mode: 'auto',
+  };
+  return {
+    state,
+    getConfig: () => ({ baseUrl: 'https://upstream.test/v1', chatModel: 'gpt-test', imageModel: 'gpt-image-test' }),
+    getSessionChatModel: () => 'gpt-test',
+    getEffectiveImageStylePrompt: () => '',
+    captureReasoningRequestSettings: () => ({ enabled: false, effort: 'none' }),
+    pluginWorkflow: { shouldPrefetchForAgent: () => false },
+    pluginService: { clientTokens: () => ({}) },
+    sessionStorage: { getItem: () => null },
+    prepareChatAttachments: async list => list.map(item => item.name === '引言.docx'
+      ? { ...item, inputFile: true, fileData: docDataUrl, text: '' }
+      : item),
+    restoreUserAttachmentsFromContext: async context => (context?.attachments || [])
+      .filter(item => item?.name === '引言.docx')
+      .map(item => ({
+        ...item,
+        type: DOCX_MIME,
+        inputFile: true,
+        file: { name: item.name, type: DOCX_MIME, size: Number(item.size) || 1024 },
+        text: '',
+      })),
+    getLatestUploadedImageContext: () => uploadedContext,
+    getPreviousImageAttachments: async () => [],
+    restoreImageAttachmentsFromContext: async context => {
+      if (terminalScreenshotSeen) terminalScreenshotSeen.count += 1;
+      return (context?.attachments || []).map(item => ({
+        ...item,
+        name: String(item.name || 'image.png').replace(/^indexeddb:\/\/.*-/, ''),
+        type: 'image/png',
+        dataUrl: TERMINAL_DATA_URL,
+        src: TERMINAL_DATA_URL,
+        text: '',
+      }));
+    },
+    imageRefToDataUrl: async value => value,
+    imageSrcSize: async () => ({ width: 100, height: 100 }),
+  };
+}
+
+async function testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot() {
+  const session = buildSession(32);
+  session.messages[0] = {
+    ...session.messages[0],
+    imageContext: imageContext('ui.png', 'imgref_uploaded_0', 'm0'),
+    attachmentContext: attachmentContext(['ui.png']),
+  };
+  session.messages[17] = {
+    ...session.messages[17],
+    role: 'user',
+    messageIndex: '17',
+    responseIndex: undefined,
+    content: '这是什么',
+    rawText: '这是什么',
+    imageContext: imageContext('屏幕截图 2026-08-08 140830.png', 'imgref_uploaded_17', 'm17'),
+    attachmentContext: attachmentContext(['屏幕截图 2026-08-08 140830.png']),
+  };
+  session.messages[18] = {
+    ...session.messages[18],
+    role: 'assistant',
+    responseIndex: '18',
+    messageIndex: undefined,
+    content: '这是一张终端截图。',
+    rawText: '这是一张终端截图。',
+  };
+  const docDataUrl = await docxDataUrl('唯一文档内容：AI 选品与销售预测需求说明书。');
+  session.messages[27] = {
+    ...session.messages[27],
+    role: 'user',
+    messageIndex: '27',
+    responseIndex: undefined,
+    content: '总结一下这个\n\n[file name=引言.docx]',
+    rawText: '总结一下这个',
+    attachmentContext: attachmentContext(['引言.docx']),
+  };
+  session.messages[28] = {
+    ...session.messages[28],
+    role: 'assistant',
+    responseIndex: '28',
+    messageIndex: undefined,
+    content: '这是文档摘要。',
+    rawText: '这是文档摘要。',
+  };
+  session.messages[31] = {
+    ...session.messages[31],
+    role: 'user',
+    content: '总结下我的文档',
+    rawText: '总结下我的文档',
+    messageIndex: '31',
+    responseIndex: undefined,
+  };
+  const uploadedContext = JSON.parse(session.messages[17].imageContext);
+  let screenshotSeen = 0;
+  const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session, {
+    uploadedContext,
+    docDataUrl,
+    terminalScreenshotSeen: { get count() { return screenshotSeen; }, set count(value) { screenshotSeen = value; } },
+  }));
+
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '总结下我的文档',
+    rawPromptText: '总结下我的文档',
+    currentUserMessageIndex: 31,
+    responseIndex: 32,
+  });
+
+  assert.ok(
+    prepared.request.resources.some(resource => resource.source === 'history' && resource.name === '引言.docx'),
+    'the recently uploaded document must stay available as a historical attachment',
+  );
+  assert.ok(
+    prepared.request.resources.every(resource => !JSON.stringify(resource).includes('VEVSTUlOQUw')),
+    'an old screenshot outside the recent visual turn must not be reattached as current evidence',
+  );
+  assert.strictEqual(screenshotSeen, 0, 'stale screenshot blobs must not be restored for an unrelated document follow-up');
+
+  const serverRequest = await prepareAgentRequestForModel(prepared.request);
+  const input = buildAgentInput(serverRequest);
+  const current = input.at(-1);
+  assert.strictEqual(current.role, 'user');
+  assert.ok(!Array.isArray(current.content) || current.content.every(part => part.type !== 'input_image'),
+    'the current user turn must not receive the old screenshot as current-turn image evidence');
+  assert.ok(
+    input.some(message => Array.isArray(message.content)
+      && message.content.some(part => part.type === 'input_text'
+        && part.text.includes('唯一文档内容')
+        && part.text.includes('历史文件附件'))),
+    'the historical document content must be attached to its original user turn',
+  );
+  assert.ok(!JSON.stringify(input).includes('VEVSTUlOQUw'), 'stale screenshot bytes must not be sent to the model');
+}
+
+async function testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn() {
+  const session = buildSession(7);
+  let restoreCount = 0;
+  const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session, {
+    uploadedContext: {
+      referenceId: 'imgref_uploaded_unknown',
+      attachments: [{
+        id: 'img_unknown_1',
+        name: 'unknown.png',
+        type: 'image/png',
+        src: 'indexeddb://unknown.png',
+      }],
+    },
+    terminalScreenshotSeen: {
+      get count() { return restoreCount; },
+      set count(value) { restoreCount = value; },
+    },
+  }));
+
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '帮我查询工单',
+    rawPromptText: '帮我查询工单',
+    currentUserMessageIndex: 6,
+  });
+
+  assert.ok(
+    prepared.request.resources.every(resource => resource.source !== 'history'),
+    'an uploaded image without an exact historical turn must not be assigned to a recent user turn',
+  );
+  assert.strictEqual(restoreCount, 0, 'unanchored image blobs must not be restored');
+}
+
+async function testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn() {
+  const session = buildSession(3);
+  session.messages[0] = {
+    ...session.messages[0],
+    content: '这是什么',
+    rawText: '这是什么',
+    imageContext: imageContext('terminal.png', 'imgref_uploaded_0', 'm0'),
+    attachmentContext: attachmentContext(['terminal.png']),
+  };
+  session.messages[1] = {
+    ...session.messages[1],
+    content: '这是一张终端截图。',
+    rawText: '这是一张终端截图。',
+  };
+  session.messages[2] = {
+    ...session.messages[2],
+    content: '帮我查询工单',
+    rawText: '帮我查询工单',
+    messageIndex: '2',
+  };
+  const uploadedContext = JSON.parse(session.messages[0].imageContext);
+  const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session, { uploadedContext }));
+
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '帮我查询工单',
+    rawPromptText: '帮我查询工单',
+    currentUserMessageIndex: 2,
+    responseIndex: 3,
+  });
+
+  assert.ok(
+    prepared.request.resources.some(resource => resource.source === 'history' && resource.type === 'image'),
+    'a recent image should remain available as historical context',
+  );
+  const input = buildAgentInput(await prepareAgentRequestForModel(prepared.request));
+  const historyUser = input.find(message => message.role === 'user');
+  const currentUser = input.filter(message => message.role === 'user').at(-1);
+  assert.ok(Array.isArray(historyUser.content)
+    && historyUser.content.some(part => part.type === 'input_image' && part.image_url === TERMINAL_DATA_URL),
+    'the historical image must be attached to the user turn where it was uploaded');
+  assert.ok(!Array.isArray(currentUser.content) || currentUser.content.every(part => part.type !== 'input_image'),
+    'the current user turn must not receive the historical image as current-turn evidence');
+  const currentText = Array.isArray(currentUser.content)
+    ? currentUser.content.filter(part => part.type === 'input_text').map(part => part.text).join('\n')
+    : String(currentUser.content || '');
+  assert.ok(currentText.includes('帮我查询工单'));
+  assert.ok(currentText.includes('历史对话中的附件和助手回复只属于过去'),
+    'the current turn must explicitly state that history attachments are not current evidence');
+}
+
+module.exports = [
+  testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot,
+  testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn,
+  testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn,
+];

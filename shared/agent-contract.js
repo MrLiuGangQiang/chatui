@@ -36,6 +36,9 @@
   // block would be silently truncated before reaching the Job state.
   const AGENT_MAX_MODEL_RESPONSE_BYTES = 8 * 1024 * 1024;
   const AGENT_MAX_EVENT_DELTA = AGENT_MAX_MODEL_RESPONSE_BYTES;
+  const HISTORY_RESOURCE_MARKER_PREFIX = '[[chatui-history-resource:';
+  const HISTORY_RESOURCE_MARKER_SUFFIX = ']]';
+  const HISTORY_RESOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
   const AGENT_MODES = Object.freeze(['auto', 'chat', 'image', 'edit_image']);
   const AGENT_MESSAGE_ROLES = Object.freeze(['system', 'user', 'assistant']);
@@ -79,6 +82,21 @@
   function stringValue(value = '', limit = 0) {
     const text = String(value ?? '').trim();
     return limit > 0 ? text.slice(0, limit) : text;
+  }
+
+  function createHistoryResourceMarker(resourceId = '') {
+    const id = stringValue(resourceId);
+    return id && HISTORY_RESOURCE_ID_PATTERN.test(id)
+      ? HISTORY_RESOURCE_MARKER_PREFIX + id + HISTORY_RESOURCE_MARKER_SUFFIX
+      : '';
+  }
+
+  function parseHistoryResourceMarker(value = '') {
+    const marker = String(value ?? '');
+    return marker.startsWith(HISTORY_RESOURCE_MARKER_PREFIX) && marker.endsWith(HISTORY_RESOURCE_MARKER_SUFFIX)
+      && HISTORY_RESOURCE_ID_PATTERN.test(marker.slice(HISTORY_RESOURCE_MARKER_PREFIX.length, -HISTORY_RESOURCE_MARKER_SUFFIX.length))
+      ? marker.slice(HISTORY_RESOURCE_MARKER_PREFIX.length, -HISTORY_RESOURCE_MARKER_SUFFIX.length)
+      : '';
   }
 
   function normalizeMcpClientToken(value = '') {
@@ -641,6 +659,8 @@
     AGENT_MAX_TRACE_PROGRESS_TEXT,
     AGENT_MAX_MODEL_RESPONSE_BYTES,
     AGENT_MAX_EVENT_DELTA,
+    HISTORY_RESOURCE_MARKER_PREFIX,
+    HISTORY_RESOURCE_MARKER_SUFFIX,
     AGENT_MODES,
     AGENT_MESSAGE_ROLES,
     AGENT_REASONING_EFFORTS,
@@ -651,6 +671,8 @@
     AGENT_TOOL_NAMES,
     AGENT_READY_TOOL_NAME,
     AGENT_ERROR_MESSAGES,
+    createHistoryResourceMarker,
+    parseHistoryResourceMarker,
     normalizeMode,
     utf8ByteLength,
     assertAgentToolDescriptor,

@@ -1,11 +1,41 @@
 'use strict';
 
 const JSZip = require('jszip');
+const sharedFileInputs = require('../../../shared/file-inputs');
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const MAX_DOCX_BYTES = 10 * 1024 * 1024;
 const MAX_DOCX_XML_BYTES = 8 * 1024 * 1024;
 const MAX_DOCX_TEXT_CHARS = 60000;
+const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_TEXT_FILE_CHARS = 60000;
+const TEXT_FILE_EXTENSIONS = new Set([...sharedFileInputs.CATEGORY_EXTENSIONS.text, '.csv', '.tsv', '.iif']);
+const TEXT_APPLICATION_MIMES = new Set([
+  'application/csv',
+  'application/json',
+  'application/json5',
+  'application/x-json5',
+  'application/javascript',
+  'application/typescript',
+  'application/xml',
+  'application/xhtml+xml',
+  'application/yaml',
+  'application/x-yaml',
+  'application/toml',
+  'application/x-toml',
+  'application/graphql',
+  'application/x-graphql',
+  'application/x-ndjson',
+  'application/x-sql',
+  'application/x-iif',
+  'application/x-subrip',
+  'application/x-patch',
+  'application/x-diff',
+  'application/x-httpd-php',
+  'application/x-httpd-php-source',
+  'application/x-powershell',
+  'message/rfc822',
+]);
 
 function isDocxResource(resource = {}) {
   if (!resource || resource.type !== 'file') return false;
@@ -50,15 +80,24 @@ function extractDocxXmlText(xml = '') {
     .slice(0, MAX_DOCX_TEXT_CHARS);
 }
 
-function docxBufferFromDataUrl(dataUrl = '') {
-  const raw = String(dataUrl || '').trim();
-  const comma = raw.indexOf(',');
-  if (comma <= 0 || !/^data:[^,]+;base64$/i.test(raw.slice(0, comma))) return null;
-  const payload = raw.slice(comma + 1).replace(/\s+/g, '');
-  if (!payload || payload.length > Math.ceil(MAX_DOCX_BYTES * 4 / 3) + 16) return null;
+function resourceDataBuffer(data, maxBytes) {
+  const raw = String(data || '').trim();
+  if (!raw) return null;
+  let payload = raw;
+  if (/^data:/i.test(raw)) {
+    const comma = raw.indexOf(',');
+    if (comma <= 0 || !/^data:[^,]*;base64\s*$/i.test(raw.slice(0, comma))) return null;
+    payload = raw.slice(comma + 1);
+  }
+  payload = payload.replace(/\s+/g, '');
+  if (!payload || payload.length > Math.ceil(maxBytes * 4 / 3) + 16) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
   const buffer = Buffer.from(payload, 'base64');
-  if (!buffer.length || buffer.length > MAX_DOCX_BYTES) return null;
-  return buffer;
+  return buffer.length && buffer.length <= maxBytes ? buffer : null;
+}
+
+function docxBufferFromDataUrl(dataUrl = '') {
+  return resourceDataBuffer(dataUrl, MAX_DOCX_BYTES);
 }
 
 async function extractDocxTextFromBuffer(buffer) {
@@ -84,13 +123,61 @@ async function extractDocxTextFromDataUrl(dataUrl = '') {
   return extractDocxTextFromBuffer(buffer);
 }
 
+function isTextFileResource(resource = {}) {
+  if (!resource || resource.type !== 'file') return false;
+  const name = String(resource.name || '').trim();
+  const mime = sharedFileInputs.normalizeMime(resource.mime || sharedFileInputs.inferMimeType(name));
+  if (mime.startsWith('text/') || TEXT_APPLICATION_MIMES.has(mime)) return true;
+  if (sharedFileInputs.categoryForFile({ name, type: mime }) === 'text') return true;
+  return TEXT_FILE_EXTENSIONS.has(sharedFileInputs.extensionFromName(name));
+}
+
+function decodeTextBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return '';
+  let text;
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    text = buffer.subarray(2).toString('utf16le');
+  } else if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const swapped = Buffer.from(buffer.subarray(2));
+    for (let index = 0; index + 1 < swapped.length; index += 2) {
+      const value = swapped[index];
+      swapped[index] = swapped[index + 1];
+      swapped[index + 1] = value;
+    }
+    text = swapped.toString('utf16le');
+  } else {
+    text = buffer.toString('utf8');
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  text = text.replace(/\r\n?/g, '\n');
+  if (!text.trim() || text.includes('\u0000')) return '';
+  const replacements = (text.match(/\ufffd/g) || []).length;
+  if (replacements > Math.max(8, Math.floor(text.length * 0.02))) return '';
+  let controls = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if ((code < 32 || code === 127) && code !== 9 && code !== 10 && code !== 13) controls += 1;
+  }
+  if (controls > Math.max(4, Math.floor(text.length * 0.02))) return '';
+  return text.slice(0, MAX_TEXT_FILE_CHARS);
+}
+
+function extractTextFileFromData(data) {
+  const buffer = resourceDataBuffer(data, MAX_TEXT_FILE_BYTES);
+  return buffer ? decodeTextBuffer(buffer) : '';
+}
+
 async function prepareAgentRequestForModel(request = {}) {
   const resources = Array.isArray(request?.resources) ? request.resources : [];
-  if (!resources.some(resource => isDocxResource(resource) && resource.data)) return request;
+  const hasConvertibleFile = resources.some(resource => resource?.type === 'file' && resource.data
+    && (isDocxResource(resource) || isTextFileResource(resource)));
+  if (!hasConvertibleFile) return request;
   const prepared = await Promise.all(resources.map(async resource => {
-    if (!isDocxResource(resource) || !resource.data) return resource;
-    const extracted = await extractDocxTextFromDataUrl(resource.data);
+    if (!resource || resource.type !== 'file' || !resource.data) return resource;
     const existingText = typeof resource.text === 'string' ? resource.text.trim() : '';
+    let extracted = '';
+    if (isDocxResource(resource)) extracted = await extractDocxTextFromDataUrl(resource.data);
+    else if (isTextFileResource(resource)) extracted = extractTextFileFromData(resource.data);
     if (!extracted && !existingText) return resource;
     const { data: _data, ...withoutData } = resource;
     return { ...withoutData, text: extracted || resource.text };
@@ -104,10 +191,15 @@ module.exports = {
   MAX_DOCX_BYTES,
   MAX_DOCX_XML_BYTES,
   MAX_DOCX_TEXT_CHARS,
+  MAX_TEXT_FILE_BYTES,
+  MAX_TEXT_FILE_CHARS,
   isDocxResource,
+  isTextFileResource,
   decodeXmlEntities,
+  decodeTextBuffer,
   extractDocxXmlText,
   extractDocxTextFromBuffer,
   extractDocxTextFromDataUrl,
+  extractTextFileFromData,
   prepareAgentRequestForModel,
 };

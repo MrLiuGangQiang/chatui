@@ -19,6 +19,10 @@
   const MAX_HISTORY_CHARS = 160000;
   const MAX_RESOURCE_TEXT_CHARS = 60000;
   const MAX_AGENT_RESOURCES = Math.max(1, Number(contract.AGENT_MAX_RESOURCES) || 64);
+  const MAX_HISTORY_IMAGE_RESOURCES = 12;
+  const MAX_HISTORY_IMAGE_LOOKBACK = 12;
+  const MAX_HISTORY_FILE_LOOKBACK = 16;
+  const MAX_HISTORY_FILE_RESOURCES = 4;
   const SUPPORTED_IMAGE_MIMES = new Set([
     'image/png',
     'image/jpeg',
@@ -403,7 +407,7 @@
     return null;
   }
 
-  async function prepareAttachmentList(list, source, options, deps, usedIds, notes) {
+  async function prepareAttachmentList(list, source, options, deps, usedIds, notes, anchors = null) {
     const sourceList = Array.isArray(list) ? list : [];
     if (!sourceList.length) return [];
     const tagged = sourceList.map(item => ({ ...(item && typeof item === 'object' ? item : {}), __chatuiAgentSource: source }));
@@ -432,7 +436,13 @@
         : source;
       try {
         const resource = await materializeAttachment(item, actualSource, index + 1, options, deps, usedIds, notes);
-        if (resource) resources.push(resource);
+        if (resource) {
+          resources.push(resource);
+          const historyMessageIndex = parseIndex(original.__chatuiHistoryMessageIndex);
+          if (actualSource === 'history' && anchors && historyMessageIndex !== null) {
+            anchors.push({ resourceId: resource.id, sourceMessageIndex: historyMessageIndex });
+          }
+        }
       } catch (error) {
         if (actualSource === 'history' || actualSource === 'context') continue;
         throw error;
@@ -441,64 +451,231 @@
     return resources;
   }
 
+  function parseHistoryContext(value) {
+    if (!value) return null;
+    if (typeof value === 'object') return value;
+    try {
+      const parsed = JSON.parse(String(value));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveHistoryCutoff(sourceMessages, options = {}) {
+    const messages = Array.isArray(sourceMessages) ? sourceMessages : [];
+    const replacementIndex = parseIndex(options.replacementIndex);
+    if (replacementIndex !== null) return Math.min(messages.length, replacementIndex);
+    const currentIndex = parseIndex(options.currentUserMessageIndex);
+    if (currentIndex !== null && messages[currentIndex]?.role === 'user') return currentIndex;
+    if (options.userMessageId) {
+      const found = messages.findIndex(message => message?.role === 'user' && String(message?.id || '') === String(options.userMessageId));
+      if (found >= 0) return found;
+    }
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]?.role === 'user') return index;
+    }
+    return messages.length;
+  }
+
+  function findLastMessageIndex(sourceMessages, cutoff, role = '') {
+    for (let index = Math.min(sourceMessages.length, cutoff) - 1; index >= 0; index -= 1) {
+      if (!role || sourceMessages[index]?.role === role) return index;
+    }
+    return -1;
+  }
+
+  function imageContextReferenceIds(context) {
+    const ids = new Set();
+    const add = value => {
+      const id = text(value);
+      if (id) ids.add(id);
+    };
+    add(context?.referenceId);
+    add(context?.selectedReferenceId);
+    for (const item of Array.isArray(context?.attachments) ? context.attachments : []) {
+      add(item?.referenceId || item?.reference_id);
+      add(item?.imageId || item?.image_id);
+      add(item?.id);
+    }
+    return ids;
+  }
+
+  function findImageContextMessageIndex(sourceMessages, cutoff, context, session = null) {
+    const ids = imageContextReferenceIds(context);
+    if (!ids.size) return -1;
+    for (let index = cutoff - 1; index >= 0; index -= 1) {
+      const candidate = parseHistoryContext(sourceMessages[index]?.imageContext);
+      const candidateIds = imageContextReferenceIds(candidate);
+      if ([...ids].some(id => candidateIds.has(id))) {
+        return sourceMessages[index]?.role === 'user'
+          ? index
+          : findUserMessageForImageMessage(sourceMessages, cutoff, index);
+      }
+    }
+    const display = Array.isArray(session?.display) ? session.display : [];
+    for (let index = display.length - 1; index >= 0; index -= 1) {
+      const item = display[index];
+      const candidate = parseHistoryContext(item?.imageContext);
+      const candidateIds = imageContextReferenceIds(candidate);
+      if (![...ids].some(id => candidateIds.has(id))) continue;
+      const messageIndex = parseIndex(item?.messageIndex);
+      if (messageIndex !== null && messageIndex < cutoff && sourceMessages[messageIndex]?.role === 'user') {
+        return messageIndex;
+      }
+      const responseIndex = parseIndex(item?.responseIndex);
+      if (responseIndex !== null && responseIndex < cutoff) {
+        const anchor = findUserMessageForImageMessage(sourceMessages, cutoff, responseIndex);
+        if (anchor >= 0) return anchor;
+      }
+    }
+    return -1;
+  }
+
+  function findUserMessageForImageMessage(sourceMessages, cutoff, imageMessageIndex) {
+    if (imageMessageIndex < 0) return findLastMessageIndex(sourceMessages, cutoff, 'user');
+    if (sourceMessages[imageMessageIndex]?.role === 'user') return imageMessageIndex;
+    for (let index = imageMessageIndex - 1; index >= 0; index -= 1) {
+      if (sourceMessages[index]?.role === 'user') return index;
+    }
+    return -1;
+  }
+
   async function collectHistoryAttachments(sessionId, options, deps, notes = []) {
-    const groups = [];
+    const state = deps.state || options.state || {};
+    const session = (state.sessions || []).find(item => item?.id === sessionId) || options.session || {};
+    const sourceMessages = Array.isArray(session.messages) && session.messages.length
+      ? session.messages
+      : (Array.isArray(state.messages) ? state.messages : []);
+    const cutoff = resolveHistoryCutoff(sourceMessages, options);
+    const candidates = [];
+    const seen = new Set();
     const imageKey = item => text(item.attachmentId || item.attachment_id || item.imageId || item.image_id || item.id)
       || `${text(item.name || item.filename || item.file?.name)}:${String(item.src || item.dataUrl || item.previewSrc || '').slice(-160)}`;
-    const addGroup = (origin, priority, items, context = {}) => {
-      const entries = (Array.isArray(items) ? items : []).filter(item => item && isImageAttachment(item));
-      if (!entries.length) return;
-      let latest = Number(context.updatedAt) || 0;
-      const stableFallback = `${origin === 'uploaded' ? 'uploaded' : origin}_${String(
-        Math.trunc(Number(context.updatedAt) || 0)
-        || text(entries[0]?.attachmentId || entries[0]?.imageId || entries[0]?.name)
-        || 'history'
-      ).replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 100) || 'history'}`;
-      const groupReferenceId = text(context.referenceId || context.selectedReferenceId) || stableFallback;
-      const prepared = entries.map((item, index) => {
-        const sourceIndex = Number(item.sourceIndex ?? item.source_index);
-        const referenceId = text(item.referenceId || item.reference_id || groupReferenceId);
-        const updatedAt = Number(item.updatedAt) || 0;
-        if (updatedAt > latest) latest = updatedAt;
-        return {
-          ...item,
-          sourceIndex: Number.isSafeInteger(sourceIndex) && sourceIndex > 0 ? sourceIndex : index + 1,
-          ...(referenceId && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(referenceId) ? { referenceId } : {}),
-        };
-      });
-      groups.push({ origin, priority, latest, items: prepared });
+    const pushCandidate = (item, messageIndex, extra = {}) => {
+      if (!item || typeof item !== 'object') return false;
+      const index = parseIndex(messageIndex);
+      if (index === null || index >= cutoff) return false;
+      const key = imageKey(item);
+      if (key && seen.has(key)) return false;
+      if (key) seen.add(key);
+      candidates.push({ ...item, ...extra, __chatuiHistoryMessageIndex: index });
+      return true;
     };
 
-    if (typeof deps.getPreviousImageAttachments === 'function') {
+    const hasPersistedGeneratedImageMessages = sourceMessages
+      .slice(0, cutoff)
+      .some(message => message?.role === 'assistant'
+        && parseHistoryContext(message?.imageContext)?.attachments?.length);
+    const minImageIndex = Math.max(0, cutoff - MAX_HISTORY_IMAGE_LOOKBACK);
+    let imageCount = 0;
+    const addImageGroup = (items, role, knownMessageIndex, context = {}) => {
+      const entries = (Array.isArray(items) ? items : []).filter(item => item && isImageAttachment(item));
+      if (!entries.length) return;
+      const anchor = role === 'user'
+        ? (knownMessageIndex >= 0 ? knownMessageIndex : findLastMessageIndex(sourceMessages, cutoff, 'user'))
+        : findUserMessageForImageMessage(sourceMessages, cutoff, knownMessageIndex);
+      if (anchor < 0 || anchor < minImageIndex) return;
+      const groupReferenceId = text(context.referenceId || context.selectedReferenceId);
+      for (let position = 0; position < entries.length && imageCount < MAX_HISTORY_IMAGE_RESOURCES; position += 1) {
+        const item = entries[position];
+        const sourceIndex = Number(item.sourceIndex ?? item.source_index);
+        const referenceId = text(item.referenceId || item.reference_id || groupReferenceId);
+        if (pushCandidate(item, anchor, {
+          ...(Number.isSafeInteger(sourceIndex) && sourceIndex > 0 ? { sourceIndex } : {}),
+          ...(referenceId && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(referenceId) ? { referenceId } : {}),
+        })) {
+          imageCount += 1;
+        }
+      }
+    };
+    const restoreContextImages = async context => {
+      if (!context?.attachments?.length) return [];
+      if (typeof deps.restoreImageAttachmentsFromContext === 'function') {
+        try {
+          const restored = await deps.restoreImageAttachmentsFromContext(context);
+          if (Array.isArray(restored) && restored.length) return restored;
+        } catch (error) {
+          notes.push(`历史图片上下文读取失败：${String(error?.message || '浏览器存储不可用').slice(0, 160)}`);
+          return [];
+        }
+      }
+      return context.attachments;
+    };
+
+    let generatedContext = null;
+    let uploadedContext = null;
+    for (let index = cutoff - 1; index >= minImageIndex; index -= 1) {
+      const message = sourceMessages[index];
+      const context = parseHistoryContext(message?.imageContext);
+      if (!Array.isArray(context?.attachments) || !context.attachments.length) continue;
+      if (message.role === 'assistant' && !generatedContext) generatedContext = { index, context };
+      if (message.role === 'user' && !uploadedContext) uploadedContext = { index, context };
+      if (generatedContext && uploadedContext) break;
+    }
+    if (generatedContext) {
+      addImageGroup(await restoreContextImages(generatedContext.context), 'assistant', generatedContext.index, generatedContext.context);
+    } else if (!hasPersistedGeneratedImageMessages && typeof deps.getPreviousImageAttachments === 'function') {
       try {
         const previous = await deps.getPreviousImageAttachments(sessionId);
-        addGroup('generated', 0, previous);
+        addImageGroup(previous, 'assistant', -1, {});
       } catch (error) {
         notes.push(`最近生成图片上下文读取失败：${String(error?.message || '浏览器存储不可用').slice(0, 160)}`);
       }
     }
-    if (typeof deps.getLatestUploadedImageContext === 'function'
-      && typeof deps.restoreImageAttachmentsFromContext === 'function') {
+    if (uploadedContext) {
+      addImageGroup(await restoreContextImages(uploadedContext.context), 'user', uploadedContext.index, uploadedContext.context);
+    } else if (typeof deps.getLatestUploadedImageContext === 'function') {
       try {
         const context = deps.getLatestUploadedImageContext(sessionId);
         if (context?.attachments?.length) {
-          const restored = await deps.restoreImageAttachmentsFromContext(context);
-          addGroup('uploaded', 1, restored, context);
+          const anchor = findImageContextMessageIndex(sourceMessages, cutoff, context, session);
+          if (anchor >= minImageIndex && anchor < cutoff) {
+            const restored = typeof deps.restoreImageAttachmentsFromContext === 'function'
+              ? await deps.restoreImageAttachmentsFromContext(context)
+              : context.attachments;
+            addImageGroup(restored, 'user', anchor, context);
+          }
         }
       } catch (error) {
         notes.push(`最近上传图片上下文读取失败：${String(error?.message || '浏览器存储不可用').slice(0, 160)}`);
       }
     }
 
-    groups.sort((left, right) => (right.latest - left.latest) || (left.priority - right.priority));
-    const candidates = [];
-    const seen = new Set();
-    for (const group of groups) {
-      for (const item of group.items) {
-        const key = imageKey(item);
-        if (key && seen.has(key)) continue;
-        if (key) seen.add(key);
-        candidates.push(item);
+    const restoreUserAttachments = deps.restoreUserAttachmentsFromContext || root?.restoreUserAttachmentsFromContext;
+    if (typeof restoreUserAttachments === 'function' && typeof deps.prepareChatAttachments === 'function') {
+      const minFileIndex = Math.max(0, cutoff - MAX_HISTORY_FILE_LOOKBACK);
+      let fileCount = 0;
+      for (let index = cutoff - 1; index >= minFileIndex && fileCount < MAX_HISTORY_FILE_RESOURCES; index -= 1) {
+        const message = sourceMessages[index];
+        if (!message || message.role !== 'user' || !message.attachmentContext) continue;
+        const context = parseHistoryContext(message.attachmentContext);
+        const entries = Array.isArray(context?.attachments) ? context.attachments : [];
+        if (!entries.some(item => item && !isImageAttachment(item))) continue;
+        let restored = [];
+        try {
+          restored = await restoreUserAttachments(context);
+        } catch (error) {
+          notes.push(`历史文件上下文读取失败：${String(error?.message || '浏览器存储不可用').slice(0, 160)}`);
+          continue;
+        }
+        const files = (Array.isArray(restored) ? restored : []).filter(item => item && !isImageAttachment(item));
+        if (!files.length) continue;
+        let prepared = [];
+        try {
+          prepared = await deps.prepareChatAttachments(files, {
+            config: options.config,
+            signal: options.signal,
+            sessionId,
+          });
+        } catch (error) {
+          notes.push(`历史文件准备失败：${String(error?.message || '历史附件不可用').slice(0, 160)}`);
+          continue;
+        }
+        for (const item of (Array.isArray(prepared) ? prepared : [])) {
+          if (fileCount >= MAX_HISTORY_FILE_RESOURCES) break;
+          if (pushCandidate(item, index)) fileCount += 1;
+        }
       }
     }
     return candidates;
@@ -509,6 +686,7 @@
     const seenFingerprints = new Set();
     const notes = [];
     const resources = [];
+    const historyAnchors = [];
     const pushUnique = resource => {
       if (!resource) return false;
       const key = resourceFingerprint(resource);
@@ -544,20 +722,26 @@
 
     if (options.includeHistory !== false && resources.length < MAX_AGENT_RESOURCES) {
       const historyCandidates = await collectHistoryAttachments(options.sessionId, options, deps, notes);
+      const anchors = [];
       const historyResources = await prepareAttachmentList(
         historyCandidates,
-        'context',
+        'history',
         options,
         deps,
         usedIds,
         notes,
+        anchors,
       );
       for (const resource of historyResources) {
         if (resources.length >= MAX_AGENT_RESOURCES) break;
         pushUnique(resource);
       }
+      const keptIds = new Set(resources.map(resource => resource.id));
+      for (const anchor of anchors) {
+        if (keptIds.has(anchor.resourceId)) historyAnchors.push(anchor);
+      }
     }
-    return { resources: resources.slice(0, MAX_AGENT_RESOURCES), attachmentNotes: notes.slice(0, 12) };
+    return { resources: resources.slice(0, MAX_AGENT_RESOURCES), attachmentNotes: notes.slice(0, 12), historyAnchors };
   }
 
   function extractMessageText(message = {}) {
@@ -589,22 +773,15 @@
       ? session.messages
       : (Array.isArray(options.state?.messages) ? options.state.messages : []);
     const isStatusText = typeof deps.isChatStatusText === 'function' ? deps.isChatStatusText : () => false;
-    let cutoff = sourceMessages.length;
-    const replacementIndex = parseIndex(options.replacementIndex);
-    if (replacementIndex !== null) {
-      cutoff = Math.min(sourceMessages.length, replacementIndex);
-    } else {
-      const currentIndex = parseIndex(options.currentUserMessageIndex);
-      if (currentIndex !== null && sourceMessages[currentIndex]?.role === 'user') {
-        cutoff = currentIndex;
-      } else if (options.userMessageId) {
-        const found = sourceMessages.findIndex(message => message?.role === 'user' && String(message?.id || '') === String(options.userMessageId));
-        if (found >= 0) cutoff = found;
-      } else {
-        for (let index = sourceMessages.length - 1; index >= 0; index -= 1) {
-          if (sourceMessages[index]?.role === 'user') { cutoff = index; break; }
-        }
-      }
+    const cutoff = resolveHistoryCutoff(sourceMessages, options);
+    const anchorsByMessage = new Map();
+    for (const anchor of Array.isArray(options.historyAnchors) ? options.historyAnchors : []) {
+      const resourceId = text(anchor?.resourceId);
+      const sourceMessageIndex = parseIndex(anchor?.sourceMessageIndex);
+      if (!resourceId || sourceMessageIndex === null || sourceMessageIndex >= cutoff) continue;
+      const ids = anchorsByMessage.get(sourceMessageIndex) || [];
+      if (!ids.includes(resourceId)) ids.push(resourceId);
+      anchorsByMessage.set(sourceMessageIndex, ids);
     }
 
     const mapped = [];
@@ -617,7 +794,7 @@
       if (message.role === 'user' && !content) content = '已发送附件';
       if (!content) continue;
       content = content.slice(0, MAX_MESSAGE_CHARS);
-      mapped.push({ role: message.role, content });
+      mapped.push({ role: message.role, content, sourceIndex: index });
     }
 
     const kept = [];
@@ -635,7 +812,23 @@
       session?.hasSystemPromptOverride ? session?.systemPrompt : (options.config?.systemPrompt || ''),
     );
     if (systemPrompt) messages.push({ role: 'system', content: systemPrompt.slice(0, MAX_MESSAGE_CHARS) });
-    messages.push(...kept);
+    for (const message of kept) {
+      const resourceIds = message.role === 'user' ? (anchorsByMessage.get(message.sourceIndex) || []) : [];
+      if (!resourceIds.length) {
+        messages.push({ role: message.role, content: message.content });
+        continue;
+      }
+      const markers = resourceIds.map(resourceId => {
+        const marker = typeof contract.createHistoryResourceMarker === 'function'
+          ? contract.createHistoryResourceMarker(resourceId)
+          : `[[chatui-history-resource:${resourceId}]]`;
+        return marker ? { type: 'input_text', text: marker } : null;
+      }).filter(Boolean);
+      messages.push({
+        role: message.role,
+        content: [{ type: 'input_text', text: message.content }, ...markers],
+      });
+    }
 
     let current = cleanAgentText(options.promptText ?? options.rawPromptText ?? '');
     const quoteText = cleanAgentText(extractMessageText(options.quotedMessage || {}));
@@ -657,7 +850,6 @@
     }
     return messages;
   }
-
   function resolveMode(options = {}, deps = {}) {
     const state = deps.state || options.state || {};
     if (state.autoMode !== false) return 'auto';
@@ -788,6 +980,7 @@
       state,
       config,
       attachmentNotes: resources.attachmentNotes,
+      historyAnchors: resources.historyAnchors,
     }, deps);
     const mcp = await resolveMcpCapabilities(deps);
     const reasoning = typeof deps.captureReasoningRequestSettings === 'function'

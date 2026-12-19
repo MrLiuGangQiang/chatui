@@ -273,12 +273,18 @@ function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
   assert.ok(AGENT_SYSTEM_PROMPT.includes('仅当最后一条用户消息明确要求生成或编辑图片时'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('不得仅因历史中出现过生图、改图或查询请求就重复执行它们'));
   assert.strictEqual(lastUser.role, 'user');
-  assert.strictEqual(
-    lastUser.content,
-    '2026121400036 这个工单什么情况了',
+  assert.ok(Array.isArray(lastUser.content), 'history-only turns must keep a clear current-turn boundary');
+  const lastText = lastUser.content
+    .filter(part => part.type === 'input_text')
+    .map(part => part.text)
+    .join('\n');
+  assert.ok(lastText.includes('2026121400036 这个工单什么情况了'));
+  assert.ok(lastText.includes('历史对话中的附件和助手回复只属于过去'));
+  assert.ok(
+    !lastUser.content.some(part => part.type === 'input_image'),
     'history images must not be attached to a text-only current user turn',
   );
-  assert.ok(!JSON.stringify(input).includes('HISTORY_IMAGE'), 'history image bytes must not be injected as current-turn evidence');
+  assert.ok(!JSON.stringify(input).includes('HISTORY_IMAGE'), 'unreferenced history image bytes must stay out of model input');
 
   const explicitRequest = makeRequest({
     messages: [{ role: 'user', content: '分析本轮附件' }],

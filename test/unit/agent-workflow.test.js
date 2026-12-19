@@ -226,7 +226,17 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
   const session = {
     id: 'session-resources',
     messages: [
-      { id: 'u1', role: 'user', content: '第一问', rawText: '第一问' },
+      {
+        id: 'u1',
+        role: 'user',
+        content: '第一问',
+        rawText: '第一问',
+        imageContext: JSON.stringify({
+          target: 'uploaded',
+          referenceId: 'history-1',
+          attachments: [{ name: 'history.png', type: 'image/png', referenceId: 'history-1' }],
+        }),
+      },
       { id: 'a1', role: 'assistant', content: '第一答', rawText: '第一答' },
       { id: 'u2', role: 'user', content: '当前问题', rawText: '当前问题', messageIndex: '2' },
     ],
@@ -283,11 +293,17 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
   assert.strictEqual(request.options.imageStylePrompt, '水彩风格');
   assert.deepStrictEqual(request.messages.map(message => message.role), ['user', 'assistant', 'user']);
   assert.strictEqual(request.messages.at(-1).content, '当前问题');
-  assert.deepStrictEqual(request.resources.map(resource => resource.source), ['current', 'quoted', 'context']);
+  assert.deepStrictEqual(request.resources.map(resource => resource.source), ['current', 'quoted', 'history']);
   for (const resource of request.resources) {
     assert.match(resource.id, /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
     assert.ok(resource.data || resource.text);
   }
+  const input = buildAgentInput(request);
+  const historyUser = input.find(message => message.role === 'user');
+  const currentUser = input.filter(message => message.role === 'user').at(-1);
+  assert.ok(JSON.stringify(historyUser).includes('CCC'), 'historical images stay attached to their original user turn');
+  assert.ok(!JSON.stringify(currentUser).includes('CCC'), 'historical images must not be promoted into the current user turn');
+  assert.ok(JSON.stringify(currentUser).includes('AAA'), 'current attachments remain the current-turn visual evidence');
 
   const emptySelection = agentWorkflow.createAgentWorkflow({
     ...fixture.deps,
@@ -1958,7 +1974,7 @@ function testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData() {
 }
 
 
-async function testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUploads() {
+async function testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUploads() {
   const imageDataUrl = index => 'data:image/png;base64,iVBORw0KGgo' + Buffer.from('image-' + index).toString('base64');
   const generated = Array.from({ length: 5 }, (_, index) => ({
     attachmentId: 'att_generated_' + (index + 1),
@@ -1968,6 +1984,7 @@ async function testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUplo
     name: 'dog-' + (index + 1) + '.png',
     type: 'image/png',
     dataUrl: imageDataUrl('generated-' + (index + 1)),
+    src: imageDataUrl('generated-' + (index + 1)),
     updatedAt: 2000,
   }));
   const uploaded = Array.from({ length: 4 }, (_, index) => ({
@@ -1980,15 +1997,49 @@ async function testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUplo
     src: imageDataUrl('uploaded-' + (index + 1)),
     updatedAt: 1000,
   }));
+  const session = {
+    id: 'session-history-images',
+    messages: [
+      {
+        id: 'u-history',
+        role: 'user',
+        content: '先上传这些图片',
+        rawText: '先上传这些图片',
+        messageIndex: '0',
+        imageContext: JSON.stringify({
+          target: 'uploaded',
+          referenceId: 'imgref_uploaded4',
+          updatedAt: 1000,
+          attachments: uploaded,
+        }),
+      },
+      {
+        id: 'a-history',
+        role: 'assistant',
+        content: '已生成五张图片',
+        rawText: '已生成五张图片',
+        responseIndex: '1',
+        imageContext: JSON.stringify({
+          target: 'previous',
+          referenceId: 'imgref_generated5',
+          updatedAt: 2000,
+          attachments: generated,
+        }),
+      },
+      {
+        id: 'u-current',
+        role: 'user',
+        content: '第二张图的背景给我详细描述一下',
+        rawText: '第二张图的背景给我详细描述一下',
+        messageIndex: '2',
+      },
+    ],
+    display: [],
+  };
   const fixture = makeFixture({
+    session,
     deps: {
-      getPreviousImageAttachments: async () => generated,
-      getLatestUploadedImageContext: () => ({
-        updatedAt: 1000,
-        referenceId: 'imgref_uploaded4',
-        attachments: uploaded.map(item => ({ ...item, src: item.dataUrl })),
-      }),
-      restoreImageAttachmentsFromContext: async () => uploaded,
+      restoreImageAttachmentsFromContext: async context => context?.referenceId === 'imgref_generated5' ? generated : uploaded,
     },
   });
   const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
@@ -1996,17 +2047,17 @@ async function testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUplo
     sessionId: fixture.session.id,
     promptText: '第二张图的背景给我详细描述一下',
     rawPromptText: '第二张图的背景给我详细描述一下',
-    currentUserMessageIndex: 0,
+    currentUserMessageIndex: 2,
   });
   const { request } = prepared;
 
-  assert.strictEqual(request.resources.length, 9, 'all 5 fresh generated images and 4 old uploads must remain in the bounded context');
-  assert.deepStrictEqual(request.resources.map(item => item.source), new Array(9).fill('context'));
+  assert.strictEqual(request.resources.length, 9, 'all 5 recent generated images and 4 old uploads must stay anchored in bounded history');
+  assert.deepStrictEqual(request.resources.map(item => item.source), new Array(9).fill('history'));
   const generatedResources = request.resources.slice(0, 5);
   assert.deepStrictEqual(
     generatedResources.map(item => item.sourceIndex),
     [1, 2, 3, 4, 5],
-    'fresh generated images must keep their batch indexes and rank before older uploads',
+    'recent generated images must keep their batch indexes and rank before older uploads',
   );
   assert.ok(generatedResources.every(item => item.referenceId === 'imgref_generated5'));
   assert.ok(generatedResources.every(item => item.mime === 'image/png'));
@@ -2018,22 +2069,30 @@ async function testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUplo
   assert.ok(uploadedResources.every(item => item.referenceId === 'imgref_uploaded4'));
 
   const input = buildAgentInput(request);
+  const historyUser = input.filter(message => message.role === 'user')[0];
   const lastUser = input.filter(message => message.role === 'user').at(-1);
-  assert.ok(Array.isArray(lastUser.content), 'context images must be injected as multimodal input evidence');
-  const imageParts = lastUser.content.filter(part => part.type === 'input_image');
+  assert.ok(Array.isArray(historyUser.content), 'historical images must be attached to their original user turn');
+  const imageParts = historyUser.content.filter(part => part.type === 'input_image');
   assert.strictEqual(imageParts.length, 9);
   assert.deepStrictEqual(
     imageParts.slice(0, 5).map(part => part.image_url),
     generated.map(item => item.dataUrl),
-    'the first 5 visual evidence parts must be the generated batch in order',
+    'the first 5 historical visual evidence parts must be the generated batch in order',
   );
-  const evidenceText = lastUser.content
+  const evidenceText = historyUser.content
     .filter(part => part.type === 'input_text')
     .map(part => part.text)
     .join('\n');
   assert.ok(evidenceText.includes('第 2 张'));
   assert.ok(evidenceText.includes('imgref_generated5'));
-  assert.ok(evidenceText.includes('不构成生图/改图指令'));
+  assert.ok(evidenceText.includes('仅属于历史对话，不是本轮附件'));
+  assert.ok(!Array.isArray(lastUser.content) || lastUser.content.every(part => part.type !== 'input_image'),
+    'historical images must not be promoted into the current user turn');
+  const currentText = Array.isArray(lastUser.content)
+    ? lastUser.content.filter(part => part.type === 'input_text').map(part => part.text).join('\n')
+    : String(lastUser.content || '');
+  assert.ok(currentText.includes('第二张图的背景给我详细描述一下'));
+  assert.ok(currentText.includes('当前消息没有新增附件'));
   assert.strictEqual(request.mode, 'auto', 'a visual follow-up must not become an automatic image generation/edit instruction');
 }
 
@@ -2568,5 +2627,5 @@ module.exports = [
   testRunAgentPreservesDeliveredImagesWhenRestartedJobWasIncomplete,
   testTraceProjectionStripsSensitiveFields,
   testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData,
-  testAgentRequestKeepsFiveGeneratedContextImagesAheadOfFourOldUploads,
+  testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUploads,
 ];

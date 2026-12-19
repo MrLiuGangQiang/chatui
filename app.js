@@ -29,6 +29,7 @@ function getAgentWorkflow(){
     pluginService:registry?.get?.("pluginService")||null,
     sessionStorage:window.sessionStorage,
     prepareChatAttachments,
+    restoreUserAttachmentsFromContext,
     getLatestUploadedImageContext,
     getPreviousImageAttachments,
     restoreImageAttachmentsFromContext,

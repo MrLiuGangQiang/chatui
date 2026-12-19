@@ -37,6 +37,7 @@
 - 新增、移动或删除前端模块/公共静态资源时，按需同步 `chatuiAssetManifest`、`server/http/static.js` 白名单、`Dockerfile`、缓存版本与静态/Bundle 测试。
 - 根目录静态入口受保护：`index.html`、`app.js`、`styles.css`、`favicon.svg`、`server.js`。只做必要修改；涉及入口装配、缓存、运行时或发布身份时，同步验证静态服务、Docker 镜像、测试和发布配置。
 - Agent 失败关闭：普通消息仅走服务端 Agent 任务循环（`/api/agent-jobs`）。初始化、模型输出、工具校验或执行失败时，直接报告配置、网络或协议错误，不得回退到已删除的关键词/意图路由或伪装成澄清问题。显式图片编辑器和强制生图是仅有的直接图片路由，不得重新引入旧意图/澄清管线。
+- Agent 当前任务必须由最后一条用户消息及本轮附件（`source=current/quoted`）定义；历史附件必须锚定回原始历史用户轮次（`source=history`），不得冒充当前轮证据，历史助手回复、旧截图或旧文件不得替代本轮任务。可读文本、CSV、DOCX 等附件必须在服务端转成当前用户轮次的内联证据，不能只依赖上游 `input_file`；附件正文不可读时必须明确说明，不得猜测或改写上一轮回复。Agent 上下文组装变更必须补充确定性回归测试，覆盖新旧附件隔离与历史文件恢复。
 - Agent/MCP 契约以 `shared/agent-contract.js` 为准：不得另立重复的预算常量；保持 `destructive` 工具默认不选中、`availability` 门禁、受控资源清单、MCP 鉴权优先级，以及原始工具结果只回传模型、不向用户泄露。
 - 用户可见错误必须平实、可行动；内部诊断和错误码只进日志，不进消息气泡。
 - Bundle/静态缓存：仅当 `?v=` 与当前内容指纹一致时 Bundle 可返回 `public, max-age=31536000, immutable`；裸地址、不匹配版本、入口 HTML 及 `.js/.css/.json` 使用 `no-store`，图片等其他静态资源按短缓存。

@@ -7,6 +7,7 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 const { readReleaseNotes } = require('../../server/services/release-notes.service');
 const { createVersionChangelogController } = require('../../client/ui/version-changelog');
+const { readVersion } = require('../../scripts/version-source');
 
 function testReleaseNotesAreOptionalAndVersionSorted() {
   const missingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-release-notes-empty-'));
@@ -42,20 +43,27 @@ function testReleaseNotesAreOptionalAndVersionSorted() {
   }
 }
 
-function testReleaseNotesRemainOptionalAndGitHubReleaseUsesGeneratedNotes() {
+function testReleaseNotesAreRequiredAndUsedForGitHubRelease() {
   const root = path.join(__dirname, '../..');
   const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const currentVersion = `v${readVersion({ root })}`;
+  const repositoryReleases = readReleaseNotes({ root });
   assert.ok(dockerfile.includes('COPY docs/releases ./docs/releases'),
-    'Docker runtime must keep optional existing release notes for /api/changelog');
-  assert.ok(workflow.includes('generate_release_notes: true'),
-    'new GitHub Releases must use GitHub-generated notes');
-  assert.ok(!workflow.includes('name: Checkout release notes'),
-    'GitHub Release publishing must not require checked-in release notes');
-  assert.ok(!workflow.includes('docs/releases/${tag}.md'),
-    'GitHub Release publishing must not require a per-version docs file');
-  assert.ok(workflow.includes('getReleaseByTag') && workflow.includes('updateRelease') && workflow.includes('createRelease'),
-    'GitHub Release publishing must confirm an existing release or create a new one');
+    'Docker runtime must include versioned release notes for /api/changelog');
+  assert.ok(workflow.includes('node scripts/verify-release.js'),
+    'release validation must reject missing or malformed release notes before building images');
+  assert.ok(workflow.includes('name: Checkout release notes'),
+    'GitHub Release must check out the release tag before reading its notes');
+  assert.ok(workflow.includes('const notesPath = `docs/releases/${tag}.md`;'),
+    'GitHub Release must read the versioned release notes file');
+  assert.ok(workflow.includes("const body = fs.readFileSync(notesPath, 'utf8').trim();"),
+    'GitHub Release body must come from the checked-in version notes');
+  assert.ok(workflow.includes('body,'));
+  assert.ok(!workflow.includes('generate_release_notes: true'),
+    'GitHub Release must not substitute generated notes for the version log');
+  assert.ok(repositoryReleases.some(item => item.version === currentVersion && item.title === `ChatUI ${currentVersion}`),
+    `current release log is missing or malformed: docs/releases/${currentVersion}.md`);
 }
 
 function testVersionChangelogIsWiredToTheVersionBadges() {
@@ -167,7 +175,7 @@ function testMobileModelSelectScrolling() {
 
 module.exports = [
   testReleaseNotesAreOptionalAndVersionSorted,
-  testReleaseNotesRemainOptionalAndGitHubReleaseUsesGeneratedNotes,
+  testReleaseNotesAreRequiredAndUsedForGitHubRelease,
   testVersionChangelogIsWiredToTheVersionBadges,
   testVersionChangelogRendersMarkdownThroughTheSharedRenderer,
   testVersionChangelogMarksAllReleasesRead,

@@ -138,6 +138,46 @@ function testReleaseVerificationRequiresMatchingSemverTag() {
   assert.strictEqual(verifyRelease(tag).tag, tag);
   assert.throws(() => releaseVersion(packageJson.version), /vMAJOR\.MINOR\.PATCH/);
 }
+function testReleaseVerificationRequiresVersionedReleaseNotes() {
+  const { root } = createProjectFixture();
+  const tag = 'v1.2.3';
+  try {
+    assert.throws(
+      () => verifyRelease(tag, { root }),
+      /release notes are missing: docs\/releases\/v1\.2\.3\.md/
+    );
+
+    fs.mkdirSync(path.join(root, 'docs', 'releases', 'v1.2.3.md'), { recursive: true });
+    assert.throws(
+      () => verifyRelease(tag, { root }),
+      /release notes must be a regular file: docs\/releases\/v1\.2\.3\.md/
+    );
+
+    fs.rmSync(path.join(root, 'docs', 'releases', 'v1.2.3.md'), { recursive: true });
+    writeFixtureFile(root, 'docs/releases/v1.2.3.md', ' \n');
+    assert.throws(
+      () => verifyRelease(tag, { root }),
+      /release notes are empty: docs\/releases\/v1\.2\.3\.md/
+    );
+
+    writeFixtureFile(root, 'docs/releases/v1.2.3.md', '# ChatUI v1.2.3\n');
+    assert.throws(
+      () => verifyRelease(tag, { root }),
+      /release notes must include user-readable details/
+    );
+
+    writeFixtureFile(root, 'docs/releases/v1.2.3.md', '# ChatUI v1.2.4\n\n错误版本\n');
+    assert.throws(
+      () => verifyRelease(tag, { root }),
+      /release notes heading must be "# ChatUI v1\.2\.3"/
+    );
+
+    writeFixtureFile(root, 'docs/releases/v1.2.3.md', '# ChatUI v1.2.3\n\n用户可读的更新说明。\n');
+    assert.strictEqual(verifyRelease(tag, { root }).releaseNotes, 'docs/releases/v1.2.3.md');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
 
 
 function testArchitectureCheckFreezesLegacyGrowth() {
@@ -269,6 +309,7 @@ module.exports = [
   testProjectCheckRequiresRegularStaticAndRuntimeFiles,
   testArchitectureCheckFreezesLegacyGrowth,
   testReleaseVerificationRequiresMatchingSemverTag,
+  testReleaseVerificationRequiresVersionedReleaseNotes,
   testSyntaxCheckRecursivelyIncludesControlledSourcesAndExcludesGeneratedDirectories,
   testSyntaxCheckRejectsInvalidNestedControlledJavaScript,
   testSyntaxCheckFailsClosedWhenControlledPathsAreMissingOrWrongType,

@@ -1,6 +1,6 @@
 # 仓库规则
 
-> ChatUI 是无需构建的 Node.js + 浏览器单页应用，包含 OpenAI 兼容代理、聊天、生图/图片编辑、附件、Markdown、会话、任务、用量统计等能力。本文件只保留项目专属、可执行且非显然的规则，与其他说明冲突时以本文件为准；模块边界以“依赖方向”为准。除非用户明确要求，不得创建或恢复 `docs/`，也不要新增文档文件。
+> ChatUI 是无需构建的 Node.js + 浏览器单页应用，包含 OpenAI 兼容代理、聊天、生图/图片编辑、附件、Markdown、会话、任务、用量统计等能力。本文件只保留项目专属、可执行且非显然的规则，与其他说明冲突时以本文件为准；模块边界以“依赖方向”为准。除发版必须的 `docs/releases/vMAJOR.MINOR.PATCH.md` 外，未经用户明确要求不得创建或恢复 `docs/` 或其他文档文件。
 
 ## 执行原则
 
@@ -32,6 +32,7 @@
 ## 硬规则
 
 - `version.json` 是唯一版本来源；`package.json` 和 `package-lock.json` 是 npm 镜像。必须通过 `npm run release:prepare` 更新版本，禁止手改。
+- 每次正式发版必须在同一候选提交包含 `docs/releases/vX.Y.Z.md` 版本日志：标题为 `# ChatUI vX.Y.Z`、正文非空且为用户可读的本次更新说明。缺失或格式错误时发布校验必须失败；GitHub Release 正文必须使用该文件，禁止以自动生成说明替代。
 - 项目没有构建步骤。`server/http/static.js` 在请求时根据 `index.html` 的 `chatuiAssetManifest` 拼装 `/assets/chatui.bundle.js|css`。
 - 新增、移动或删除前端模块/公共静态资源时，按需同步 `chatuiAssetManifest`、`server/http/static.js` 白名单、`Dockerfile`、缓存版本与静态/Bundle 测试。
 - 根目录静态入口受保护：`index.html`、`app.js`、`styles.css`、`favicon.svg`、`server.js`。只做必要修改；涉及入口装配、缓存、运行时或发布身份时，同步验证静态服务、Docker 镜像、测试和发布配置。
@@ -81,7 +82,7 @@ config/public.json
 - `npm run check:project`、`npm run check:architecture`、`npm run check:syntax`：快速静态检查。
 - `npm test -- <路径或片段>`：按改动范围跑聚焦测试；也可用 `node test/run-tests.js <file>` 直接调用测试运行器，不得直接执行测试套件文件作为测试证据。
 - `npm run check`：唯一全量门禁，仅按“测试分级”在发布流水线中执行。
-- `npm run release:prepare`：递增 `version.json` 并同步 npm 镜像，不创建文档或发布说明文件。
+- `npm run release:prepare`：递增 `version.json` 并同步 npm 镜像；不会自动创建版本日志，发版候选必须另补 `docs/releases/vX.Y.Z.md`。
 - `npm run preview:release`：构建并验证候选 Docker 镜像（需要 Docker）。
 
 ## 代码风格
@@ -127,12 +128,12 @@ config/public.json
 用户要求 **提交并发版**（例如“commit and release”）时，必须完成完整发版流程；只推送 Git tag 不算完成发版。
 
 1. 基于当前 `origin/main` 准备干净的已提交候选，禁止用脏工作区或不同 worktree 的结果发版。
-2. 运行 `npm run release:prepare` 更新 `version.json` 并同步 `package.json`、`package-lock.json`；禁止手选版本号。
+2. 运行 `npm run release:prepare` 更新 `version.json` 并同步 `package.json`、`package-lock.json`；禁止手选版本号。在同一候选提交新增或更新 `docs/releases/vX.Y.Z.md`，写入本次用户可读的版本日志，标题必须为 `# ChatUI vX.Y.Z` 且正文非空。
 3. 本地只跑受影响的聚焦测试；有 Docker 时运行 `npm run preview:release`。
 4. 推送候选到 `main`，等待必需 CI 通过，包括静态检查和 `Exact Docker runtime`。
-5. 在该精确提交上创建并推送 **annotated** `vMAJOR.MINOR.PATCH` tag。发布流水线的 `validate` 任务对候选只跑一次 `npm run check`；任何检查或测试失败立即终止发版，不得继续构建、提升镜像或创建 GitHub Release；失败 tag 不得复用，修复后必须用新候选重验。
-6. 流水线构建带提交 SHA 和运行时源码指纹的候选镜像，按 digest 启动并验证 `/api/version`（版本、Git SHA、源码指纹一致），再将同一 digest 提升为语义版本、`v` 前缀和 `latest` 标签；验证与提升之间禁止重建。创建或确认已发布的非草稿 GitHub Release（新建时使用 GitHub 自动生成说明）。
-7. 汇报前确认：tag 触发的工作流已完成；GitHub Release 已发布；Docker Hub 和 ACR 版本标签均解析到已验证 digest；`/api/version` 三项匹配。报告准确版本、提交、tag、Release 状态、已验证 digest、Docker 流程结果和剩余部署动作；验证未结束只能说明“发版进行中”。
+5. 在该精确提交上创建并推送 **annotated** `vMAJOR.MINOR.PATCH` tag。发布流水线的 `validate` 任务先校验版本、镜像元数据与对应版本日志；版本日志缺失、为空、标题不匹配或缺少正文时立即终止，随后对候选只跑一次 `npm run check`；任何检查或测试失败立即终止发版，不得继续构建、提升镜像或创建 GitHub Release；失败 tag 不得复用，修复后必须用新候选重验。
+6. 流水线构建带提交 SHA 和运行时源码指纹的候选镜像，按 digest 启动并验证 `/api/version`（版本、Git SHA、源码指纹一致），再将同一 digest 提升为语义版本、`v` 前缀和 `latest` 标签；验证与提升之间禁止重建。创建或确认已发布的非草稿 GitHub Release，正文必须使用候选提交中的 `docs/releases/vX.Y.Z.md`，禁止用自动生成说明替代。
+7. 汇报前确认：tag 触发的工作流已完成；GitHub Release 已发布且正文来自对应 `docs/releases/vX.Y.Z.md`；Docker Hub 和 ACR 版本标签均解析到已验证 digest；`/api/version` 三项匹配。报告准确版本、提交、tag、Release 状态、已验证 digest、Docker 流程结果和剩余部署动作；验证未结束只能说明“发版进行中”。
 
 打包或部署热修复同样遵守以上完整流程。
 

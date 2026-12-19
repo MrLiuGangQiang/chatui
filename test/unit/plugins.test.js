@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { Readable } = require('stream');
 const { JSDOM } = require('jsdom');
 const { createChatJobHandlers } = require('../../server/jobs/chat');
@@ -2257,6 +2258,30 @@ async function testPluginWorkflowRegistryExposesLoadedInstance() {
     dom.window.close();
   }
 }
+
+function testCommonJsPluginWorkflowImportDoesNotRegisterBrowserInstance() {
+  const context = vm.createContext({ module: { exports: {} }, console });
+  vm.runInContext(
+    fs.readFileSync(path.join(__dirname, '../../client/runtime/module-registry.js'), 'utf8'),
+    context,
+    { filename: 'module-registry.js' },
+  );
+  context.module = { exports: {} };
+  vm.runInContext(
+    fs.readFileSync(path.join(__dirname, '../../client/features/plugins/workflow.js'), 'utf8'),
+    context,
+    { filename: 'plugin-workflow.js' },
+  );
+  const registry = context[Symbol.for('chatui.module-registry.v1')];
+  const moduleRegistry = registry?.get?.('moduleRegistry');
+  assert.strictEqual(typeof context.module.exports.createPluginWorkflow, 'function');
+  assert.strictEqual(
+    moduleRegistry?.resolve?.('pluginWorkflow'),
+    null,
+    'CommonJS imports must not register a live browser plugin workflow globally',
+  );
+}
+
 async function testManagedPluginChatRejectsResponsesTransportBeforeJobCreation() {
   const principalService = createRequestPrincipalService({ secret: 'a'.repeat(32) });
   const principal = principalService.attach({}, {});
@@ -3108,6 +3133,7 @@ module.exports = [
   testPluginDefaultSelectionRespectsAdminToolDefaults,
   testPluginDefaultSelectionWaitsForPreload,
   testPluginWorkflowRegistryExposesLoadedInstance,
+  testCommonJsPluginWorkflowImportDoesNotRegisterBrowserInstance,
   testManagedPluginChatRejectsResponsesTransportBeforeJobCreation,
   testChatWorkflowBundlesPluginModulesAndUsesPluginBranchOnlyAfterSelection,
 ];

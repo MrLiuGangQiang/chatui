@@ -1188,9 +1188,13 @@
 
   const api = Object.freeze({ createPluginWorkflow });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  const instance = createPluginWorkflow();
-  root?.[Symbol.for('chatui.module-registry.v1')]?.get?.('moduleRegistry')?.register('pluginWorkflow', instance);
-  if (root?.document?.getElementById?.('mcpConfigBtn')) {
-    instance.initPanel();
+  // Node tests import this module for its factory; only the classic browser
+  // script creates and registers the live singleton used by app.js.
+  if (typeof module === 'undefined' || !module.exports) {
+    const instance = createPluginWorkflow();
+    root?.[Symbol.for('chatui.module-registry.v1')]?.get?.('moduleRegistry')?.register('pluginWorkflow', instance);
+    if (root?.document?.getElementById?.('mcpConfigBtn')) {
+      instance.initPanel();
+    }
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this);

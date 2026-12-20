@@ -234,8 +234,34 @@ async function extractProxyRequest(req, res) {
   return { body, baseUrl, apiKey, extraHeaders };
 }
 
-async function fetchWithValidatedRedirects(url, options, { allowPrivate = privateUpstreamAllowed(), maxRedirects = 5, fetchImpl = fetch } = {}) {
-  let currentUrl = new URL(String(url));
+const SAFE_CROSS_ORIGIN_HEADER_NAMES = new Set(['accept', 'accept-encoding', 'accept-language', 'cache-control', 'range', 'user-agent']);
+
+function headerEntries(headers = {}) {
+  if (headers && typeof headers.entries === 'function') return [...headers.entries()];
+  return Object.entries(headers || {});
+}
+
+function safeCrossOriginHeaders(headers = {}) {
+  const result = {};
+  for (const [name, value] of headerEntries(headers)) {
+    if (!SAFE_CROSS_ORIGIN_HEADER_NAMES.has(String(name).toLowerCase())) continue;
+    result[name] = value;
+  }
+  return result;
+}
+
+function hasUnsafeCrossOriginHeaders(headers = {}) {
+  return headerEntries(headers).some(([name]) => !SAFE_CROSS_ORIGIN_HEADER_NAMES.has(String(name).toLowerCase()));
+}
+
+async function fetchWithValidatedRedirects(url, options, {
+  allowPrivate = privateUpstreamAllowed(),
+  maxRedirects = 5,
+  fetchImpl = fetch,
+  crossOriginRedirect = 'reject',
+} = {}) {
+  const initialUrl = new URL(String(url));
+  let currentUrl = initialUrl;
   for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
     if (!await assertResolvedUpstreamUrl(currentUrl, { allowPrivate })) {
       const err = new Error('上游地址解析到非公网网络或无法解析');
@@ -243,7 +269,24 @@ async function fetchWithValidatedRedirects(url, options, { allowPrivate = privat
       err.code = 'INVALID_UPSTREAM_ADDRESS';
       throw err;
     }
-    const requestOptions = { ...options, redirect: 'manual' };
+    if (initialUrl.protocol === 'https:' && currentUrl.protocol === 'http:') {
+      const err = new Error('上游重定向不允许从 HTTPS 降级到 HTTP');
+      err.statusCode = 400;
+      err.code = 'UPSTREAM_REDIRECT_DOWNGRADE';
+      throw err;
+    }
+    const crossOrigin = currentUrl.origin !== initialUrl.origin;
+    if (crossOrigin && crossOriginRedirect !== 'safe' && hasUnsafeCrossOriginHeaders(options.headers)) {
+      const err = new Error('上游重定向到了其他来源，已拒绝携带凭据');
+      err.statusCode = 400;
+      err.code = 'UPSTREAM_CROSS_ORIGIN_REDIRECT';
+      throw err;
+    }
+    const requestOptions = {
+      ...options,
+      redirect: 'manual',
+      headers: crossOrigin ? safeCrossOriginHeaders(options.headers) : options.headers,
+    };
     if (!allowPrivate) requestOptions.dispatcher = upstreamDispatcher({ allowPrivate });
     const response = await fetchImpl(currentUrl, requestOptions);
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
@@ -333,7 +376,7 @@ function createIdleTimeoutController({ timeoutMs, onTimeout, setTimer = setTimeo
   };
 }
 
-function createUpstreamFetch(url, { method, headers, body, job, upstreamTimeoutMs, signal: parentSignal = null }) {
+function createUpstreamFetch(url, { method, headers, body, job, upstreamTimeoutMs, signal: parentSignal = null, crossOriginRedirect = 'reject' }) {
   const controller = new AbortController();
   const idleTimeout = createIdleTimeoutController({
     timeoutMs: upstreamTimeoutMs,
@@ -356,7 +399,7 @@ function createUpstreamFetch(url, { method, headers, body, job, upstreamTimeoutM
   idleTimeout.touch();
   const request = summarizeUpstreamRequest(url, { method, body, job });
   const upstreamHeaders = withChatuiUserAgent(headers);
-  const response = fetchWithValidatedRedirects(url, { method, headers: upstreamHeaders, body, signal: controller.signal })
+  const response = fetchWithValidatedRedirects(url, { method, headers: upstreamHeaders, body, signal: controller.signal }, { crossOriginRedirect })
     .catch(err => {
       safeLog('[upstream-request] failed', { ...request, ...readUpstreamErrorDetails(err) }, { always: true });
       throw err;
@@ -434,4 +477,4 @@ function findJobOr404(store, id, res, principal) {
   return job;
 }
 
-module.exports = { createIdleTimeoutController, readUpstreamText, CHAT_BODY_BYTES, CHAT_VISUAL_BODY_BYTES, CHAT_FILE_BODY_BYTES, MAX_FILE_INPUT_DECODED_BYTES, IMAGE_BODY_BYTES, hasVisualChatAttachment, isResponsesFileDataRequest, proxyAccessAudit, responsesInputFileDataParts, inspectFileDataUri, inspectResponsesFileData, validateChatRequestBody, makeJobId, getJobIdFromUrl, publicJob, createJobEvents, extractProxyRequest, configuredUpstreamProxyUrl, upstreamDispatcher, fetchWithValidatedRedirects, readUpstreamErrorDetails, summarizeUpstreamRequest, createUpstreamFetch, safeParseJson, respondJobError, normalizeUpstreamErrorMessage, findJobOr404 };
+module.exports = { createIdleTimeoutController, readUpstreamText, CHAT_BODY_BYTES, CHAT_VISUAL_BODY_BYTES, CHAT_FILE_BODY_BYTES, MAX_FILE_INPUT_DECODED_BYTES, IMAGE_BODY_BYTES, hasVisualChatAttachment, isResponsesFileDataRequest, proxyAccessAudit, responsesInputFileDataParts, inspectFileDataUri, inspectResponsesFileData, validateChatRequestBody, makeJobId, getJobIdFromUrl, publicJob, createJobEvents, extractProxyRequest, configuredUpstreamProxyUrl, upstreamDispatcher, fetchWithValidatedRedirects, safeCrossOriginHeaders, readUpstreamErrorDetails, summarizeUpstreamRequest, createUpstreamFetch, safeParseJson, respondJobError, normalizeUpstreamErrorMessage, findJobOr404 };

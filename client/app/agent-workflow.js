@@ -1543,19 +1543,21 @@
       context.artifacts = artifacts;
       const known = new Set((context.liveImages || []).map(item => item.artifactId));
       context.artifactQueueIds ||= new Set();
+      const tasks = [];
       for (const artifact of artifacts) {
         if (known.has(artifact.id) || context.artifactQueueIds.has(artifact.id)) continue;
         context.artifactQueueIds.add(artifact.id);
-        const task = async () => {
+        tasks.push((async () => {
           try {
             await deliverLiveArtifact(artifact, context);
           } catch (error) {
             if (isAbortLike(error, context.signal)) return;
             context.imageErrors?.set?.(artifact.id, error);
-            context.artifactQueueIds?.delete?.(artifact.id);
           }
-        };
-        context.imageQueue = context.imageQueue.then(task, task);
+        })());
+      }
+      if (tasks.length) {
+        context.imageQueue = Promise.all([context.imageQueue, ...tasks]).then(() => undefined);
       }
     }
 
@@ -1854,6 +1856,16 @@
 
     function handleJobSnapshot(job, context) {
       if (!job || !context) return;
+      const incomingSeq = Number.isSafeInteger(job.agentStreamSeq) ? job.agentStreamSeq : null;
+      const previousSeq = Number.isSafeInteger(context.lastAgentStreamSeq) ? context.lastAgentStreamSeq : null;
+      const incomingFrameSeq = Number.isSafeInteger(job.agentStreamFrameSeq) ? job.agentStreamFrameSeq : null;
+      const previousFrameSeq = Number.isSafeInteger(context.lastAgentStreamFrameSeq) ? context.lastAgentStreamFrameSeq : null;
+      const newerState = incomingSeq !== null && (previousSeq === null || incomingSeq > previousSeq);
+      const newerFrame = incomingFrameSeq !== null && (previousFrameSeq === null || incomingFrameSeq > previousFrameSeq);
+      if (incomingFrameSeq !== null && !newerFrame && !newerState) return;
+      if (incomingFrameSeq === null && incomingSeq !== null && !newerState) return;
+      if (incomingSeq !== null) context.lastAgentStreamSeq = incomingSeq;
+      if (incomingFrameSeq !== null) context.lastAgentStreamFrameSeq = incomingFrameSeq;
       queueLiveArtifacts(job, context);
       const trace = job.agentTrace && typeof job.agentTrace === 'object'
         ? normalizeTrace(job.agentTrace)

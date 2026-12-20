@@ -54,6 +54,14 @@ function testRequiredContextOverflowFailsWithoutSemanticTruncation() {
   );
 }
 
+function testInputFileDataCountsTowardContextBudget() {
+  const fileData = 'data:application/pdf;base64,' + 'A'.repeat(8000);
+  const result = contextBudget.applyContextBudget([
+    { role: 'user', content: [{ type: 'input_file', filename: 'report.pdf', file_data: fileData }] },
+  ], { inputBudgetTokens: 200 });
+  assert.strictEqual(result.requiredOverflow, true, 'native file payloads must not bypass the context budget');
+}
+
 function testExplicitQuoteIsProtectedAndOverflowFailsClosed() {
   const workflow = chatWorkflow.createChatWorkflow({ state: {}, applyContextBudget: contextBudget.applyContextBudget });
   assert.strictEqual(workflow.protectedContextMessageCount({ quotedMessage: { role: 'assistant' } }), 1, 'an explicit quote is required execution context');
@@ -75,5 +83,6 @@ module.exports = [
   testContextBudgetPreservesSelectedRouteMessage,
   testContextBudgetKeepsProtectedHistoryInChronologicalOrder,
   testRequiredContextOverflowFailsWithoutSemanticTruncation,
+  testInputFileDataCountsTowardContextBudget,
   testExplicitQuoteIsProtectedAndOverflowFailsClosed,
 ];

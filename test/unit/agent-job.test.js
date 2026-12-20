@@ -439,6 +439,7 @@ function testPublicAgentErrorMapsProtocolFailuresToPlainCopy() {
     ['PLUGIN_SERVER_SELECTION_INVALID', '模型选择了不可用的 MCP 服务，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
     ['PLUGIN_TOOL_NOT_AUTHORIZED', '模型请求了不可用的 MCP 工具，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
     ['AGENT_REPEATED_TOOL_CALL', '模型重复调用同一个工具，已停止执行。', contract.AGENT_ERROR_MESSAGES.repeatedToolCall],
+    ['CONTEXT_REQUIRED_CONTENT_TOO_LARGE', '模型上下文溢出', '本轮上下文超出模型窗口，已停止发送。请缩短问题、减少附件或减少历史上下文后重试。'],
   ];
   for (const [code, rawMessage, expected] of cases) {
     const error = new Error(rawMessage);
@@ -467,16 +468,12 @@ async function testAgentArtifactClaimIsSingleUseAndReleasesBufferOnAbort() {
     extraHeaders: {},
   });
   const metadata = { id: 'art_abort', filename: 'abort.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 };
-  let rejectDelivery = null;
-  let resolveDelivery = null;
-  const delivered = new Promise((resolve, reject) => { resolveDelivery = resolve; rejectDelivery = reject; });
-  delivered.catch(() => {});
   job.pendingArtifacts.set('art_abort', {
     metadata,
     buffer: Buffer.from([1, 2, 3, 4]),
-    delivered,
-    resolve: resolveDelivery,
-    reject: rejectDelivery,
+    claimed: false,
+    expiryTimer: null,
+    transferTimer: null,
   });
   bindJobOwner(job, owner);
   agentJobs.set(job.id, job);
@@ -500,16 +497,42 @@ async function testAgentArtifactClaimIsSingleUseAndReleasesBufferOnAbort() {
   handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_abort`, authPrincipal: owner }, duplicate);
   assert.strictEqual(duplicate.statusCode, 404, 'a claimed one-shot artifact must not be served concurrently');
 
-  let rejected = null;
-  const originalReject = rejectDelivery;
-  job.pendingArtifacts.get('art_abort').reject = error => {
-    rejected = error;
-    originalReject(error);
-  };
   res.emit('close');
   assert.strictEqual(job.pendingArtifacts.has('art_abort'), false, 'an aborted response must release the pending entry');
-  assert.strictEqual(rejected?.code, 'AGENT_IMAGE_DELIVERY_FAILED');
-  assert.strictEqual(job.artifactDeliveryError?.code, 'AGENT_IMAGE_DELIVERY_FAILED');
+  assert.strictEqual(job.artifactDeliveryError, undefined, 'artifact transfer state must stay scoped to the pending lease');
+}
+
+async function testAgentArtifactTransferTimeoutReleasesLease() {
+  const agentJobs = new Map();
+  const owner = makeTestPrincipal();
+  const job = createAgentJob('agentjob-artifact03', {
+    request: makeRequest(),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    extraHeaders: {},
+  });
+  job.pendingArtifacts.set('art_timeout', {
+    metadata: { id: 'art_timeout', filename: 'timeout.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 },
+    buffer: Buffer.from([1, 2, 3, 4]),
+    claimed: false,
+    expiryTimer: null,
+    transferTimer: null,
+  });
+  bindJobOwner(job, owner);
+  agentJobs.set(job.id, job);
+  const handlers = createAgentJobHandlers({ agentJobs, imageDeliveryTimeoutMs: 10, runJobImpl: async item => item });
+
+  let destroyed = false;
+  const res = new EventEmitter();
+  res.writeHead = function writeHead(status, headers = {}) { this.statusCode = status; this.headers = headers; };
+  res.end = function end() {};
+  res.destroy = function destroy() { destroyed = true; };
+
+  handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_timeout`, authPrincipal: owner }, res);
+  assert.strictEqual(job.pendingArtifacts.has('art_timeout'), true);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.strictEqual(job.pendingArtifacts.has('art_timeout'), false, 'a stalled transfer must release its one-shot lease');
+  assert.strictEqual(destroyed, true, 'a stalled response must be destroyed after the transfer timeout');
 }
 
 async function testAgentJobHandlersCreateReuseValidateAndIsolateOwners() {
@@ -632,14 +655,15 @@ async function testAgentJobHandlersReturnArtifactsOnlyToOwner() {
   const owner = makeTestPrincipal();
   const foreign = makeTestPrincipal();
   const job = createAgentJob('agentjob-artifact01', { request: makeRequest(), baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', extraHeaders: {} });
-  let resolved = 0;
   const metadata = { id: 'art_img_1', filename: '结果.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 };
-  job.pendingArtifacts.set('art_img_1', {
+  const pendingArtifact = () => ({
     metadata,
     buffer: Buffer.from([1, 2, 3, 4]),
-    delivered: Promise.resolve(),
-    resolve: () => { resolved += 1; },
+    claimed: false,
+    expiryTimer: null,
+    transferTimer: null,
   });
+  job.pendingArtifacts.set('art_img_1', pendingArtifact());
   bindJobOwner(job, owner);
   agentJobs.set(job.id, job);
   const handlers = createAgentJobHandlers({ agentJobs, runJobImpl: async item => item });
@@ -651,28 +675,17 @@ async function testAgentJobHandlersReturnArtifactsOnlyToOwner() {
   assert.strictEqual(res.headers['Cache-Control'], 'private, no-store');
   assert.deepStrictEqual(res.body, Buffer.from([1, 2, 3, 4]));
   assert.strictEqual(job.pendingArtifacts.size, 0, 'delivered image buffers must be released immediately');
-  assert.strictEqual(resolved, 1);
 
   res = createMockResponse();
   handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
   assert.strictEqual(res.statusCode, 404, 'single-use live artifacts must not be served twice');
 
-  job.pendingArtifacts.set('art_img_1', {
-    metadata,
-    buffer: Buffer.from([1, 2, 3, 4]),
-    delivered: Promise.resolve(),
-    resolve: () => {},
-  });
+  job.pendingArtifacts.set('art_img_1', pendingArtifact());
   res = createMockResponse();
   handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
   assert.strictEqual(res.statusCode, 200);
 
-  job.pendingArtifacts.set('art_img_1', {
-    metadata,
-    buffer: Buffer.from([1, 2, 3, 4]),
-    delivered: Promise.resolve(),
-    resolve: () => {},
-  });
+  job.pendingArtifacts.set('art_img_1', pendingArtifact());
   job.status = 'error';
   res = createMockResponse();
   handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
@@ -697,7 +710,9 @@ async function testAgentJobHandlersReturnArtifactsOnlyToOwner() {
   job.status = 'done';
   res = createMockResponse();
   handlers.getAgentArtifact({ url: `/api/agent-jobs/${job.id}/artifacts/art_img_1`, authPrincipal: owner }, res);
-  assert.strictEqual(res.statusCode, 404, 'completed jobs must not retain image buffers');
+  assert.strictEqual(res.statusCode, 200, 'completed jobs must still allow the page to claim a pending artifact');
+  assert.deepStrictEqual(res.body, Buffer.from([1, 2, 3, 4]));
+  assert.strictEqual(job.pendingArtifacts.size, 0, 'claiming after completion must release the one-shot buffer');
 
   res = createMockResponse();
   handlers.getAgentJob({ url: `/api/agent-jobs/${job.id}`, authPrincipal: owner }, res);
@@ -907,10 +922,8 @@ async function testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout() {
       onArtifactsReady([{ ...liveMetadata, buffer: Buffer.from([1, 2, 3, 4]) }]);
       artifacts.push(liveMetadata);
       setTimeout(() => {
-        const pending = liveJob.pendingArtifacts.get('art_live');
-        if (!pending) return;
+        if (!liveJob.pendingArtifacts.has('art_live')) return;
         liveJob.pendingArtifacts.delete('art_live');
-        pending.resolve();
       }, 5);
       return {
         listTools: () => ({ functionTools: [], providerTools: [] }),
@@ -929,6 +942,7 @@ async function testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout() {
 
   assert.strictEqual(liveJob.status, 'done');
   assert.ok(notifications.includes(1), 'artifact metadata must be published immediately when the image is ready');
+  await new Promise(resolve => setTimeout(resolve, 15));
   assert.strictEqual(liveJob.pendingArtifacts.size, 0);
   assert.deepStrictEqual(liveJob.data.artifacts.map(item => item.id), ['art_live']);
   assert.ok(liveJob.artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')));
@@ -955,11 +969,49 @@ async function testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout() {
     }),
   });
 
-  assert.strictEqual(timeoutJob.status, 'error');
-  assert.strictEqual(timeoutJob.error, '图片已经生成，但未能实时送达当前页面，请重新生成；如果页面已关闭或刷新，请重新发送请求。');
-  assert.strictEqual(timeoutJob.pendingArtifacts.size, 0);
-  assert.strictEqual(timeoutJob.artifacts.length, 0);
-  assert.ok(!timeoutJob.data || !Object.prototype.hasOwnProperty.call(timeoutJob.data, 'artifacts'));
+  assert.strictEqual(timeoutJob.status, 'done', 'artifact retention expiry must not turn a completed model result into a failed job');
+  assert.strictEqual(timeoutJob.pendingArtifacts.size, 1, 'the completed job must keep the artifact available while the page can still claim it');
+  assert.deepStrictEqual(timeoutJob.data.artifacts.map(item => item.id), ['art_unfetched']);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.strictEqual(timeoutJob.status, 'done');
+  assert.strictEqual(timeoutJob.pendingArtifacts.size, 0, 'an unclaimed artifact must expire independently after the retention window');
+  assert.strictEqual(timeoutJob.artifactDeliveryError, undefined, 'retention expiry must not turn a completed job into a delivery failure');
+  assert.deepStrictEqual(timeoutJob.data.artifacts.map(item => item.id), ['art_unfetched'], 'expiry must not erase the completed public metadata');
+}
+
+async function testRunAgentJobPassesContextWindowToResponsesDriver() {
+  const job = createAgentJob('agentjob-context-window01', {
+    request: makeRequest(),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    extraHeaders: {},
+  });
+  let driverOptions = null;
+  await runAgentJob(job, {
+    contextWindowTokens: 8192,
+    createDriver: options => {
+      driverOptions = options;
+      return {
+        createSession() {
+          return { async runTurn() {}, close() {} };
+        },
+      };
+    },
+    createRuntime: () => ({
+      listTools: () => ({ functionTools: [], providerTools: [] }),
+      async execute() { throw new Error('unused'); },
+    }),
+    runKernel: async () => ({
+      status: 'done',
+      text: '完成',
+      reasoning: '',
+      trace: { schema_version: 'agent_trace.v1', status: 'ready', title: '完成', steps: [], updatedAt: Date.now() },
+      rounds: 0,
+      toolCalls: 0,
+    }),
+  });
+  assert.strictEqual(driverOptions?.contextWindowTokens, 8192, 'the configured context window must reach the Responses driver');
+  assert.strictEqual(job.status, 'done');
 }
 
 module.exports = [
@@ -971,6 +1023,7 @@ module.exports = [
   testPublicAgentErrorMapsProtocolFailuresToPlainCopy,
   testAgentJobHandlersCreateReuseValidateAndIsolateOwners,
   testAgentArtifactClaimIsSingleUseAndReleasesBufferOnAbort,
+  testAgentArtifactTransferTimeoutReleasesLease,
   testAgentJobRejectsMalformedMcpClientTokensBeforeCreatingJobs,
   testAgentContractAcceptsDedicatedAgentModelAndRejectsMissingModels,
   testAgentJobHandlersReturnArtifactsOnlyToOwner,
@@ -979,4 +1032,5 @@ module.exports = [
   testAgentJobIdValidationAcceptsDisplayIdsAndRejectsInvalid,
   testRunAgentJobDropsPartialArtifactsOnFailure,
   testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout,
+  testRunAgentJobPassesContextWindowToResponsesDriver,
 ];

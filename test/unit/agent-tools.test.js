@@ -976,6 +976,53 @@ async function testMcpSelectorDescriptionCoversFiftyServersWithinBudget() {
   }
 }
 
+async function testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCredentials() {
+  const calls = [];
+  const delivered = [];
+  const request = makeRequest({
+    model: { chat: 'gpt-test', image: 'image-model' },
+    options: { reasoningEnabled: false },
+  });
+  const adapter = createImageToolAdapter({
+    request,
+    resources: [],
+    artifacts: [],
+    upstream: {
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-secret',
+      extraHeaders: { Authorization: 'Bearer header-secret', 'X-Tenant': 'tenant-secret' },
+    },
+    onArtifactsReady: staged => delivered.push(...staged),
+    runImageJobImpl: async job => {
+      job.status = 'done';
+      job.data = { data: [{ url: 'https://cdn.example.net/image.png' }] };
+      return job;
+    },
+    upstreamFetch: (url, options) => {
+      calls.push({ url, options });
+      const response = {
+        ok: true,
+        status: 200,
+        headers: { get: name => name.toLowerCase() === 'content-type' ? 'image/png' : null },
+        body: (async function* body() { yield Buffer.from(PNG_BASE64, 'base64'); })(),
+      };
+      return {
+        response: Promise.resolve(response),
+        touch() {},
+        cleanup() {},
+      };
+    },
+  });
+
+  const result = await adapter.execute({ name: 'image_generate', args: { prompt: 'draw a cat' } });
+  assert.strictEqual(result.artifacts.length, 1);
+  assert.strictEqual(delivered.length, 1);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, 'https://cdn.example.net/image.png');
+  assert.deepStrictEqual(calls[0].options.headers, {}, 'cross-origin image reads must not forward API credentials or custom headers');
+  assert.strictEqual(calls[0].options.crossOriginRedirect, 'safe');
+}
+
 module.exports = [
   testMcpLongPollSurvivesOrdinaryTimeoutAndReturnsFreshProgress,
   testMcpWaitRespectsAdminAndRemainingRunDeadlines,
@@ -999,6 +1046,7 @@ module.exports = [
   testMcpRejectsNonMcpSelectionAndKeepsNamesSafeAndStable,
   testMcpFailsClosedWhenSelectedToolsCannotAllLoad,
   testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls,
+  testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCredentials,
   testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem,
   testImageToolEditMapsTargetReferenceStyleAndMaskRoles,
   testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities,

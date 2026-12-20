@@ -1541,6 +1541,76 @@ async function testAgentKernelAllowsEmptyFinalTextOnlyWhenArtifactsExist() {
   assert.strictEqual(emptyAllowWithoutArtifacts, false);
 }
 
+async function testAgentKernelDemotesUnphasedTextWhenNativeWebSearchStarts() {
+  const events = [];
+  const traces = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async ({ onTextDelta, onNativeTool }) => {
+      onTextDelta('我先搜索一下。');
+      onNativeTool({ id: 'ws_text', type: 'web_search', phase: 'running' });
+      onNativeTool({ id: 'ws_text', type: 'web_search', phase: 'completed' });
+      onTextDelta('最终答案。', { phase: 'final_answer' });
+      return {
+        text: '最终答案。',
+        streamedText: true,
+        nativeTools: [{ id: 'ws_text', type: 'web_search', phase: 'completed' }],
+        functionCalls: [],
+      };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [], providerTools: [{ type: 'web_search' }] }),
+      async execute() { throw new Error('no local tools'); },
+    },
+    onEvent: event => events.push(event),
+    onTrace: trace => traces.push(trace),
+  });
+
+  assert.strictEqual(result.text, '最终答案。');
+  assert.strictEqual(result.trace.progressText, '我先搜索一下。');
+  assert.ok(events.some(event => event.type === 'text_reset'), 'native web search must retract provisional body text');
+  assert.deepStrictEqual(
+    events.filter(event => event.type === 'text_delta').map(event => event.delta),
+    ['我先搜索一下。', '最终答案。'],
+    'the provisional delta must be followed by an explicit reset and the final delta',
+  );
+  assert.ok(events.findIndex(event => event.type === 'text_reset') > events.findIndex(event => event.type === 'text_delta'));
+  assert.ok(result.trace.steps.some(step => step.stage === 'compose'), 'native tool activity must complete the compose stage');
+  assert.ok(traces.some(trace => trace.progressText === '我先搜索一下。'));
+}
+
+async function testAgentKernelAccumulatesUsageAcrossModelRounds() {
+  let turn = 0;
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '查询' }] }),
+    driver: fakeDriver(async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          functionCalls: [toolCall('usage_1', 'lookup')],
+          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        };
+      }
+      return {
+        text: '完成。',
+        functionCalls: [],
+        usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
+      };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      execute: () => 'found',
+    },
+  });
+
+  assert.deepStrictEqual(result.usage, {
+    prompt_tokens: 14,
+    completion_tokens: 5,
+    total_tokens: 19,
+  });
+}
+
 module.exports = [
   testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff,
   testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate,
@@ -1575,6 +1645,8 @@ module.exports = [
   testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection,
   testAgentKernelLetsModelRecoverAfterRepeatedMcpSelection,
   testAgentKernelRecordsNativeWebSearchTrace,
+  testAgentKernelDemotesUnphasedTextWhenNativeWebSearchStarts,
+  testAgentKernelAccumulatesUsageAcrossModelRounds,
   testAgentKernelProjectsMcpServerAndToolIdentityIntoWaitingTrace,
   testAgentKernelStopsExactDuplicateToolCallAndFinalizes,
   testAgentKernelAllowsRereadAfterStateChangingTool,

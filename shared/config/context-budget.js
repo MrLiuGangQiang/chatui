@@ -52,7 +52,7 @@ function estimateTextTokens(text = '') {
 }
 
 function textFromPart(part = {}) {
-  return part.text || part.input_text || part.content || part.summary || part.message || '';
+  return part.text || part.input_text || part.content || part.summary || part.message || part.output || part.arguments || part.file_data || '';
 }
 
 function estimateContentTokens(content) {
@@ -70,7 +70,7 @@ function estimateContentTokens(content) {
 }
 
 function estimateMessageTokens(message = {}) {
-  return MESSAGE_OVERHEAD_TOKENS + estimateTextTokens(message.role || '') + estimateContentTokens(message.content ?? message.text ?? message.input_text ?? '');
+  return MESSAGE_OVERHEAD_TOKENS + estimateTextTokens(message.role || '') + estimateContentTokens(message.content ?? message.text ?? message.input_text ?? message.output ?? message.arguments ?? '');
 }
 
 function estimateMessagesTokens(messages = []) {

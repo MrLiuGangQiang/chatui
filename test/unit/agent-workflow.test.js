@@ -2686,6 +2686,70 @@ async function testConcurrentAgentSessionsKeepLiveOutputIsolated() {
   assert.ok(!String(nodeB.textContent || '').includes('A 最终回答'), '会话 A 的回答不能残留到会话 B');
 }
 
+async function testAgentArtifactFailureIsNotRetriedOnProgressSnapshots() {
+  const fixture = makeFixture();
+  let artifactFetches = 0;
+  fixture.deps.getAgentArtifact = async () => {
+    artifactFetches += 1;
+    const error = new Error('图片结果暂时不可用');
+    error.statusCode = 503;
+    throw error;
+  };
+  const artifact = { id: 'art_once', filename: 'once.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 };
+  const runningJob = {
+    id: 'agentjob-artifact-once',
+    status: 'running',
+    agentStreamSeq: 1,
+    agentStreamFrameSeq: 1,
+    agentTrace: agentWorkflow.createInitialTrace(),
+    data: { choices: [{ message: { content: '' } }], artifacts: [artifact] },
+  };
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentStreamSeq: 0,
+    agentStreamFrameSeq: 0,
+    agentTrace: agentWorkflow.createInitialTrace(),
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    options.onUpdate(runningJob);
+    await new Promise(resolve => setImmediate(resolve));
+    options.onUpdate({
+      ...runningJob,
+      agentStreamSeq: 2,
+      agentStreamFrameSeq: 2,
+      agentTrace: { ...runningJob.agentTrace, progressText: '继续处理' },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    const finalJob = {
+      ...runningJob,
+      status: 'done',
+      agentStreamSeq: 3,
+      agentStreamFrameSeq: 3,
+      agentTrace: { ...runningJob.agentTrace, status: 'ready', progressText: '' },
+      data: { choices: [{ message: { content: '图片失败' } }], artifacts: [artifact] },
+      metrics: { durationMs: 20 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  await assert.rejects(
+    workflow.runAgent({
+      sessionId: fixture.session.id,
+      jobId: 'agentjob-artifact-once',
+      promptText: '生成一张图片',
+      responseIndex: 1,
+      liveItem: fixture.liveItem,
+      assistantNode: fixture.node,
+    }),
+    error => /图片结果暂时不可用/.test(String(error?.message || '')),
+  );
+  assert.strictEqual(artifactFetches, 1, 'a failed artifact lease must not be retried on every progress snapshot');
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
@@ -2711,6 +2775,7 @@ module.exports = [
   testRunAgentFinalizesAllDeliveredImagesAfterJobDisappears,
   testResumeAgentJobFinalizesAllDeliveredImagesWhenServerJobIsMissing,
   testRunAgentPreservesDeliveredImagesWhenRestartedJobWasIncomplete,
+  testAgentArtifactFailureIsNotRetriedOnProgressSnapshots,
   testTraceProjectionStripsSensitiveFields,
   testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData,
   testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUploads,

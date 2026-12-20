@@ -234,6 +234,7 @@
             {
               pollJob,
               signal,
+              pollIntervalMs,
               isPageUnloading: () => false,
             },
           );

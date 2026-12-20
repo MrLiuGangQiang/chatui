@@ -425,6 +425,39 @@ function kernelFailureSummary(error = {}) {
   return '任务失败，请稍后重试。';
 }
 
+function usageNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? Math.floor(number) : 0;
+}
+
+function accumulateUsage(current = {}, incoming = {}) {
+  const next = { ...current };
+  const fields = [
+    ['prompt_tokens', 'input_tokens'],
+    ['completion_tokens', 'output_tokens'],
+    ['total_tokens'],
+  ];
+  for (const [field, alias] of fields) {
+    const hasField = Object.prototype.hasOwnProperty.call(incoming, field)
+      || (alias && Object.prototype.hasOwnProperty.call(incoming, alias));
+    if (!hasField) continue;
+    const value = Object.prototype.hasOwnProperty.call(incoming, field)
+      ? incoming[field]
+      : incoming[alias];
+    next[field] = usageNumber(next[field]) + usageNumber(value);
+  }
+  if (!Object.prototype.hasOwnProperty.call(incoming, 'total_tokens')
+    && (Object.prototype.hasOwnProperty.call(incoming, 'prompt_tokens')
+      || Object.prototype.hasOwnProperty.call(incoming, 'input_tokens')
+      || Object.prototype.hasOwnProperty.call(incoming, 'completion_tokens')
+      || Object.prototype.hasOwnProperty.call(incoming, 'output_tokens'))) {
+    next.total_tokens = usageNumber(next.total_tokens)
+      + usageNumber(incoming.prompt_tokens ?? incoming.input_tokens)
+      + usageNumber(incoming.completion_tokens ?? incoming.output_tokens);
+  }
+  return next;
+}
+
 async function runAgentKernel({
   request,
   driver,
@@ -612,6 +645,8 @@ async function runAgentKernel({
     if (!step) {
       if (toolCalls >= maxToolActions) throw toolLimitError();
       toolCalls += 1;
+      hasToolActivity = true;
+      if (!roundHasExplicitFinalText) demoteRoundBodyText();
       step = {
         stepId: reserveStepId(`native-${id}`),
         callId: `native-${id}`,
@@ -763,7 +798,7 @@ async function runAgentKernel({
         throw kernelError('模型返回的原生工具结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
       }
       for (const nativeTool of result.nativeTools || []) handleNativeTool(nativeTool);
-      if (result.usage && typeof result.usage === 'object') usage = { ...usage, ...result.usage };
+      if (result.usage && typeof result.usage === 'object') usage = accumulateUsage(usage, result.usage);
 
       if (!result.functionCalls.length) {
         commitRoundCommentary();

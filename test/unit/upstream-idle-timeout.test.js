@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const { Readable } = require('stream');
-const { createIdleTimeoutController, createUpstreamFetch, readUpstreamText } = require('../../server/jobs/common');
+const { createIdleTimeoutController, createUpstreamFetch, readUpstreamText, fetchWithValidatedRedirects } = require('../../server/jobs/common');
 const { createChatJobHandlers } = require('../../server/jobs/chat');
 
 async function withPrivateFetch(fetchImpl, run) {
@@ -222,8 +222,86 @@ async function testResponseHeartbeatsDoNotExtendContentIdleTimeout() {
   assert.ok(Date.now() - startedAt < 160, 'the content idle timeout must fire before heartbeat-only streaming ends');
 }
 
+async function testCrossOriginRedirectsRejectCredentialsByDefault() {
+  await assert.rejects(
+    fetchWithValidatedRedirects('https://api.example.com/image.png', {
+      method: 'GET',
+      headers: { Authorization: 'Bearer secret', 'X-Custom': 'secret' },
+    }, {
+      allowPrivate: true,
+      fetchImpl: async () => ({
+        status: 302,
+        headers: { get: name => name.toLowerCase() === 'location' ? 'https://cdn.example.net/image.png' : null },
+      }),
+    }),
+    error => error.code === 'UPSTREAM_CROSS_ORIGIN_REDIRECT',
+    'credentialed upstream requests must never follow a cross-origin redirect by default',
+  );
+}
+
+async function testUncredentialedCrossOriginRedirectsContinueWithSafeHeaders() {
+  const calls = [];
+  const response = await fetchWithValidatedRedirects('https://api.example.com/image.png', {
+    method: 'GET',
+    headers: { Accept: 'image/*' },
+  }, {
+    allowPrivate: true,
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), headers: options.headers });
+      if (calls.length === 1) {
+        return {
+          status: 302,
+          headers: { get: name => name.toLowerCase() === 'location' ? 'https://cdn.example.net/image.png' : null },
+        };
+      }
+      return { status: 200, headers: { get: () => 'image/png' } };
+    },
+  });
+
+  assert.strictEqual(response.status, 200);
+  assert.strictEqual(calls.length, 2);
+  assert.strictEqual(calls[1].headers.Accept, 'image/*');
+}
+
+async function testSafeCrossOriginRedirectStripsCredentialHeaders() {
+  const calls = [];
+  const response = await fetchWithValidatedRedirects('https://api.example.com/image.png', {
+    method: 'GET',
+    headers: {
+      Authorization: 'Bearer secret',
+      'X-Custom': 'secret',
+      Accept: 'image/*',
+      Range: 'bytes=0-1023',
+    },
+  }, {
+    allowPrivate: true,
+    crossOriginRedirect: 'safe',
+    fetchImpl: async (url, options) => {
+      calls.push({ url: String(url), headers: options.headers });
+      if (calls.length === 1) {
+        return {
+          status: 302,
+          headers: { get: name => name.toLowerCase() === 'location' ? 'https://cdn.example.net/image.png' : null },
+        };
+      }
+      return { status: 200, headers: { get: () => 'image/png' } };
+    },
+  });
+
+  assert.strictEqual(response.status, 200);
+  assert.strictEqual(calls.length, 2);
+  assert.strictEqual(calls[1].url, 'https://cdn.example.net/image.png');
+  assert.strictEqual(calls[1].headers.Authorization, undefined);
+  assert.strictEqual(calls[1].headers['X-Custom'], undefined);
+  assert.strictEqual(calls[1].headers.Accept, 'image/*');
+  assert.strictEqual(calls[1].headers.Range, 'bytes=0-1023');
+}
+
 module.exports = [
   testRapidChunksReuseOneIdleTimer,
+  testCrossOriginRedirectsRejectCredentialsByDefault,
+  testUncredentialedCrossOriginRedirectsContinueWithSafeHeaders,
+  testSafeCrossOriginRedirectStripsCredentialHeaders,
   testFirstUpstreamContentKeepsIdleTimeoutActive,
   testResponseHeartbeatsDoNotExtendContentIdleTimeout,
   testSilentUpstreamStillTimesOut,

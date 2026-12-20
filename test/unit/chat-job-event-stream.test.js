@@ -44,7 +44,8 @@ function fakeClock() {
   const timers = new Map();
   function setTimeoutRef(callback, delay = 0) {
     const id = nextId++;
-    timers.set(id, { callback, due: now + Math.max(0, Number(delay) || 0) });
+    const normalized = Math.max(0, Number(delay) || 0);
+    timers.set(id, { callback, due: now + normalized, delay: normalized });
     return id;
   }
   function clearTimeoutRef(id) {
@@ -58,7 +59,13 @@ function fakeClock() {
     timer.callback();
     return true;
   }
-  return { setTimeout: setTimeoutRef, clearTimeout: clearTimeoutRef, runNext, pending: () => timers.size };
+  return {
+    setTimeout: setTimeoutRef,
+    clearTimeout: clearTimeoutRef,
+    runNext,
+    pending: () => timers.size,
+    pendingDelays: () => [...timers.values()].map(timer => timer.delay),
+  };
 }
 
 function fakePageTarget() {
@@ -197,6 +204,39 @@ async function testReconnectUsesLatestCanonicalOffsets() {
   assert.strictEqual(result.choices[0].message.content, 'ab');
 }
 
+async function testImageStreamStopsPollingAndResumesAfterStreamFailure() {
+  const { FakeEventSource, instances } = fakeEventSource();
+  const clock = fakeClock();
+  const controller = new AbortController();
+  let polls = 0;
+  const waiting = jobWorkflow.waitJobEvent('/api/image-jobs/imgjob-poll-stop/events', () => {}, {
+    EventSource: FakeEventSource,
+    signal: controller.signal,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    streamIdleTimeoutMs: 60000,
+    pollJob: async () => {
+      polls += 1;
+      return { id: 'imgjob-poll-stop', status: 'running', data: null };
+    },
+  });
+  try {
+    await nextTurn();
+    assert.strictEqual(polls, 1, 'the initial poll is the fallback probe');
+    assert.ok(clock.pendingDelays().includes(2500), 'polling must be scheduled while the stream has no frame');
+    instances[0].emit('update', { id: 'imgjob-poll-stop', status: 'running', data: null, metrics: {} });
+    await nextTurn();
+    assert.ok(!clock.pendingDelays().includes(2500), 'a healthy stream frame must stop periodic polling');
+    instances[0].onerror();
+    await nextTurn();
+    assert.strictEqual(polls, 2, 'a stream failure must resume the polling fallback');
+    assert.ok(clock.pendingDelays().includes(2500), 'the resumed fallback must keep a bounded polling cadence');
+  } finally {
+    controller.abort();
+    await waiting.catch(() => {});
+  }
+}
+
 async function testImagePollingContinuesWhilePageIsMarkedHidden() {
   const { FakeEventSource } = fakeEventSource();
   const clock = fakeClock();
@@ -295,6 +335,7 @@ module.exports = [
   testSessionCannotOwnTwoLiveJobs,
   testResetFrameReplacesStaleResumeContent,
   testReconnectUsesLatestCanonicalOffsets,
+  testImageStreamStopsPollingAndResumesAfterStreamFailure,
   testImagePollingContinuesWhilePageIsMarkedHidden,
   testPageUnloadStopsReconnectAndRejectsFollower,
   testDefaultChatJobPollingUsesServiceGet,

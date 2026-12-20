@@ -81,7 +81,7 @@ async function testPrepareAgentRequestKeepsUnsupportedDocumentAsNativeFile() {
   assert.ok(JSON.stringify(buildAgentInput(prepared)).includes('input_file'));
 }
 
-async function testPrepareAgentRequestFallsBackForInvalidDocx() {
+async function testPrepareAgentRequestMarksInvalidDocxUnavailableAndKeepsNativeFile() {
   const data = `data:${DOCX_MIME};base64,${Buffer.from('not-a-zip').toString('base64')}`;
   const request = makeRequest([{
     id: 'file_current_1',
@@ -92,7 +92,10 @@ async function testPrepareAgentRequestFallsBackForInvalidDocx() {
     data,
   }]);
   const prepared = await prepareAgentRequestForModel(request);
-  assert.strictEqual(prepared, request, 'invalid docx data must keep the native fallback');
+  assert.strictEqual(prepared.resources[0].textUnavailable, true, 'invalid docx data must be explicitly unavailable');
+  assert.strictEqual(prepared.resources[0].data, data, 'the native input_file bytes must remain available to the model');
+  assert.ok(JSON.stringify(buildAgentInput(prepared)).includes('input_file'));
+  assert.ok(JSON.stringify(buildAgentInput(prepared)).includes('文件正文无法在服务端提取'));
 }
 
 async function testRunAgentJobConvertsDocxBeforeKernelStarts() {
@@ -139,6 +142,6 @@ async function testRunAgentJobConvertsDocxBeforeKernelStarts() {
 module.exports = [
   testPrepareAgentRequestConvertsDocxToReadableText,
   testPrepareAgentRequestKeepsUnsupportedDocumentAsNativeFile,
-  testPrepareAgentRequestFallsBackForInvalidDocx,
+  testPrepareAgentRequestMarksInvalidDocxUnavailableAndKeepsNativeFile,
   testRunAgentJobConvertsDocxBeforeKernelStarts,
 ];

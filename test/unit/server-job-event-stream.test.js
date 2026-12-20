@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const assert = require('assert');
 const { createJobEvents, closeJobSubscribers } = require('../../server/jobs/events');
@@ -167,8 +167,120 @@ function testShutdownClosesSingleJobSubscriberOnce() {
   assert.strictEqual(subscribers.size, 0);
 }
 
+function makeAgentJob(principal, id, content = 'a') {
+  const job = {
+    id,
+    kind: 'agent',
+    status: 'running',
+    createdAt: 1,
+    updatedAt: 2,
+    compactStream: false,
+    streamMode: 'agent',
+    agentStreamSeq: 1,
+    agentStreamFrameSeq: 0,
+    agentTextRevision: 0,
+    data: {
+      choices: [{ message: { content, reasoning_content: '' } }],
+      artifacts: [],
+    },
+    agentTrace: {
+      schema_version: 'agent_trace.v1',
+      status: 'running',
+      title: 'processing',
+      steps: [],
+      progressText: '',
+      updatedAt: 1,
+    },
+    firstTokenMs: 5,
+    durationMs: null,
+    error: '',
+  };
+  bindJobOwner(job, principal);
+  return job;
+}
+
+async function testAgentStreamUsesBoundedIncrementalFrames() {
+  const principal = createRequestPrincipalService({ secret: 's'.repeat(32) }).resolveRequest({ headers: {} }).principal;
+  const job = makeAgentJob(principal, 'agentjob-incremental');
+  const store = new Map([[job.id, job]]);
+  const jobSubscribers = new Map();
+  const { notifyJob, subscribeJob } = createJobEvents({ jobSubscribers });
+  const response = createSseResponse();
+  subscribeJob(makeRequest('/api/agent-jobs/' + encodeURIComponent(job.id) + '/events', principal), response, store);
+
+  const initial = parseJobEvents(response.chunks.join(''));
+  assert.strictEqual(initial.length, 1);
+  assert.strictEqual(initial[0].event, '', 'Agent incremental frames must use the default SSE message event');
+  assert.strictEqual(initial[0].data.data.choices[0].message.content, 'a');
+  assert.strictEqual(initial[0].data.agentStreamSeq, 1);
+
+  job.data.choices[0].message.content += 'b'.repeat(2000);
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  const afterText = parseJobEvents(response.chunks.at(-1))[0].data;
+  assert.strictEqual(afterText.agentStream, 1);
+  assert.strictEqual(afterText.d, 'b'.repeat(2000));
+  assert.strictEqual(afterText.data, undefined, 'incremental Agent frames must not resend the full job data');
+  assert.ok(JSON.stringify(afterText).length < 5000, 'a 2 KB text delta must stay near 2 KB on the wire');
+
+  job.data.artifacts = [{ id: 'art_img_1', filename: 'one.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 }];
+  job.agentTrace = { ...job.agentTrace, progressText: 'working', updatedAt: 2 };
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  const afterMetadata = parseJobEvents(response.chunks.at(-1))[0].data;
+  assert.strictEqual(afterMetadata.agentTrace.progressText, 'working');
+  assert.strictEqual(afterMetadata.artifacts[0].id, 'art_img_1');
+  assert.strictEqual(afterMetadata.d, undefined);
+
+  job.data.choices[0].message.content = '';
+  job.agentTextRevision = 1;
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  const reset = parseJobEvents(response.chunks.at(-1))[0].data;
+  assert.strictEqual(reset.z, 1);
+  assert.strictEqual(reset.agentTextRevision, 1);
+
+  job.status = 'done';
+  job.durationMs = 25;
+  notifyJob(job);
+  const terminal = parseJobEvents(response.chunks.at(-1))[0].data;
+  assert.strictEqual(terminal.done, 1);
+  assert.strictEqual(terminal.rt, 25);
+  assert.strictEqual(response.ended, true);
+  closeJobSubscribers(jobSubscribers);
+}
+
+async function testAgentStreamPreservesEveryBoundedTextChunkWithDistinctFrameSequences() {
+  const principal = createRequestPrincipalService({ secret: 's'.repeat(32) }).resolveRequest({ headers: {} }).principal;
+  const job = makeAgentJob(principal, 'agentjob-long-text', '');
+  const store = new Map([[job.id, job]]);
+  const jobSubscribers = new Map();
+  const { notifyJob, subscribeJob } = createJobEvents({ jobSubscribers });
+  const response = createSseResponse();
+  subscribeJob(makeRequest('/api/agent-jobs/' + encodeURIComponent(job.id) + '/events', principal), response, store);
+  const initial = parseJobEvents(response.chunks.join(''));
+  assert.strictEqual(initial.length, 1);
+
+  const text = 'x'.repeat(17000);
+  job.data.choices[0].message.content = text;
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  const frames = parseJobEvents(response.chunks.join('')).slice(1).map(item => item.data).filter(item => item.agentStream === 1);
+  assert.ok(frames.length >= 3, 'a long Agent delta must be split into bounded SSE frames');
+  assert.strictEqual(frames.map(item => item.d).join(''), text, 'bounded chunks must reconstruct the complete Agent text');
+  const frameSequences = frames.map(item => item.agentStreamFrameSeq);
+  assert.deepStrictEqual(frameSequences, [...frameSequences].sort((left, right) => left - right), 'Agent frame sequences must be monotonic');
+  assert.strictEqual(new Set(frameSequences).size, frameSequences.length, 'each bounded Agent frame needs a distinct sequence');
+
+  job.status = 'done';
+  notifyJob(job);
+  closeJobSubscribers(jobSubscribers);
+}
+
 module.exports = [
   testChatJobStreamUsesMinimalDefaultMessageFrames,
+  testAgentStreamUsesBoundedIncrementalFrames,
+  testAgentStreamPreservesEveryBoundedTextChunkWithDistinctFrameSequences,
   testCompactTerminalReplayUsesUtf16OffsetsAndDeliversSuffixBeforeDone,
   testOffsetPastAggregateLengthUsesCompactResetSnapshot,
   testCompactStreamEmitsClearFrameWhenBodyBecomesEmpty,

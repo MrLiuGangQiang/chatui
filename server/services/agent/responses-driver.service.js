@@ -5,6 +5,12 @@ const { createUpstreamFetch, normalizeUpstreamErrorMessage } = require('../../jo
 const { normalizeExtraHeaders } = require('../../proxy/headers');
 const { extractResponsesSources, webSourcesMarkdown } = require('../../proxy/responses-stream');
 const contract = require('../../../shared/agent-contract');
+const {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  applyContextBudgetToResponsesPayload,
+  estimateTextTokens,
+  inputBudgetForContextWindow,
+} = require('../../../shared/config/context-budget');
 
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ERROR_BYTES = 256 * 1024;
@@ -169,7 +175,14 @@ function manifestForResources(resources = []) {
         ...(Number(resource.width) > 0 ? { width: Math.floor(Number(resource.width)) } : {}),
         ...(Number(resource.height) > 0 ? { height: Math.floor(Number(resource.height)) } : {}),
         ...(resource.data ? { bytes: estimateResourceBytes(resource) } : {}),
-        ...(resource.text ? { text_chars: String(resource.text).length } : {}),
+        ...(resource.text ? {
+          text_chars: String(resource.text).length,
+          ...(Number.isSafeInteger(Number(resource.textMeta?.totalChars)) && Number(resource.textMeta.totalChars) > 0
+            ? { text_total_chars: Number(resource.textMeta.totalChars) }
+            : {}),
+          ...(resource.textMeta?.truncated === true ? { text_truncated: true } : {}),
+        } : {}),
+        ...(resource.textUnavailable === true ? { text_unavailable: true } : {}),
       };
     }),
   };
@@ -246,19 +259,36 @@ function resourceEvidenceParts(resources = [], options = {}) {
       if (!existingText.includes(String(resource.id))) {
         parts.push({ type: 'input_text', text: resourceEvidenceLabel(resource) });
       }
+      if (resource.textUnavailable === true) {
+        parts.push({
+          type: 'input_text',
+          text: `${resourceEvidenceLabel(resource)}\n[文件正文无法在服务端提取；请直接说明无法读取，不要猜测文件内容]`,
+        });
+      }
       const fileData = dataUrlForResource(resource);
       if (!skipMedia.has(`file:${fileData}`)) {
         parts.push({ type: 'input_file', filename: resource.name, file_data: fileData });
       }
       continue;
     }
-    if (resource.type === 'file' && resource.text && Number(fileBudget.remaining) > 0) {
+    if (resource.type === 'file' && resource.text) {
+      const label = resourceEvidenceLabel(resource);
       const remaining = Math.max(0, Math.floor(Number(fileBudget.remaining) || 0));
-      const text = String(resource.text).slice(0, Math.min(remaining, 60000));
+      const sourceText = String(resource.text);
+      const totalChars = Math.max(0, Number(resource.textMeta?.totalChars) || sourceText.length);
+      if (remaining <= 0) {
+        parts.push({
+          type: 'input_text',
+          text: `${label}\n[文件正文未纳入本轮上下文：原文 ${totalChars} 字符，文件证据预算已用完]`,
+        });
+        continue;
+      }
+      const text = sourceText.slice(0, Math.min(remaining, 60000));
       fileBudget.remaining = remaining - text.length;
+      const truncated = text.length < sourceText.length || totalChars > text.length || resource.textMeta?.truncated === true;
       parts.push({
         type: 'input_text',
-        text: `${resourceEvidenceLabel(resource)}\n${text}${text.length < String(resource.text).length ? '\n[文件内容已截断]' : ''}`,
+        text: `${label}\n${text}${truncated ? `\n[文件内容已截断：本次保留 ${text.length} / ${totalChars} 字符]` : ''}`,
       });
     }
   }
@@ -1608,6 +1638,7 @@ function createResponsesDriver({
   apiKey = '',
   extraHeaders = {},
   upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
+  contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
   upstreamFetch = createUpstreamFetch,
   errorLog = null,
 } = {}) {
@@ -1746,11 +1777,22 @@ function createResponsesDriver({
       const effectiveInput = finalize
         ? [{ role: 'system', content: AGENT_FINALIZE_NOTICE }, ...input]
         : input;
-      const payload = buildResponsesPayload({
+      let payload = buildResponsesPayload({
         request,
         input: effectiveInput,
         tools: turnTools,
         requireToolCall: !finalize && requireToolCall === true,
+      });
+      const historyStart = (finalize ? 1 : 0) + baseInput.length;
+      const protectedMessageIndexes = [];
+      for (let index = historyStart; index < (payload.input?.length || 0); index += 1) protectedMessageIndexes.push(index);
+      const toolTokens = estimateTextTokens(JSON.stringify(turnTools || []));
+      const inputBudgetTokens = Math.max(1, inputBudgetForContextWindow(contextWindowTokens) - toolTokens - 256);
+      payload = applyContextBudgetToResponsesPayload(payload, {
+        contextWindowTokens,
+        inputBudgetTokens,
+        protectedMessageIndexes,
+        summarizeOmitted: false,
       });
       const result = await executeTurn({ payload, round, turnSignal, allowEmptyText });
 

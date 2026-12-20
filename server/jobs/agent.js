@@ -31,7 +31,7 @@ const { createAgentToolRuntime } = require('../services/agent/tool-registry.serv
 
 const AGENT_BODY_BYTES = 72 * 1024 * 1024;
 const MAX_AGENT_JOB_ID_LENGTH = 96;
-const DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS = Math.max(1, Number(process.env.AGENT_IMAGE_DELIVERY_TIMEOUT_MS) || 15000);
+const DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS = Math.max(1, Number(process.env.AGENT_IMAGE_DELIVERY_TIMEOUT_MS) || 60000);
 const DEFAULT_AGENT_ERROR = '任务失败，请稍后重试。';
 const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_RUN_INVALID: '本次请求无效，请刷新页面或重新提交；如果仍失败，请检查模型与插件配置。',
@@ -58,6 +58,7 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_TOOL_DUPLICATE: '工具配置存在重复项，请检查插件配置后重试。',
   AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED: '本轮工具定义超过 512 KiB 上限，请减少启用工具或缩小 MCP 目录后重试。',
   AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED: '工具返回内容累计超过 512 KiB 上限，已停止处理。请缩小查询范围后重试。',
+  CONTEXT_REQUIRED_CONTENT_TOO_LARGE: '本轮上下文超出模型窗口，已停止发送。请缩短问题、减少附件或减少历史上下文后重试。',
   AGENT_TOOL_RESULT_INVALID: 'AI 调用的工具没有返回有效结果，请重试；如果反复失败，请切换模型。',
   AGENT_TOOL_LIMIT_EXCEEDED: '能力调用次数过多，已停止。请缩小问题范围后重试。',
   AGENT_REPEATED_TOOL_CALL: contract.AGENT_ERROR_MESSAGES.repeatedToolCall,
@@ -190,21 +191,7 @@ function syncPublicArtifacts(job) {
   job.data.artifacts = publicArtifacts(job.artifacts);
 }
 
-function createDeferred() {
-  let resolve = null;
-  let reject = null;
-  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-}
-
-function artifactDeliveryError() {
-  const error = new Error('图片结果未能实时送达当前页面，请重新生成后重试。');
-  error.code = 'AGENT_IMAGE_DELIVERY_FAILED';
-  error.statusCode = 504;
-  return error;
-}
-
-function registerPendingArtifacts(job, stagedArtifacts, notifyJob = () => {}) {
+function registerPendingArtifacts(job, stagedArtifacts, notifyJob = () => {}, timeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS) {
   if (!Array.isArray(stagedArtifacts) || !stagedArtifacts.length) {
     const error = new TypeError('Agent image artifacts must be a non-empty array');
     error.code = 'AGENT_IMAGE_RESULT_INVALID';
@@ -230,18 +217,22 @@ function registerPendingArtifacts(job, stagedArtifacts, notifyJob = () => {}) {
       throw error;
     }
     existingIds.add(meta.id);
-    const deferred = createDeferred();
-    // Delivery may fail before the kernel reaches waitForPendingArtifacts; mark
-    // the promise as observed now while preserving rejection for the real wait.
-    deferred.promise.catch(() => {});
-    job.pendingArtifacts.set(meta.id, {
+    const entry = {
       metadata: meta,
       buffer: staged.buffer,
       claimed: false,
-      delivered: deferred.promise,
-      resolve: deferred.resolve,
-      reject: deferred.reject,
-    });
+      expiryTimer: null,
+      transferTimer: null,
+    };
+    const limit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+      ? Number(timeoutMs)
+      : DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS;
+    entry.expiryTimer = setTimeout(() => {
+      if (job.pendingArtifacts.get(meta.id) !== entry) return;
+      discardPendingArtifact(job, meta.id);
+    }, limit);
+    entry.expiryTimer?.unref?.();
+    job.pendingArtifacts.set(meta.id, entry);
   }
   const existingPublic = Array.isArray(job.data?.artifacts) ? job.data.artifacts : [];
   job.data.artifacts = publicArtifacts([...existingPublic, ...metadata]);
@@ -249,33 +240,28 @@ function registerPendingArtifacts(job, stagedArtifacts, notifyJob = () => {}) {
   try { notifyJob(job); } catch {}
 }
 
-function completePendingArtifact(job, artifactId, error = null) {
+function takePendingArtifact(job, artifactId) {
   const pending = job?.pendingArtifacts;
-  if (!(pending instanceof Map)) return false;
+  if (!(pending instanceof Map)) return null;
   const entry = pending.get(artifactId);
-  if (!entry) return false;
+  if (!entry) return null;
   pending.delete(artifactId);
+  if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
+  if (entry.transferTimer) clearTimeout(entry.transferTimer);
+  entry.expiryTimer = null;
+  entry.transferTimer = null;
   entry.buffer = null;
-  try {
-    if (error) {
-      if (typeof entry.reject === 'function') entry.reject(error);
-      else if (typeof entry.resolve === 'function') entry.resolve();
-      if (!job.artifactDeliveryError) job.artifactDeliveryError = error;
-    } else if (typeof entry.resolve === 'function') {
-      entry.resolve();
-    }
-  } catch {}
-  return true;
+  return entry;
+}
+
+function discardPendingArtifact(job, artifactId) {
+  return !!takePendingArtifact(job, artifactId);
 }
 
 function releasePendingArtifacts(job = {}) {
   const pending = job.pendingArtifacts;
   if (!(pending instanceof Map) || !pending.size) return;
-  for (const entry of pending.values()) {
-    entry.buffer = null;
-    try { entry.resolve(); } catch {}
-  }
-  pending.clear();
+  for (const artifactId of [...pending.keys()]) takePendingArtifact(job, artifactId);
 }
 
 function stripArtifactBuffers(artifacts = []) {
@@ -287,37 +273,6 @@ function stripArtifactBuffers(artifacts = []) {
       artifacts[index] = metadata;
     }
   }
-}
-
-function waitForPendingArtifacts(job, { timeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS, signal = null } = {}) {
-  if (job?.artifactDeliveryError) return Promise.reject(job.artifactDeliveryError);
-  const pending = job?.pendingArtifacts;
-  if (!(pending instanceof Map) || pending.size === 0) return Promise.resolve();
-  const deliveries = [...pending.values()].map(entry => entry.delivered);
-  const limit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
-    ? Number(timeoutMs)
-    : DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer = null;
-    const onAbort = () => finish(cancellationError('任务已停止', 'AGENT_CANCELLED'));
-    const finish = error => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      signal?.removeEventListener?.('abort', onAbort);
-      if (error) reject(error);
-      else resolve();
-    };
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener?.('abort', onAbort, { once: true });
-    timer = setTimeout(() => finish(artifactDeliveryError()), limit);
-    timer.unref?.();
-    Promise.all(deliveries).then(() => finish(), finish);
-  });
 }
 
 function makeAgentJobId(value) {
@@ -355,6 +310,9 @@ function createAgentJob(jobId, { request, baseUrl, apiKey, extraHeaders, submiss
     createdAt: now,
     updatedAt: now,
     compactStream: false,
+    streamMode: 'agent',
+    agentStreamSeq: 0,
+    agentStreamFrameSeq: 0,
     baseUrl,
     targetUrl: `${String(baseUrl || '').replace(/\/+$/, '')}/responses`,
     apiKey,
@@ -380,6 +338,7 @@ async function runAgentJob(job, {
   pluginService = null,
   upstreamTimeoutMs,
   agentRunTimeoutMs,
+  contextWindowTokens,
   imageDeliveryTimeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS,
   errorLog = null,
   notifyJob = () => {},
@@ -423,7 +382,7 @@ async function runAgentJob(job, {
 
   try {
     // Keep driver/runtime references scoped to the kernel call so request
-    // resources can be reclaimed before waiting for live image delivery.
+    // resources can be reclaimed as soon as model execution ends.
     const result = await (async () => {
       const request = await prepareAgentRequestForModel(job.request);
       const driver = createDriver({
@@ -431,6 +390,7 @@ async function runAgentJob(job, {
         apiKey: job.apiKey,
         extraHeaders: job.extraHeaders,
         upstreamTimeoutMs,
+        contextWindowTokens,
         errorLog,
       });
       const runtime = createRuntime({
@@ -445,7 +405,7 @@ async function runAgentJob(job, {
           upstreamTimeoutMs,
         },
         providerCapabilities,
-        onArtifactsReady: stagedArtifacts => registerPendingArtifacts(job, stagedArtifacts, notifyJob),
+        onArtifactsReady: stagedArtifacts => registerPendingArtifacts(job, stagedArtifacts, notifyJob, imageDeliveryTimeoutMs),
       });
       return runKernel({
         request,
@@ -465,7 +425,6 @@ async function runAgentJob(job, {
     })();
     releasePrivateJobData(job);
     if (!signal.aborted) {
-      await waitForPendingArtifacts(job, { timeoutMs: imageDeliveryTimeoutMs, signal });
       message.content = String(result?.text ?? message.content);
       message.reasoning_content = String(result?.reasoning ?? message.reasoning_content);
       job.agentTrace = contract.normalizeTrace({
@@ -512,7 +471,7 @@ async function runAgentJob(job, {
     }
     job.durationMs = Number.isFinite(job.durationMs) ? job.durationMs : elapsedSince(job.startedAtPerf);
     job.updatedAt = Date.now();
-    releasePendingArtifacts(job);
+    if (job.status !== 'done') releasePendingArtifacts(job);
     stripArtifactBuffers(job.artifacts);
     if (job.status === 'done') {
       syncPublicArtifacts(job);
@@ -520,7 +479,6 @@ async function runAgentJob(job, {
       if (Array.isArray(job.artifacts)) job.artifacts.length = 0;
       if (job.data && typeof job.data === 'object') delete job.data.artifacts;
     }
-    if (Object.prototype.hasOwnProperty.call(job, 'artifactDeliveryError')) delete job.artifactDeliveryError;
     releasePrivateJobData(job);
     try { notifyJob(job); } catch {}
   }
@@ -533,6 +491,7 @@ function createAgentJobHandlers({
   notifyJob = () => {},
   upstreamTimeoutMs,
   agentRunTimeoutMs,
+  contextWindowTokens,
   imageDeliveryTimeoutMs,
   errorLog = null,
   providerCapabilities = null,
@@ -590,7 +549,7 @@ function createAgentJobHandlers({
 
       withLimiter(
         limiter,
-        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, imageDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities }),
+        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities }),
         { signal: jobCancellationSignal(job) },
       ).catch(error => {
         if (preserveJobCancellation(job)) {
@@ -631,7 +590,7 @@ function createAgentJobHandlers({
     const pending = job?.pendingArtifacts instanceof Map ? job.pendingArtifacts.get(parsed.artifactId) : null;
     const artifact = pending?.metadata || null;
     const mime = typeof artifact?.mime === 'string' ? artifact.mime.trim().toLowerCase() : '';
-    if (!job || job.status !== 'running' || !pending || pending.claimed || !artifact
+    if (!job || !['running', 'done'].includes(job.status) || !pending || pending.claimed || !artifact
       || !Buffer.isBuffer(pending.buffer) || !pending.buffer.length
       || !/^image\/[a-z][a-z0-9.+-]*$/.test(mime)) {
       return sendJobNotFound(res);
@@ -641,6 +600,8 @@ function createAgentJobHandlers({
     const body = pending.buffer;
     pending.claimed = true;
     pending.buffer = null;
+    if (pending.expiryTimer) clearTimeout(pending.expiryTimer);
+    pending.expiryTimer = null;
     const headers = {
       ...(SECURITY_HEADERS || {}),
       'Content-Type': mime,
@@ -650,20 +611,30 @@ function createAgentJobHandlers({
       'Access-Control-Allow-Origin': '*',
     };
     let settled = false;
-    const settle = error => {
+    const limit = Number.isFinite(Number(imageDeliveryTimeoutMs)) && Number(imageDeliveryTimeoutMs) > 0
+      ? Number(imageDeliveryTimeoutMs)
+      : DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS;
+    const transferTimer = setTimeout(() => {
+      settle();
+      try { res.destroy?.(); } catch {}
+    }, limit);
+    transferTimer?.unref?.();
+    pending.transferTimer = transferTimer;
+    const settle = () => {
       if (settled) return;
       settled = true;
-      completePendingArtifact(job, parsed.artifactId, error || null);
+      clearTimeout(transferTimer);
+      discardPendingArtifact(job, parsed.artifactId);
     };
     if (typeof res.once === 'function') {
-      res.once('finish', () => settle());
-      res.once('close', () => settle(artifactDeliveryError()));
+      res.once('finish', settle);
+      res.once('close', settle);
     }
     try {
       res.writeHead(200, headers);
       res.end(body);
     } catch (error) {
-      settle(artifactDeliveryError());
+      settle();
       throw error;
     }
     if (typeof res.once !== 'function') settle();

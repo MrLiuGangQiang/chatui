@@ -326,6 +326,8 @@
     let abortListener = null;
     let retryTimer = null;
     let softTimeoutTimer = null;
+    let streamIdleTimer = null;
+    let reconnectTimer = null;
     const signal = options.signal;
     const pollJob = options.pollJob;
     const pageUnloadingOption = options.isPageUnloading || options.pageUnloading;
@@ -336,6 +338,11 @@
     const clearTimeoutRef = options.clearTimeout || root.clearTimeout || clearTimeout;
     const pollTarget = options.pageEventTarget || root;
     const pollWakeTypes = ['visibilitychange', 'pageshow', 'focus'];
+    const streamIdleLimit = Math.max(1000, Number(options.streamIdleTimeoutMs) || 45000);
+    const configuredPollIntervalMs = Number(options.pollIntervalMs);
+    const pollIntervalMs = Number.isFinite(configuredPollIntervalMs)
+      ? Math.max(0, Math.floor(configuredPollIntervalMs))
+      : 2500;
     let wakePoll = null;
     return new Promise((resolve, reject) => {
       let source = null;
@@ -343,15 +350,33 @@
       let retries = 0;
       let opened = false;
       let pollInFlight = false;
+      let streamHealthy = false;
       const initialOffsets = options.resumeOffsets || {};
       let aggregateEvent = initialOffsets.baseContent || initialOffsets.baseReasoning ? {
         status: 'running',
         data: { choices: [{ message: { content: String(initialOffsets.baseContent || ''), reasoning_content: String(initialOffsets.baseReasoning || '') } }] },
         metrics: {},
       } : null;
-        const normalizeCompactUpdate = event => {
+      const normalizeCompactUpdate = event => {
         if (!event || typeof event !== 'object') return event;
-        const isMinimal = Object.prototype.hasOwnProperty.call(event, 'd') || Object.prototype.hasOwnProperty.call(event, 'r') || event.done || event.e || event.z || Object.prototype.hasOwnProperty.call(event, 'ft');
+        const eventSeq = Number.isSafeInteger(event.agentStreamSeq) ? event.agentStreamSeq : null;
+        const aggregateSeq = Number.isSafeInteger(aggregateEvent?.agentStreamSeq) ? aggregateEvent.agentStreamSeq : null;
+        const eventFrameSeq = Number.isSafeInteger(event.agentStreamFrameSeq) ? event.agentStreamFrameSeq : null;
+        const aggregateFrameSeq = Number.isSafeInteger(aggregateEvent?.agentStreamFrameSeq) ? aggregateEvent.agentStreamFrameSeq : null;
+        const isAgentFrame = event.agentStream === 1
+          || Number.isSafeInteger(event.agentStreamSeq)
+          || Number.isSafeInteger(event.agentStreamFrameSeq);
+        const isFullSnapshot = Boolean(event.data && typeof event.data === 'object');
+        const staleState = eventSeq !== null && aggregateSeq !== null && eventSeq <= aggregateSeq;
+        const staleFrame = eventFrameSeq !== null && aggregateFrameSeq !== null && eventFrameSeq <= aggregateFrameSeq;
+        if (isAgentFrame) {
+          if (!isFullSnapshot && staleFrame) return aggregateEvent;
+          if (!isFullSnapshot && eventFrameSeq === null && aggregateFrameSeq === null && staleState) return aggregateEvent;
+          if (isFullSnapshot && staleState && staleFrame) return aggregateEvent;
+        } else if (staleState) {
+          return aggregateEvent;
+        }
+        const isMinimal = isAgentFrame || Object.prototype.hasOwnProperty.call(event, 'd') || Object.prototype.hasOwnProperty.call(event, 'r') || event.done || event.e || event.z || Object.prototype.hasOwnProperty.call(event, 'ft');
         if (!isMinimal || event.data) {
           aggregateEvent = event;
           return event;
@@ -366,8 +391,33 @@
         done = true;
         clearTimeoutRef(retryTimer);
         clearTimeoutRef(softTimeoutTimer);
+        clearTimeoutRef(streamIdleTimer);
+        clearTimeoutRef(reconnectTimer);
+        streamIdleTimer = null;
+        reconnectTimer = null;
         try { source?.close(); } catch {}
         handler(value);
+      };
+      const clearStreamIdle = () => {
+        clearTimeoutRef(streamIdleTimer);
+        streamIdleTimer = null;
+      };
+      const resumePolling = () => {
+        if (done || !pollJob) return;
+        streamHealthy = false;
+        clearTimeoutRef(retryTimer);
+        retryTimer = null;
+        if (!pollInFlight) poll();
+      };
+      const touchStream = () => {
+        if (!streamHealthy) return;
+        clearStreamIdle();
+        streamIdleTimer = setTimeoutRef(() => {
+          if (done || !streamHealthy) return;
+          streamHealthy = false;
+          streamIdleTimer = null;
+          resumePolling();
+        }, streamIdleLimit);
       };
       let updateErrorLogged = false;
       const notifyUpdate = event => {
@@ -381,8 +431,15 @@
           }
         }
       };
-      const handleUpdate = rawEvent => {
+      const handleUpdate = (rawEvent, fromStream = false) => {
         const event = normalizeCompactUpdate(rawEvent);
+        if (!event || typeof event !== 'object' || !Object.keys(event).length) return;
+        if (fromStream) {
+          streamHealthy = true;
+          touchStream();
+          clearTimeoutRef(retryTimer);
+          retryTimer = null;
+        }
         notifyUpdate(event);
         if (event.status === 'done') {
           const data = event.data && typeof event.data === 'object' ? { ...event.data, metrics: event.metrics || event.data.metrics || {} } : event.data;
@@ -390,9 +447,8 @@
         } else if (event.status === 'error') finish(reject, makeTerminalJobError(event.error?.message));
       };
       let pollFailures = 0;
-      let streaming = false;
       const poll = async () => {
-        if (done || !pollJob || pollInFlight) return;
+        if (done || !pollJob || pollInFlight || streamHealthy) return;
         pollInFlight = true;
         let keepPolling = true;
         try {
@@ -405,20 +461,22 @@
           if (statusCode === 404) {
             keepPolling = false;
             finish(reject, makeTerminalJobError('任务不存在或服务已重启，请重新发送'));
-          } else if (pollFailures >= 5 && !streaming) {
+          } else if (pollFailures >= 5 && !streamHealthy) {
             keepPolling = false;
             finish(reject, new Error('任务状态获取失败，请检查网络后重试'));
           }
         } finally {
           pollInFlight = false;
-          if (!done && keepPolling) retryTimer = setTimeoutRef(poll, 2500);
+          clearTimeoutRef(retryTimer);
+          retryTimer = null;
+          if (!done && keepPolling && !streamHealthy) retryTimer = setTimeoutRef(poll, pollIntervalMs);
         }
       };
       abortListener = () => { if (!done) finish(reject, new DOMException('已停止', 'AbortError')); };
       if (signal?.aborted) return abortListener();
       signal?.addEventListener('abort', abortListener, { once: true });
       wakePoll = () => {
-        if (done || !pollJob || pollInFlight) return;
+        if (done || !pollJob || pollInFlight || streamHealthy) return;
         const visibility = (options.document || root.document)?.visibilityState;
         if (visibility && visibility !== 'visible') return;
         clearTimeoutRef(retryTimer);
@@ -443,8 +501,7 @@
         source.onopen = () => { opened = true; retries = 0; };
         const handleSourceEvent = event => {
           opened = true;
-          streaming = true;
-          try { handleUpdate(JSON.parse(event.data || '{}')); } catch {}
+          try { handleUpdate(JSON.parse(event.data || '{}'), true); } catch {}
         };
         source.onmessage = handleSourceEvent;
         source.addEventListener('update', handleSourceEvent);
@@ -452,14 +509,23 @@
           source.close();
           if (done || isPageUnloading()) return;
           if (!opened && !pollJob) return finish(reject, new Error('任务不存在或服务已重启，请重新发送'));
+          clearStreamIdle();
+          streamHealthy = false;
+          if (pollJob) resumePolling();
           retries += 1;
           if (retries > 60 && !pollJob) return finish(reject, new Error('任务事件连接中断，请刷新页面恢复任务；如果仍失败，请重新发送'));
-          setTimeoutRef(connect, Math.min(1000 + 250 * retries, 5000));
+          clearTimeoutRef(reconnectTimer);
+          reconnectTimer = setTimeoutRef(() => {
+            reconnectTimer = null;
+            connect();
+          }, Math.min(1000 + 250 * retries, 5000));
         };
       };
       connect();
     }).finally(() => {
       clearTimeoutRef(retryTimer);
+      clearTimeoutRef(streamIdleTimer);
+      clearTimeoutRef(reconnectTimer);
       clearTimeoutRef(softTimeoutTimer);
       if (signal && abortListener) signal.removeEventListener('abort', abortListener);
       if (wakePoll && pollJob && pollTarget?.removeEventListener) {

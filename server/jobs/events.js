@@ -1,4 +1,4 @@
-﻿const { SECURITY_HEADERS } = require('../http/response');
+const { SECURITY_HEADERS } = require('../http/response');
 const { createSseWriter } = require('../http/sse-writer');
 const { safeLog, redactUrl } = require('../logging/safe-log');
 const { getJobIdFromUrl } = require('./job-url');
@@ -56,6 +56,20 @@ function compactJobFrame(job, options = {}) {
     reset,
   };
 }
+function agentTraceForJob(job) {
+  return job?.agentTrace && typeof job.agentTrace === 'object'
+    ? agentContract.normalizeTrace(job.agentTrace)
+    : null;
+}
+
+function agentArtifactsForJob(job) {
+  return Array.isArray(job?.data?.artifacts) ? job.data.artifacts : [];
+}
+
+function streamMetadataKey(value) {
+  try { return JSON.stringify(value); } catch { return ''; }
+}
+
 function publicJob(job, options = {}) {
   const metrics = {
     firstTokenMs: Number.isFinite(job.firstTokenMs) ? job.firstTokenMs : null,
@@ -88,6 +102,12 @@ function publicJob(job, options = {}) {
     ...(job.agentTrace && typeof job.agentTrace === 'object' ? { agentTrace: agentContract.normalizeTrace(job.agentTrace) } : {}),
     ...(Number.isSafeInteger(job.agentTextRevision) && job.agentTextRevision >= 0
       ? { agentTextRevision: job.agentTextRevision }
+      : {}),
+    ...(Number.isSafeInteger(job.agentStreamSeq) && job.agentStreamSeq >= 0
+      ? { agentStreamSeq: job.agentStreamSeq }
+      : {}),
+    ...(Number.isSafeInteger(job.agentStreamFrameSeq) && job.agentStreamFrameSeq >= 0
+      ? { agentStreamFrameSeq: job.agentStreamFrameSeq }
       : {}),
     error: job.error ? { message: job.error } : null,
   };
@@ -180,6 +200,9 @@ function createJobEvents({
       initial: true,
       legacyDelta: null,
       firstTokenSent: false,
+      agentTextRevision: Number.isSafeInteger(job.agentTextRevision) ? job.agentTextRevision : 0,
+      agentTraceKey: streamMetadataKey(agentTraceForJob(job)),
+      agentArtifactKey: streamMetadataKey(agentArtifactsForJob(job)),
     };
     subscriber.bindings.set(job.id, binding);
     if (!jobSubscribers.has(job.id)) jobSubscribers.set(job.id, new Set());
@@ -190,6 +213,51 @@ function createJobEvents({
   function frameForBinding(binding) {
     const job = binding.job;
     const text = jobText(job);
+    if (job.streamMode === 'agent') {
+      const trace = agentTraceForJob(job);
+      const artifacts = agentArtifactsForJob(job);
+      const traceKey = streamMetadataKey(trace);
+      const artifactKey = streamMetadataKey(artifacts);
+      const revision = Number.isSafeInteger(job.agentTextRevision) ? job.agentTextRevision : 0;
+      if (binding.initial) {
+        return {
+          payload: publicJob(job),
+          contentOffset: text.content.length,
+          reasoningOffset: text.reasoning.length,
+          terminal: isTerminal(job),
+          agentTextRevision: revision,
+          agentTraceKey: traceKey,
+          agentArtifactKey: artifactKey,
+        };
+      }
+      const textReset = revision !== binding.agentTextRevision;
+      const frameSeq = Math.max(0, Number.isSafeInteger(job.agentStreamFrameSeq) ? job.agentStreamFrameSeq : 0) + 1;
+      job.agentStreamFrameSeq = frameSeq;
+      const textFrame = compactJobFrame(job, {
+        contentOffset: binding.contentOffset,
+        reasoningOffset: binding.reasoningOffset,
+        snapshot: textReset,
+        sendFirstToken: !binding.firstTokenSent,
+      });
+      const metadata = {
+        agentStream: 1,
+        agentStreamSeq: Number.isSafeInteger(job.agentStreamSeq) ? job.agentStreamSeq : 0,
+        agentStreamFrameSeq: frameSeq,
+        status: job.status,
+        updatedAt: job.updatedAt,
+        ...(textReset ? { agentTextRevision: revision } : {}),
+        ...(traceKey !== binding.agentTraceKey && trace ? { agentTrace: trace } : {}),
+        ...(artifactKey !== binding.agentArtifactKey ? { artifacts } : {}),
+        ...(job.error ? { error: { message: job.error } } : {}),
+      };
+      return {
+        ...textFrame,
+        payload: { ...(textFrame.payload || {}), ...metadata },
+        agentTextRevision: revision,
+        agentTraceKey: traceKey,
+        agentArtifactKey: artifactKey,
+      };
+    }
     if (job.compactStream !== true) {
       return {
         payload: publicJob(job),
@@ -215,7 +283,7 @@ function createJobEvents({
   }
 
   function hasRemaining(binding) {
-    if (binding.job.compactStream !== true) return false;
+    if (binding.job.compactStream !== true && binding.job.streamMode !== 'agent') return false;
     const text = jobText(binding.job);
     if (text.authoritative) return binding.contentOffset !== text.content.length || binding.reasoningOffset !== text.reasoning.length;
     return !!(binding.legacyDelta?.content || binding.legacyDelta?.reasoning);
@@ -226,6 +294,9 @@ function createJobEvents({
     binding.contentOffset = frame.contentOffset;
     binding.reasoningOffset = frame.reasoningOffset;
     binding.initial = false;
+    if (frame.agentTextRevision !== undefined) binding.agentTextRevision = frame.agentTextRevision;
+    if (frame.agentTraceKey !== undefined) binding.agentTraceKey = frame.agentTraceKey;
+    if (frame.agentArtifactKey !== undefined) binding.agentArtifactKey = frame.agentArtifactKey;
     if (frame.legacy) {
       const current = binding.legacyDelta || {};
       const sentContent = String(frame.legacySent?.content || '');
@@ -277,7 +348,7 @@ function createJobEvents({
           if (binding) acceptFrame(subscriber, binding, frame);
           continue;
         }
-        const compact = !!binding && binding.job.compactStream === true;
+        const compact = !!binding && (binding.job.compactStream === true || binding.job.streamMode === 'agent');
         const payload = binding ? frame.payload : { e: JOB_NOT_FOUND_MESSAGE };
         const body = compact ? `data: ${JSON.stringify(payload)}\n\n` : `event: update\ndata: ${JSON.stringify(payload)}\n\n`;
         frames += 1;
@@ -322,6 +393,9 @@ function createJobEvents({
   }
 
   function notifyJob(job) {
+    if (job?.streamMode === 'agent') {
+      job.agentStreamSeq = Math.max(0, Number.isSafeInteger(job.agentStreamSeq) ? job.agentStreamSeq : 0) + 1;
+    }
     const subscribers = jobSubscribers.get(job.id);
     if (!subscribers) return;
     for (let subscriber of [...subscribers]) {

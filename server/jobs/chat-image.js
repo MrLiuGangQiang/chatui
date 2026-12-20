@@ -8,7 +8,7 @@ function createJobHandlers({ imageJobs, chatJobs, agentJobs, pluginService = nul
   const imageHandlers = createImageJobHandlers({ imageJobs, notifyJob, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable, providerCapabilities });
   const chatHandlers = createChatJobHandlers({ chatJobs, notifyJob, upstreamTimeoutMs, contextWindowTokens, requestTrace, errorLog, idempotencyTable, providerCapabilities, pluginService });
   const agentHandlers = agentJobs
-    ? createAgentJobHandlers({ agentJobs, pluginService, notifyJob, upstreamTimeoutMs, agentRunTimeoutMs, errorLog, providerCapabilities })
+    ? createAgentJobHandlers({ agentJobs, pluginService, notifyJob, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, errorLog, providerCapabilities })
     : {};
 
   return {

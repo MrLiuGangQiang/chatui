@@ -1340,6 +1340,74 @@ function testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter() {
   }));
   assert.strictEqual(toolsError.code, 'AGENT_MODEL_TOOLS_UNSUPPORTED');
 }
+async function testResponsesDriverAppliesContextBudgetToHistoryBeforeSending() {
+  const messages = [{ role: 'user', content: 'current request' }];
+  for (let index = 0; index < 24; index += 1) {
+    messages.unshift(
+      { role: 'assistant', content: `old assistant ${index} ` + 'x'.repeat(1800) },
+      { role: 'user', content: `old user ${index} ` + 'y'.repeat(1800) },
+    );
+  }
+  const request = makeRequest({ messages });
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    contextWindowTokens: 4096,
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      }),
+    ], calls),
+  });
+  const session = driver.createSession({ request });
+  try {
+    const result = await session.runTurn({ round: 1, tools: [], providerTools: [] });
+    assert.strictEqual(result.text, 'ok');
+  } finally {
+    session.close();
+  }
+
+  const outboundInput = calls[0]?.body?.input;
+  assert.ok(Array.isArray(outboundInput));
+  assert.ok(outboundInput.length < messages.length + 1, 'old history must be pruned before the upstream request');
+  assert.strictEqual(outboundInput.at(-1).role, 'user');
+  assert.ok(JSON.stringify(outboundInput.at(-1)).includes('current request'));
+  assert.ok(!JSON.stringify(outboundInput).includes('old user 23 '), 'the oldest trimmed turn must not be sent after budget enforcement');
+}
+
+async function testResponsesDriverReservesContextForToolDefinitions() {
+  const request = makeRequest({ messages: [{ role: 'user', content: 'x'.repeat(4000) }] });
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    contextWindowTokens: 4096,
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] }),
+    ], calls),
+  });
+  const session = driver.createSession({ request });
+  try {
+    await assert.rejects(
+      session.runTurn({
+        round: 1,
+        tools: [{
+          name: 'lookup',
+          title: '查询',
+          description: 'tool definition '.repeat(1500),
+          inputSchema: { type: 'object', properties: {} },
+        }],
+        providerTools: [],
+      }),
+      error => error.code === 'CONTEXT_REQUIRED_CONTENT_TOO_LARGE',
+      'tool definitions must consume the same context budget as input messages',
+    );
+    assert.strictEqual(calls.length, 0, 'an over-budget tool/input combination must fail before the upstream request');
+  } finally {
+    session.close();
+  }
+}
+
 module.exports = [
   testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks,
   testResponsesDriverStripsDsmlMarkupFromNonStreamingJson,
@@ -1354,6 +1422,8 @@ module.exports = [
   testAgentKernelWithResponsesDriverResetsProvisionalToolNarration,
   testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
   testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,
+  testResponsesDriverAppliesContextBudgetToHistoryBeforeSending,
+  testResponsesDriverReservesContextForToolDefinitions,
   testResponsesDriverRoutesCommentaryToProcessChannelAndFinalAnswerToBody,
   testResponsesDriverUsesContentPartPhaseForCommentaryAndFinalAnswer,
   testResponsesDriverResolvesPhaseByOutputIndexWhenDeltaOmitsItemId,

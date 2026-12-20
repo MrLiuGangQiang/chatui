@@ -1,4 +1,4 @@
-﻿(function initChatUICoreJobEventAggregate(root) {
+(function initChatUICoreJobEventAggregate(root) {
   'use strict';
 
   function lengthOf(value) {
@@ -44,8 +44,30 @@ function applyEvent(record, incoming) {
     data: { choices: [{ message: { content: '', reasoning_content: '' } }] },
     metrics: {},
   };
+  const currentSeq = Number.isSafeInteger(current.agentStreamSeq) ? current.agentStreamSeq : null;
+  const incomingSeq = Number.isSafeInteger(incoming.agentStreamSeq) ? incoming.agentStreamSeq : null;
+  const currentFrameSeq = Number.isSafeInteger(current.agentStreamFrameSeq) ? current.agentStreamFrameSeq : null;
+  const incomingFrameSeq = Number.isSafeInteger(incoming.agentStreamFrameSeq) ? incoming.agentStreamFrameSeq : null;
   const hasData = eventOwn(incoming, 'data') && incoming.data && typeof incoming.data === 'object';
   const hasDelta = eventOwn(incoming, 'd') || eventOwn(incoming, 'r');
+  const isAgentEvent = incoming.agentStream === 1
+    || Number.isSafeInteger(incoming.agentStreamSeq)
+    || Number.isSafeInteger(incoming.agentStreamFrameSeq);
+  if (isAgentEvent) {
+    if (incomingFrameSeq !== null && currentFrameSeq !== null && incomingFrameSeq <= currentFrameSeq && !hasData) {
+      return { valid: true, changed: false, aggregate: current };
+    }
+    if (incomingFrameSeq === null && currentFrameSeq === null && incomingSeq !== null && currentSeq !== null && incomingSeq <= currentSeq) {
+      return { valid: true, changed: false, aggregate: current };
+    }
+    if (hasData) {
+      const newerState = incomingSeq === null || currentSeq === null || incomingSeq > currentSeq;
+      const newerFrame = incomingFrameSeq === null || currentFrameSeq === null || incomingFrameSeq > currentFrameSeq;
+      if (!newerState && !newerFrame) return { valid: true, changed: false, aggregate: current };
+    }
+  } else if (currentSeq !== null && incomingSeq !== null && incomingSeq <= currentSeq) {
+    return { valid: true, changed: false, aggregate: current };
+  }
   const currentMessage = messageFromAggregate(current);
   const status = statusForEvent(current, incoming, hasData, hasDelta);
   if (isTerminalStatus(current.status) && !isTerminalStatus(status)) return { valid: true, changed: false, aggregate: current };
@@ -59,25 +81,34 @@ function applyEvent(record, incoming) {
     if (eventOwn(incoming, 'd')) message.content = String(message.content ?? '') + String(incoming.d ?? '');
     if (eventOwn(incoming, 'r')) message.reasoning_content = String(message.reasoning_content ?? '') + String(incoming.r ?? '');
   }
+  const nextData = {
+    ...(hasData ? incoming.data : current.data && typeof current.data === 'object' ? current.data : {}),
+    choices: [{ message }],
+  };
+  if (Array.isArray(incoming.artifacts)) nextData.artifacts = incoming.artifacts;
   const next = {
     ...current,
     status,
-    data: {
-      ...(hasData ? incoming.data : current.data && typeof current.data === 'object' ? current.data : {}),
-      choices: [{ message }],
-    },
+    data: nextData,
     metrics: {
       ...(current.metrics && typeof current.metrics === 'object' ? current.metrics : {}),
       ...(incoming.metrics && typeof incoming.metrics === 'object' ? incoming.metrics : {}),
       ...(Number.isFinite(incoming.ft) ? { firstTokenMs: incoming.ft } : {}),
       ...(Number.isFinite(incoming.rt) ? { durationMs: incoming.rt } : {}),
     },
+    ...(eventOwn(incoming, 'updatedAt') ? { updatedAt: incoming.updatedAt } : {}),
+    ...(eventOwn(incoming, 'agentTextRevision') ? { agentTextRevision: incoming.agentTextRevision } : {}),
+    ...(eventOwn(incoming, 'agentStreamSeq') ? { agentStreamSeq: incoming.agentStreamSeq } : {}),
+    ...(eventOwn(incoming, 'agentStreamFrameSeq') ? { agentStreamFrameSeq: incoming.agentStreamFrameSeq } : {}),
+    ...(eventOwn(incoming, 'agentTrace') ? { agentTrace: incoming.agentTrace } : {}),
   };
   if (status === 'error') {
     next.error = typeof incoming.error === 'object' && incoming.error
       ? incoming.error
       : { message: String(incoming.e || (typeof incoming.error === 'string' ? incoming.error : incoming.error?.message) || current.error?.message || 'Managed job failed') };
-  } else if (!eventOwn(incoming, 'error')) {
+  } else if (eventOwn(incoming, 'error')) {
+    next.error = incoming.error || null;
+  } else {
     next.error = current.error;
   }
   record.aggregate = next;

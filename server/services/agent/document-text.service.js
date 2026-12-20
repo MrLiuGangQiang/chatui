@@ -61,7 +61,7 @@ function decodeXmlEntities(value = '') {
     .replace(/&amp;/g, '&');
 }
 
-function extractDocxXmlText(xml = '') {
+function extractDocxXmlTextFull(xml = '') {
   const source = String(xml || '');
   const tokenPattern = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:(tab|br|cr)\b[^>]*\/>|<\/w:(p|tc|tr)>|<[^>]+>/g;
   let result = '';
@@ -76,8 +76,22 @@ function extractDocxXmlText(xml = '') {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, MAX_DOCX_TEXT_CHARS);
+    .trim();
+}
+
+function textMetadata(text = '', limit = 0) {
+  const full = String(text || '');
+  const max = Math.max(0, Number(limit) || 0);
+  return {
+    text: max > 0 ? full.slice(0, max) : full,
+    totalChars: full.length,
+    keptChars: max > 0 ? Math.min(full.length, max) : full.length,
+    truncated: max > 0 && full.length > max,
+  };
+}
+
+function extractDocxXmlText(xml = '') {
+  return textMetadata(extractDocxXmlTextFull(xml), MAX_DOCX_TEXT_CHARS).text;
 }
 
 function resourceDataBuffer(data, maxBytes) {
@@ -100,27 +114,41 @@ function docxBufferFromDataUrl(dataUrl = '') {
   return resourceDataBuffer(dataUrl, MAX_DOCX_BYTES);
 }
 
-async function extractDocxTextFromBuffer(buffer) {
-  if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_DOCX_BYTES) return '';
+async function extractDocxTextFromBufferDetailed(buffer) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_DOCX_BYTES) {
+    return textMetadata('', MAX_DOCX_TEXT_CHARS);
+  }
   try {
     const zip = await JSZip.loadAsync(buffer);
     const entry = zip.file('word/document.xml');
-    if (!entry) return '';
+    if (!entry) return textMetadata('', MAX_DOCX_TEXT_CHARS);
     const declaredSize = Number(entry?._data?.uncompressedSize);
-    if (Number.isFinite(declaredSize) && declaredSize > MAX_DOCX_XML_BYTES) return '';
+    if (Number.isFinite(declaredSize) && declaredSize > MAX_DOCX_XML_BYTES) {
+      return textMetadata('', MAX_DOCX_TEXT_CHARS);
+    }
     const xmlBytes = await entry.async('uint8array');
-    if (!xmlBytes || xmlBytes.byteLength > MAX_DOCX_XML_BYTES) return '';
+    if (!xmlBytes || xmlBytes.byteLength > MAX_DOCX_XML_BYTES) {
+      return textMetadata('', MAX_DOCX_TEXT_CHARS);
+    }
     const xml = Buffer.from(xmlBytes).toString('utf8');
-    return extractDocxXmlText(xml);
+    return textMetadata(extractDocxXmlTextFull(xml), MAX_DOCX_TEXT_CHARS);
   } catch {
-    return '';
+    return textMetadata('', MAX_DOCX_TEXT_CHARS);
   }
 }
 
-async function extractDocxTextFromDataUrl(dataUrl = '') {
+async function extractDocxTextFromBuffer(buffer) {
+  return (await extractDocxTextFromBufferDetailed(buffer)).text;
+}
+
+async function extractDocxTextFromDataUrlDetailed(dataUrl = '') {
   const buffer = docxBufferFromDataUrl(dataUrl);
-  if (!buffer) return '';
-  return extractDocxTextFromBuffer(buffer);
+  if (!buffer) return textMetadata('', MAX_DOCX_TEXT_CHARS);
+  return extractDocxTextFromBufferDetailed(buffer);
+}
+
+async function extractDocxTextFromDataUrl(dataUrl = '') {
+  return (await extractDocxTextFromDataUrlDetailed(dataUrl)).text;
 }
 
 function isTextFileResource(resource = {}) {
@@ -132,7 +160,7 @@ function isTextFileResource(resource = {}) {
   return TEXT_FILE_EXTENSIONS.has(sharedFileInputs.extensionFromName(name));
 }
 
-function decodeTextBuffer(buffer) {
+function decodeTextBufferFull(buffer) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) return '';
   let text;
   if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
@@ -159,12 +187,20 @@ function decodeTextBuffer(buffer) {
     if ((code < 32 || code === 127) && code !== 9 && code !== 10 && code !== 13) controls += 1;
   }
   if (controls > Math.max(4, Math.floor(text.length * 0.02))) return '';
-  return text.slice(0, MAX_TEXT_FILE_CHARS);
+  return text;
+}
+
+function decodeTextBuffer(buffer) {
+  return textMetadata(decodeTextBufferFull(buffer), MAX_TEXT_FILE_CHARS).text;
+}
+
+function extractTextFileFromDataDetailed(data) {
+  const buffer = resourceDataBuffer(data, MAX_TEXT_FILE_BYTES);
+  return buffer ? textMetadata(decodeTextBufferFull(buffer), MAX_TEXT_FILE_CHARS) : textMetadata('', MAX_TEXT_FILE_CHARS);
 }
 
 function extractTextFileFromData(data) {
-  const buffer = resourceDataBuffer(data, MAX_TEXT_FILE_BYTES);
-  return buffer ? decodeTextBuffer(buffer) : '';
+  return extractTextFileFromDataDetailed(data).text;
 }
 
 async function prepareAgentRequestForModel(request = {}) {
@@ -175,12 +211,24 @@ async function prepareAgentRequestForModel(request = {}) {
   const prepared = await Promise.all(resources.map(async resource => {
     if (!resource || resource.type !== 'file' || !resource.data) return resource;
     const existingText = typeof resource.text === 'string' ? resource.text.trim() : '';
-    let extracted = '';
-    if (isDocxResource(resource)) extracted = await extractDocxTextFromDataUrl(resource.data);
-    else if (isTextFileResource(resource)) extracted = extractTextFileFromData(resource.data);
-    if (!extracted && !existingText) return resource;
+    let extracted = textMetadata('', MAX_TEXT_FILE_CHARS);
+    if (isDocxResource(resource)) extracted = await extractDocxTextFromDataUrlDetailed(resource.data);
+    else if (isTextFileResource(resource)) extracted = extractTextFileFromDataDetailed(resource.data);
+    if (!extracted.text && !existingText) {
+      return { ...resource, textUnavailable: true };
+    }
     const { data: _data, ...withoutData } = resource;
-    return { ...withoutData, text: extracted || resource.text };
+    return {
+      ...withoutData,
+      text: extracted.text || resource.text,
+      ...(extracted.text ? {
+        textMeta: {
+          totalChars: extracted.totalChars,
+          keptChars: extracted.keptChars,
+          truncated: extracted.truncated,
+        },
+      } : {}),
+    };
   }));
   if (prepared.every((resource, index) => resource === resources[index])) return request;
   return { ...request, resources: prepared };
@@ -199,7 +247,10 @@ module.exports = {
   decodeTextBuffer,
   extractDocxXmlText,
   extractDocxTextFromBuffer,
+  extractDocxTextFromBufferDetailed,
   extractDocxTextFromDataUrl,
+  extractDocxTextFromDataUrlDetailed,
   extractTextFileFromData,
+  extractTextFileFromDataDetailed,
   prepareAgentRequestForModel,
 };

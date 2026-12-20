@@ -525,22 +525,28 @@ function createImageToolAdapter({
         let parsed;
         try { parsed = new URL(item.url); }
         catch { throw imageToolError('上游返回的图片地址无效。', 'AGENT_IMAGE_RESULT_INVALID', 502); }
-        if (!baseOrigin || parsed.origin !== baseOrigin) {
-          throw imageToolError('上游返回了跨域图片地址，无法安全读取。', 'AGENT_IMAGE_RESULT_INVALID', 502, {
+        const sameOrigin = Boolean(baseOrigin) && parsed.origin === baseOrigin;
+        if (!sameOrigin && parsed.protocol !== 'https:') {
+          throw imageToolError('跨域图片地址必须使用 HTTPS。', 'AGENT_IMAGE_RESULT_INVALID', 502, {
             fatal: false,
-            toolMessage: '上游返回了无法安全读取的图片地址，请重试或更换图片模型。',
-            toolTraceSummary: '图片结果地址无法安全读取，已交回模型处理',
+            toolMessage: '跨域图片地址不是 HTTPS，无法安全读取。',
+            toolTraceSummary: '图片结果地址协议不安全，已交回模型处理',
           });
         }
-        const headers = {
-          ...(upstream.extraHeaders || {}),
-          ...(upstream.apiKey ? { Authorization: `Bearer ${upstream.apiKey}` } : {}),
-        };
+        // Never forward upstream credentials or custom headers to a CDN.
+        // createUpstreamFetch also strips them if a same-origin URL redirects.
+        const headers = sameOrigin
+          ? {
+            ...(upstream.extraHeaders || {}),
+            ...(upstream.apiKey ? { Authorization: `Bearer ${upstream.apiKey}` } : {}),
+          }
+          : {};
         const request = upstreamFetch(parsed.toString(), {
           method: 'GET',
           headers,
           upstreamTimeoutMs: upstream.upstreamTimeoutMs,
           signal,
+          crossOriginRedirect: 'safe',
         });
         try {
           const response = await request.response;

@@ -1030,6 +1030,56 @@ async function testPluginClientTokenStorageAddsTokensToChatJobBody() {
   assert.strictEqual(pluginService.clientToken('mcp-client-one', storageApi), '');
 }
 
+function testPluginClientTokensPersistAcrossBrowserSessionsAndMigrateLegacySessionStorage() {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  const persistent = createMemoryStorage();
+  const session = createMemoryStorage();
+  try {
+    globalThis.window = globalThis;
+    globalThis.localStorage = persistent;
+    globalThis.sessionStorage = session;
+    assert.strictEqual(pluginService.saveClientToken('mcp-persistent', 'Bearer persistent-token'), 'persistent-token');
+    assert.ok(persistent.store.has(pluginService.CLIENT_TOKENS_KEY),
+      'user-level tokens must be written to localStorage');
+    assert.ok(!session.store.has(pluginService.CLIENT_TOKENS_KEY),
+      'user-level tokens must not be limited to sessionStorage');
+
+    globalThis.sessionStorage = createMemoryStorage();
+    assert.strictEqual(pluginService.clientToken('mcp-persistent'), 'persistent-token',
+      'closing a browser session must not remove a persisted user token');
+
+    pluginService.clearClientToken('mcp-persistent');
+    assert.strictEqual(pluginService.clientToken('mcp-persistent'), '');
+    assert.ok(!persistent.store.has(pluginService.CLIENT_TOKENS_KEY),
+      'clearing the final user token must remove the persisted credential record');
+    persistent.store.clear();
+    session.store.set(pluginService.CLIENT_TOKENS_KEY, JSON.stringify({ legacy: 'legacy-token' }));
+    globalThis.sessionStorage = session;
+    assert.deepStrictEqual(pluginService.clientTokens(), { legacy: 'legacy-token' },
+      'an existing sessionStorage token should be migrated on first read');
+    assert.ok(persistent.store.has(pluginService.CLIENT_TOKENS_KEY),
+      'legacy sessionStorage tokens must be copied into persistent storage');
+    assert.throws(
+      () => pluginService.saveClientToken('mcp-unavailable', 'token', {
+        getItem: () => null,
+        setItem: () => { throw new Error('blocked'); },
+        removeItem: () => { throw new Error('blocked'); },
+      }),
+      error => error?.code === 'PLUGIN_TOKEN_STORAGE_UNAVAILABLE',
+      'a token must not be reported as saved when persistent browser storage rejects the write',
+    );
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else delete globalThis.window;
+    if (originalLocalStorage) Object.defineProperty(globalThis, 'localStorage', originalLocalStorage);
+    else delete globalThis.localStorage;
+    if (originalSessionStorage) Object.defineProperty(globalThis, 'sessionStorage', originalSessionStorage);
+    else delete globalThis.sessionStorage;
+  }
+}
+
 function testPublicJobHidesPluginClientTokens() {
   const view = publicJob({
     id: 'chatjob-secret',
@@ -3103,6 +3153,7 @@ module.exports = [
   testClientFirstAuthDoesNotFallbackAfterUserTokenRejected,
   testClientAuthDropsStaleSessionAfterRejectedToken,
   testPluginClientTokenStorageAddsTokensToChatJobBody,
+  testPluginClientTokensPersistAcrossBrowserSessionsAndMigrateLegacySessionStorage,
   testPublicJobHidesPluginClientTokens,
   testPluginEnablePreferenceFiltersSelectedTools,
   testPluginPreferenceDefaultsIgnoreLegacyVersions,

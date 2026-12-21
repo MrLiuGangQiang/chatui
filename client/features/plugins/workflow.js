@@ -887,8 +887,8 @@
       }
       if (tokenHelp) {
         tokenHelp.textContent = clientFirst
-          ? '建议设置，以获取个人级体验。优先使用你的用户 Token；留空保存会清除 Token，并改用服务端 Token。'
-          : '必须设置用户鉴权。设置当前浏览器用户 Token 后才能选择或调用该连接的工具；留空保存会清除 Token。';
+          ? '建议设置，以获取个人级体验。Token 保存在当前浏览器，关闭浏览器后仍会保留；留空保存会清除 Token，并改用服务端 Token。'
+          : '必须设置用户鉴权。Token 保存在当前浏览器，关闭浏览器后仍会保留；留空保存会清除 Token。';
       }
       tokenInput.value = '';
       tokenInput.placeholder = hasUserToken ? '留空保存可清除当前 Token' : '输入用户 Token';
@@ -904,18 +904,25 @@
 
     function applyAuthorizationToken(connection, rawToken) {
       const token = String(rawToken ?? '').trim();
-      if (!token) {
-        if (typeof service.clearClientToken === 'function') service.clearClientToken(connection.id);
-        return { ok: true, cleared: true };
+      try {
+        if (!token) {
+          if (typeof service.clearClientToken !== 'function') {
+            return { ok: false, error: '当前版本暂不支持清除用户 Token，请稍后重试。' };
+          }
+          service.clearClientToken(connection.id);
+          return { ok: true, cleared: true };
+        }
+        if (typeof service.saveClientToken !== 'function') {
+          return { ok: false, error: '当前版本暂不支持保存用户 Token，请稍后重试。' };
+        }
+        const saved = service.saveClientToken(connection.id, token);
+        if (!saved) {
+          return { ok: false, error: '用户 Token 格式无效，请检查后重试。' };
+        }
+        return { ok: true, cleared: false };
+      } catch (error) {
+        return { ok: false, error: error?.message || '用户 Token 保存失败，请检查浏览器存储后重试。' };
       }
-      if (typeof service.saveClientToken !== 'function') {
-        return { ok: false, error: '当前版本暂不支持保存用户 Token，请稍后重试。' };
-      }
-      const saved = service.saveClientToken(connection.id, token);
-      if (!saved) {
-        return { ok: false, error: '用户 Token 格式无效，请检查后重试。' };
-      }
-      return { ok: true, cleared: false };
     }
 
     function showAuthorizationResult(connection, result) {
@@ -926,8 +933,8 @@
           : `已清除“${connection.label}”的用户 Token。`, 'warning');
       } else {
         showNotice(clientFirst
-          ? `“${connection.label}”的用户 Token 已保存，将优先使用用户 Token，仅当前浏览器会话有效。`
-          : `“${connection.label}”的用户 Token 已保存，仅当前浏览器会话有效。`, 'success');
+          ? `“${connection.label}”的用户 Token 已保存到当前浏览器，将优先使用用户 Token，关闭浏览器后仍会保留。`
+          : `“${connection.label}”的用户 Token 已保存到当前浏览器，关闭浏览器后仍会保留。`, 'success');
       }
       syncDraft();
       renderList();

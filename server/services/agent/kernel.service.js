@@ -7,6 +7,7 @@ const MAX_TOOL_RESULT_CONTEXT_BYTES = contract.AGENT_TOOL_RESULT_CONTEXT_BUDGET;
 const MAX_TOOL_DEFINITION_BYTES = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_IDENTICAL_TOOL_CALLS = 2;
 const MAX_UNCHANGED_TOOL_RESULTS = 2;
+const MAX_PARALLEL_READ_TOOL_CALLS = 4;
 const { AGENT_READY_TOOL_NAME } = contract;
 
 function isPlainObject(value) {
@@ -630,6 +631,101 @@ async function runAgentKernel({
     const type = status === 'running' ? 'tool_started' : status === 'completed' ? 'tool_finished' : 'tool_failed';
     emit({ type, callId, ...fields });
   };
+  const executeToolCall = async (item, round) => {
+    const remainingRunMs = runDeadlineAt - Date.now();
+    if (remainingRunMs <= 0) {
+      timedOut = true;
+      timeoutError = timeoutError || kernelError('任务运行超过时限，已停止。请缩小问题范围后重试。', 'AGENT_RUN_TIMEOUT', 504);
+      if (!runController.signal.aborted) runController.abort(timeoutError);
+      throwIfStopped();
+    }
+    const toolTimeoutMs = Math.max(1, Math.min(item.descriptor.timeoutMs, remainingRunMs));
+    const toolController = new AbortController();
+    let toolTimeoutError = null;
+    const onRunAbort = () => {
+      if (!toolController.signal.aborted) toolController.abort(effectiveSignal.reason || abortError());
+    };
+    if (effectiveSignal.aborted) onRunAbort();
+    else effectiveSignal.addEventListener('abort', onRunAbort, { once: true });
+    const toolTimer = setTimeout(() => {
+      toolTimeoutError = kernelError('能力调用超时，已停止本次能力调用。', 'AGENT_TOOL_TIMEOUT', 504, { fatal: false });
+      toolTimeoutError.toolMessage = '本次调用超时，结果尚未确认。不要重复提交任务。';
+      toolTimeoutError.toolTraceSummary = '等待超时，尚未确认结果';
+      if (!toolController.signal.aborted) toolController.abort(toolTimeoutError);
+    }, Math.floor(toolTimeoutMs));
+    try {
+      try {
+        return await waitWithAbort(() => toolRuntime.execute({
+          callId: item.callId,
+          name: item.name,
+          args: item.args,
+          descriptor: item.descriptor,
+          request,
+          signal: toolController.signal,
+          timeoutMs: toolTimeoutMs,
+          round,
+          artifacts,
+        }), toolController.signal);
+      } catch (error) {
+        if (toolTimeoutError && !effectiveSignal.aborted) throw toolTimeoutError;
+        throw error;
+      }
+    } finally {
+      clearTimeout(toolTimer);
+      effectiveSignal.removeEventListener('abort', onRunAbort);
+    }
+  };
+  const runToolAttempt = async (item, attempt, round) => {
+    try {
+      const execution = await executeToolCall(item, round);
+      const normalized = normalizeExecutionResult(execution, item.descriptor.outputBudgetBytes);
+      attempt.failures = 0;
+      attempt.unchangedCount = attempt.content === normalized.content ? attempt.unchangedCount + 1 : 1;
+      attempt.content = normalized.content;
+      let outputContent = normalized.content;
+      const canContinueThis = !(item.freshRead && attempt.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS);
+      if (!canContinueThis) {
+        outputContent = appendToolGuidance(
+          outputContent,
+          '该任务连续返回相同结果，请不要继续轮询，基于已有结果说明当前状态。',
+          item.descriptor.outputBudgetBytes,
+        );
+      }
+      reportTool(item, 'completed', '', normalized.display || {});
+      return {
+        kind: 'success',
+        output: outputContent,
+        artifacts: normalized.artifacts,
+        canContinue: canContinueThis,
+      };
+    } catch (error) {
+      if (isAbortLike(error, effectiveSignal)) {
+        return { kind: 'aborted', error };
+      }
+      if (isFatalToolError(error)) {
+        reportTool(item, 'failed', '能力调用失败');
+        return { kind: 'fatal', error };
+      }
+      attempt.timedOut = error?.code === 'AGENT_TOOL_TIMEOUT' || error?.code === 'PLUGIN_TIMEOUT';
+      attempt.failures += 1;
+      const canContinueThis = !attempt.timedOut && attempt.failures < MAX_IDENTICAL_TOOL_CALLS;
+      attempt.content = '';
+      attempt.unchangedCount = 0;
+      reportTool(item, 'failed', error?.toolTraceSummary || '能力调用失败，已交回模型处理');
+      return {
+        kind: 'failure',
+        output: safeToolFailure(error),
+        canContinue: canContinueThis,
+        timedOut: attempt.timedOut,
+      };
+    }
+  };
+  const dispatchTool = async (item, attempt, round) => {
+    item.stepId = reserveStepId(`tool-${item.callId}`);
+    reportTool(item, 'running', `正在调用能力：${item.descriptor.title}`);
+    throwIfStopped();
+    return runToolAttempt(item, attempt, round);
+  };
   const handleNativeTool = nativeTool => {
     if (!webSearchOfferedThisRound) {
       throw kernelError('模型返回了当前轮未提供的原生工具，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
@@ -829,150 +925,125 @@ async function runAgentKernel({
       hasToolActivity = true;
       let stopBatch = false;
       let canContinue = toolCalls > actionsBeforeTurn;
-      for (const item of preparedCalls) {
-        throwIfStopped();
-        const skipCall = output => {
-          queueToolResult(item.callId, item.name, output);
-          stopBatch = !readOnlyBatch;
-        };
-        if (stopBatch) {
-          skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '前序调用已停止，本次操作未执行。'));
-          continue;
+      const parallelReadBatch = readOnlyBatch
+        && preparedCalls.length > 1
+        && preparedCalls.length <= maxToolActions - toolCalls
+        && preparedCalls.every(item => item.reusable && !item.selector)
+        && new Set(preparedCalls.map(item => item.duplicateKey)).size === preparedCalls.length
+        && preparedCalls.every(item => !callAttempts.has(item.duplicateKey));
+      if (parallelReadBatch) {
+        for (let offset = 0; offset < preparedCalls.length; offset += MAX_PARALLEL_READ_TOOL_CALLS) {
+          throwIfStopped();
+          const chunk = preparedCalls.slice(offset, offset + MAX_PARALLEL_READ_TOOL_CALLS);
+          const settled = await Promise.allSettled(chunk.map(item => {
+            const attempt = { reusable: item.reusable, selector: item.selector, failures: 0, round };
+            callAttempts.set(item.duplicateKey, attempt);
+            toolCalls += 1;
+            return dispatchTool(item, attempt, round);
+          }));
+          let fatal = null;
+          for (let index = 0; index < settled.length; index += 1) {
+            const item = chunk[index];
+            const result = settled[index];
+            if (result.status === 'rejected') {
+              if (isAbortLike(result.reason, effectiveSignal)) { throwIfStopped(); throw result.reason; }
+              throw result.reason;
+            }
+            const outcome = result.value;
+            if (outcome.kind === 'aborted') {
+              throwIfStopped();
+              throw outcome.error;
+            }
+            if (outcome.kind === 'fatal') {
+              fatal = { item, outcome };
+              continue;
+            }
+            if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
+            if (outcome.output !== undefined) queueToolResult(item.callId, item.name, outcome.output);
+            if (outcome.canContinue) canContinue = true;
+          }
+          if (fatal) throw createAgentKernelErrorFromTool(fatal.outcome.error, fatal.item.descriptor);
         }
-
-        const previous = callAttempts.get(item.duplicateKey);
-        if (previous && (!previous.reusable || !item.reusable)) {
-          skipCall(orchestratorToolFailure('AGENT_REPEATED_TOOL_CALL', '该状态变更或外部能力已经调用过，不能自动重复相同调用。请基于已有结果回答。'));
-          continue;
-        }
-        if (previous?.content && item.freshRead && previous.round === round) {
-          skipCall(previous.content);
-          continue;
-        }
-        if (previous?.content && !item.freshRead) {
-          skipCall(appendToolGuidance(
-            previous.content,
-            '相同工具与参数的结果已经返回，请直接使用已有结果，不要再次调用相同工具。',
-            item.descriptor.outputBudgetBytes,
-          ));
-          if (item.selector && !previous.reused) canContinue = true;
-          previous.reused = true;
-          continue;
-        }
-        if (previous?.timedOut) {
-          skipCall(orchestratorToolFailure('AGENT_TOOL_TIMEOUT', '该调用已超时，未重复执行。请说明尚未确认的结果。'));
-          continue;
-        }
-        if (previous?.failures >= MAX_IDENTICAL_TOOL_CALLS) {
-          skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '相同工具调用已多次失败，请基于已有信息回答或说明缺少的条件。'));
-          continue;
-        }
-        if (item.freshRead && previous?.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
-          skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '该任务连续返回相同结果，请基于已有信息回答或说明缺少的条件。'));
-          continue;
-        }
-        if (item.selector) {
-          // A → B → A may restore the right batch. Repeating A → B without
-          // executing a business tool in between provides no new evidence.
-          const transition = JSON.stringify([lastSelection, item.duplicateKey]);
-          if (selectionTransitions.has(transition)) {
-            skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '没有获得新的工具或结果，请根据已有信息回答。'));
+      } else {
+        for (const item of preparedCalls) {
+          throwIfStopped();
+          const skipCall = output => {
+            queueToolResult(item.callId, item.name, output);
+            stopBatch = !readOnlyBatch;
+          };
+          if (stopBatch) {
+            skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '前序调用已停止，本次操作未执行。'));
             continue;
           }
-          selectionTransitions.add(transition);
-          lastSelection = item.duplicateKey;
-        } else {
-          selectionTransitions.clear();
-        }
-        if (toolCalls >= maxToolActions) throw toolLimitError();
 
-        // Only the current selector is reusable. A write can take effect even if its reply is lost.
-        if (item.selector || item.descriptor.effect === 'state_change') {
-          for (const [key, record] of callAttempts) {
-            if (record.reusable && record.selector === item.selector) callAttempts.delete(key);
+          const previous = callAttempts.get(item.duplicateKey);
+          if (previous && (!previous.reusable || !item.reusable)) {
+            skipCall(orchestratorToolFailure('AGENT_REPEATED_TOOL_CALL', '该状态变更或外部能力已经调用过，不能自动重复相同调用。请基于已有结果回答。'));
+            continue;
           }
-        }
-        const attempt = previous || { reusable: item.reusable, selector: item.selector, failures: 0 };
-        attempt.round = round;
-        callAttempts.set(item.duplicateKey, attempt);
-        toolCalls += 1;
-        item.stepId = reserveStepId(`tool-${item.callId}`);
-        reportTool(item, 'running', `正在调用能力：${item.descriptor.title}`);
-        throwIfStopped();
-
-        const remainingRunMs = runDeadlineAt - Date.now();
-        if (remainingRunMs <= 0) {
-          timedOut = true;
-          timeoutError = timeoutError || kernelError('任务运行超过时限，已停止。请缩小问题范围后重试。', 'AGENT_RUN_TIMEOUT', 504);
-          if (!runController.signal.aborted) runController.abort(timeoutError);
-          throwIfStopped();
-        }
-        const toolTimeoutMs = Math.max(1, Math.min(item.descriptor.timeoutMs, remainingRunMs));
-        const toolController = new AbortController();
-        let toolTimeoutError = null;
-        const onRunAbort = () => {
-          if (!toolController.signal.aborted) toolController.abort(effectiveSignal.reason || abortError());
-        };
-        if (effectiveSignal.aborted) onRunAbort();
-        else effectiveSignal.addEventListener('abort', onRunAbort, { once: true });
-        const toolTimer = setTimeout(() => {
-          toolTimeoutError = kernelError('能力调用超时，已停止本次能力调用。', 'AGENT_TOOL_TIMEOUT', 504, { fatal: false });
-          toolTimeoutError.toolMessage = '本次调用超时，结果尚未确认。不要重复提交任务。';
-          toolTimeoutError.toolTraceSummary = '等待超时，尚未确认结果';
-          if (!toolController.signal.aborted) toolController.abort(toolTimeoutError);
-        }, Math.floor(toolTimeoutMs));
-        try {
-          let execution;
-          try {
-            execution = await waitWithAbort(() => toolRuntime.execute({
-              callId: item.callId,
-              name: item.name,
-              args: item.args,
-              descriptor: item.descriptor,
-              request,
-              signal: toolController.signal,
-              timeoutMs: toolTimeoutMs,
-              round,
-              artifacts,
-            }), toolController.signal);
-          } catch (error) {
-            if (toolTimeoutError && !effectiveSignal.aborted) throw toolTimeoutError;
-            throw error;
-          } finally {
-            clearTimeout(toolTimer);
-            effectiveSignal.removeEventListener('abort', onRunAbort);
+          if (previous?.content && item.freshRead && previous.round === round) {
+            skipCall(previous.content);
+            continue;
           }
-          const normalized = normalizeExecutionResult(execution, item.descriptor.outputBudgetBytes);
-          if (normalized.artifacts.length) artifacts.push(...normalized.artifacts);
-          attempt.failures = 0;
-          attempt.unchangedCount = attempt.content === normalized.content ? attempt.unchangedCount + 1 : 1;
-          attempt.content = normalized.content;
-          let outputContent = normalized.content;
-          if (item.freshRead && attempt.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
-            outputContent = appendToolGuidance(
-              outputContent,
-              '该任务连续返回相同结果，请不要继续轮询，基于已有结果说明当前状态。',
+          if (previous?.content && !item.freshRead) {
+            skipCall(appendToolGuidance(
+              previous.content,
+              '相同工具与参数的结果已经返回，请直接使用已有结果，不要再次调用相同工具。',
               item.descriptor.outputBudgetBytes,
-            );
+            ));
+            if (item.selector && !previous.reused) canContinue = true;
+            previous.reused = true;
+            continue;
+          }
+          if (previous?.timedOut) {
+            skipCall(orchestratorToolFailure('AGENT_TOOL_TIMEOUT', '该调用已超时，未重复执行。请说明尚未确认的结果。'));
+            continue;
+          }
+          if (previous?.failures >= MAX_IDENTICAL_TOOL_CALLS) {
+            skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '相同工具调用已多次失败，请基于已有信息回答或说明缺少的条件。'));
+            continue;
+          }
+          if (item.freshRead && previous?.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
+            skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '该任务连续返回相同结果，请基于已有信息回答或说明缺少的条件。'));
+            continue;
+          }
+          if (item.selector) {
+            // A → B → A may restore the right batch. Repeating A → B without
+            // executing a business tool in between provides no new evidence.
+            const transition = JSON.stringify([lastSelection, item.duplicateKey]);
+            if (selectionTransitions.has(transition)) {
+              skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '没有获得新的工具或结果，请根据已有信息回答。'));
+              continue;
+            }
+            selectionTransitions.add(transition);
+            lastSelection = item.duplicateKey;
           } else {
-            canContinue = true;
+            selectionTransitions.clear();
           }
-          queueToolResult(item.callId, item.name, outputContent);
-          reportTool(item, 'completed', '', normalized.display || {});
-        } catch (error) {
-          if (isAbortLike(error, effectiveSignal)) { throwIfStopped(); throw error; }
-          if (isFatalToolError(error)) {
-            reportTool(item, 'failed', '能力调用失败');
-            throw createAgentKernelErrorFromTool(error, item.descriptor);
+          if (toolCalls >= maxToolActions) throw toolLimitError();
+
+          // Only the current selector is reusable. A write can take effect even if its reply is lost.
+          if (item.selector || item.descriptor.effect === 'state_change') {
+            for (const [key, record] of callAttempts) {
+              if (record.reusable && record.selector === item.selector) callAttempts.delete(key);
+            }
           }
-          attempt.timedOut = error?.code === 'AGENT_TOOL_TIMEOUT' || error?.code === 'PLUGIN_TIMEOUT';
-          attempt.failures += 1;
-          if (!attempt.timedOut && attempt.failures < MAX_IDENTICAL_TOOL_CALLS) canContinue = true;
-          if (attempt.timedOut && !readOnlyBatch) stopBatch = true;
-          attempt.content = '';
-          attempt.unchangedCount = 0;
-          reportTool(item, 'failed', error?.toolTraceSummary || '能力调用失败，已交回模型处理');
-          queueToolResult(item.callId, item.name, safeToolFailure(error));
+          const attempt = previous || { reusable: item.reusable, selector: item.selector, failures: 0 };
+          attempt.round = round;
+          callAttempts.set(item.duplicateKey, attempt);
+          toolCalls += 1;
+          const outcome = await dispatchTool(item, attempt, round);
+          if (outcome.kind === 'aborted') {
+            throwIfStopped();
+            throw outcome.error;
+          }
+          if (outcome.kind === 'fatal') {
+            throw createAgentKernelErrorFromTool(outcome.error, item.descriptor);
+          }
+          if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
+          if (outcome.output !== undefined) queueToolResult(item.callId, item.name, outcome.output);
+          if (outcome.canContinue) canContinue = true;
+          if (outcome.timedOut && !readOnlyBatch) stopBatch = true;
         }
       }
 

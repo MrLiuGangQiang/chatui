@@ -922,7 +922,9 @@
     let clientTokens = {};
     if (allowedToolIds.length && typeof service?.clientTokens === 'function') {
       try {
-        clientTokens = service.clientTokens(deps.sessionStorage || root?.sessionStorage);
+        const browserLocalStorage = root?.window === root ? root.localStorage : null;
+        const browserSessionStorage = root?.window === root ? root.sessionStorage : null;
+        clientTokens = service.clientTokens(deps.localStorage || browserLocalStorage || deps.sessionStorage || browserSessionStorage);
       } catch (error) {
         throw mcpPrefetchError(error);
       }

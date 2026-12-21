@@ -1053,6 +1053,74 @@ async function testAgentKernelChecksEveryDistinctTargetEvenWhenResultsMatch() {
   assert.strictEqual(result.toolCalls, ids.length);
 }
 
+async function testAgentKernelRunsIndependentReadCallsConcurrently() {
+  let active = 0;
+  let maxActive = 0;
+  const started = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs }) => {
+      if (round === 1) {
+        return {
+          text: '',
+          functionCalls: ['a', 'b', 'c'].map(id => toolCall(id, 'lookup', { id })),
+        };
+      }
+      assert.deepStrictEqual(functionOutputs.map(item => item.callId), ['a', 'b', 'c']);
+      assert.deepStrictEqual(functionOutputs.map(item => item.output), ['a', 'b', 'c']);
+      return { text: '三条查询均已完成。', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      async execute({ callId }) {
+        started.push(callId);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise(resolve => setTimeout(resolve, callId === 'a' ? 30 : callId === 'b' ? 15 : 5));
+        active -= 1;
+        return callId;
+      },
+    },
+  });
+
+  assert.deepStrictEqual(started, ['a', 'b', 'c']);
+  assert.ok(maxActive >= 2, 'independent read calls must overlap instead of running one by one');
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.toolCalls, 3);
+}
+
+async function testAgentKernelKeepsIndependentReadResultsWhenOneParallelReadFails() {
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round, functionOutputs }) => {
+      if (round === 1) {
+        return {
+          text: '',
+          functionCalls: ['failed', 'slow', 'fast'].map(id => toolCall(id, 'lookup', { id })),
+        };
+      }
+      assert.deepStrictEqual(functionOutputs.map(item => item.callId), ['failed', 'slow', 'fast']);
+      assert.strictEqual(JSON.parse(functionOutputs[0].output).error.code, 'PLUGIN_HTTP_ERROR');
+      assert.deepStrictEqual(functionOutputs.slice(1).map(item => item.output), ['slow', 'fast']);
+      return { text: '一个查询失败，其余结果可用。', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      async execute({ callId }) {
+        if (callId === 'failed') {
+          throw Object.assign(new Error('read failed'), { code: 'PLUGIN_HTTP_ERROR', statusCode: 502, fatal: false });
+        }
+        await new Promise(resolve => setTimeout(resolve, callId === 'slow' ? 20 : 5));
+        return callId;
+      },
+    },
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.toolCalls, 3);
+  assert.strictEqual(result.trace.steps.filter(step => step.status === 'failed').length, 1);
+}
+
 async function testAgentKernelReusesOnlyTheDuplicateAndContinuesWithNewEvidence() {
   const executed = [];
   const result = await runAgentKernel({
@@ -1652,6 +1720,8 @@ module.exports = [
   testAgentKernelAllowsRereadAfterStateChangingTool,
   testAgentKernelAllowsSameToolWithDistinctArgumentsBeyondLegacyRoundCap,
   testAgentKernelChecksEveryDistinctTargetEvenWhenResultsMatch,
+  testAgentKernelRunsIndependentReadCallsConcurrently,
+  testAgentKernelKeepsIndependentReadResultsWhenOneParallelReadFails,
   testAgentKernelReusesOnlyTheDuplicateAndContinuesWithNewEvidence,
   testAgentKernelSkipsWritesAfterBlockedPrerequisites,
   testAgentKernelBoundsPollingPerTaskEvenWhenInterleaved,

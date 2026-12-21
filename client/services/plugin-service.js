@@ -23,6 +23,10 @@
     return error;
   }
 
+  function persistentTokenStorage() {
+    return root?.window === root ? root.localStorage : null;
+  }
+
   function normalizeIdList(value = [], limit = 0) {
     const normalized = [...new Set((Array.isArray(value) ? value : [])
       .map(item => String(item || '').trim())
@@ -86,62 +90,90 @@
     return normalized;
   }
 
-  function clientTokens(storage = root?.sessionStorage) {
+  function readClientTokens(storage) {
     let raw;
     try {
       raw = storage?.getItem?.(CLIENT_TOKENS_KEY);
     } catch {
-      throw storageError('无法读取当前会话的插件凭据，请检查浏览器存储后重试', 'PLUGIN_TOKEN_STORAGE_UNAVAILABLE');
+      throw storageError('无法读取浏览器保存的插件凭据，请检查浏览器存储后重试', 'PLUGIN_TOKEN_STORAGE_UNAVAILABLE');
     }
-    if (!raw) return {};
+    if (!raw) return { present: false, tokens: {} };
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch {
-      throw storageError('当前会话的插件凭据格式无效，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
+      throw storageError('浏览器保存的插件凭据格式无效，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw storageError('当前会话的插件凭据格式无效，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
+      throw storageError('浏览器保存的插件凭据格式无效，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
     }
     const entries = Object.entries(parsed);
     if (entries.length > MAX_CLIENT_TOKENS) {
-      throw storageError('当前会话保存的插件凭据过多，请清理后重试', 'PLUGIN_TOKEN_STORAGE_INVALID');
+      throw storageError('浏览器保存的插件凭据过多，请清理后重试', 'PLUGIN_TOKEN_STORAGE_INVALID');
     }
     const tokens = {};
     for (const [rawConnectionId, rawToken] of entries) {
       const connectionId = String(rawConnectionId || '').trim();
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(connectionId)) {
-        throw storageError('当前会话的插件凭据包含无效连接标识，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
+        throw storageError('浏览器保存的插件凭据包含无效连接标识，请重新设置用户 Token', 'PLUGIN_TOKEN_STORAGE_INVALID');
       }
       if (rawToken === undefined || rawToken === null || String(rawToken).trim() === '') continue;
       const token = normalizeClientToken(rawToken);
       if (!token) {
-        throw storageError('当前会话的用户 Token 格式无效，请重新设置后重试', 'PLUGIN_CLIENT_TOKEN_INVALID');
+        throw storageError('浏览器保存的用户 Token 格式无效，请重新设置后重试', 'PLUGIN_CLIENT_TOKEN_INVALID');
       }
       tokens[connectionId] = token;
     }
-    return tokens;
+    return { present: true, tokens };
   }
 
-  function clientToken(connectionId, storage = root?.sessionStorage) {
+  function writeClientTokens(storage, tokens = {}) {
+    try {
+      if (!storage || typeof storage.setItem !== 'function') {
+        throw new Error('storage unavailable');
+      }
+      if (Object.keys(tokens).length) storage.setItem(CLIENT_TOKENS_KEY, JSON.stringify(tokens));
+      else if (typeof storage.removeItem === 'function') storage.removeItem(CLIENT_TOKENS_KEY);
+      else storage.setItem(CLIENT_TOKENS_KEY, '{}');
+    } catch {
+      throw storageError('浏览器本地存储不可用，用户 Token 无法持久保存，请检查浏览器隐私设置后重试', 'PLUGIN_TOKEN_STORAGE_UNAVAILABLE');
+    }
+  }
+
+  function clientTokens(storage = persistentTokenStorage()) {
+    const current = readClientTokens(storage);
+    if (current.present || storage !== persistentTokenStorage()) return current.tokens;
+    let legacy = { present: false, tokens: {} };
+    try {
+      legacy = readClientTokens(root?.sessionStorage);
+    } catch {
+      return current.tokens;
+    }
+    if (!legacy.present) return current.tokens;
+    if (Object.keys(legacy.tokens).length) writeClientTokens(storage, legacy.tokens);
+    try { root?.sessionStorage?.removeItem?.(CLIENT_TOKENS_KEY); } catch {}
+    return legacy.tokens;
+  }
+
+  function clientToken(connectionId, storage = persistentTokenStorage()) {
     return String(clientTokens(storage)[String(connectionId || '').trim()] || '');
   }
 
-  function saveClientToken(connectionId, token, storage = root?.sessionStorage) {
+  function saveClientToken(connectionId, token, storage = persistentTokenStorage()) {
     const key = String(connectionId || '').trim();
     const value = normalizeClientToken(token);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(key) || !value) return '';
     const tokens = clientTokens(storage);
     tokens[key] = value;
-    try { storage?.setItem?.(CLIENT_TOKENS_KEY, JSON.stringify(Object.fromEntries(Object.entries(tokens).slice(0, MAX_CLIENT_TOKENS)))); } catch {}
+    writeClientTokens(storage, Object.fromEntries(Object.entries(tokens).slice(0, MAX_CLIENT_TOKENS)));
     return value;
   }
 
-  function clearClientToken(connectionId, storage = root?.sessionStorage) {
+  function clearClientToken(connectionId, storage = persistentTokenStorage()) {
     const key = String(connectionId || '').trim();
     const tokens = clientTokens(storage);
     delete tokens[key];
-    try { storage?.setItem?.(CLIENT_TOKENS_KEY, JSON.stringify(tokens)); } catch {}
+    writeClientTokens(storage, tokens);
   }
 
   async function listPlugins(fetchImpl = root?.fetch?.bind?.(root)) {
@@ -192,7 +224,7 @@
     const override = Array.isArray(options.pluginToolIds) ? normalizeIdList(options.pluginToolIds) : null;
     const selected = override !== null ? override : selectedToolIds(options.storage);
     if (!selected.length) throw new Error('请先选择至少一个可自动调用的插件工具');
-    const pluginClientTokens = clientTokens(options.tokenStorage || options.storage || root?.sessionStorage);
+    const pluginClientTokens = clientTokens(options.tokenStorage || options.storage || persistentTokenStorage());
     const body = {
       jobId: options.jobId,
       baseUrl: options.config?.baseUrl,

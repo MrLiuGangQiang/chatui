@@ -223,6 +223,7 @@ function makeFixture(overrides = {}) {
 }
 
 async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
+  const persistentTokenStorage = { getItem: () => null };
   const session = {
     id: 'session-resources',
     messages: [
@@ -262,7 +263,14 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
         ensureLoaded: async () => [],
         selectedToolIds: () => ['mcp-a:query_ticket', 'mcp-a:list_orders'],
       },
-      pluginService: { clientTokens: () => ({ connectionA: 'user-secret-token' }) },
+      pluginService: {
+        clientTokens: storage => {
+          assert.strictEqual(storage, persistentTokenStorage, 'Agent requests must read persisted user tokens from localStorage');
+          return { connectionA: 'user-secret-token' };
+        },
+      },
+      localStorage: persistentTokenStorage,
+      sessionStorage: { getItem: () => null },
     },
   });
   const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);

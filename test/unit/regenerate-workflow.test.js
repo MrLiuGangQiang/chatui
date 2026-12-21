@@ -329,6 +329,20 @@ async function testRegenerateRestoresOriginalAttachmentsForAgentSubmit() {
   assert.strictEqual(fixture.submitCalls.length, 1);
 }
 
+async function testRegenerateFailsClosedWhenOriginalAttachmentsCannotBeRestored() {
+  const fixture = createUnifiedRegenerateFixture({
+    attachmentContext: '{\"attachments\":[{\"name\":\"cat.png\"}]}',
+    restoredAttachments: [],
+  });
+  await fixture.workflow.regenerateAssistantMessage({});
+
+  assert.strictEqual(fixture.submitCalls.length, 0, 'an attachment-backed retry must not dispatch after losing its evidence');
+  assert.match(fixture.toasts[0] || '', /\u9644\u4ef6\u5f53\u524d\u65e0\u6cd5\u5b8c\u6574\u6062\u590d/);
+  assert.strictEqual(fixture.state.editingIndex, null, 'failed attachment restoration must clear the edit target');
+  assert.strictEqual(fixture.state.editingNode, null);
+  assert.deepStrictEqual(fixture.state.attachments, []);
+}
+
 async function testRegenerateWaitsForStoppingTaskThenContinues() {
   const taskStates = new Map([['session-unified', { phase: 'stopping' }]]);
   let busy = true;
@@ -387,6 +401,7 @@ module.exports = [
   testRegenerateDelegatesToUnifiedAgentSubmitPipeline,
   testRegeneratePreservesObjectQuoteContextForUnifiedSubmit,
   testRegenerateRestoresOriginalAttachmentsForAgentSubmit,
+  testRegenerateFailsClosedWhenOriginalAttachmentsCannotBeRestored,
   testRegenerateWaitsForStoppingTaskThenContinues,
   testRegenerateExplainsWhenAnotherTaskStillOwnsTheSession,
   testStaleRuntimeBlocksRegenerateAndForceImageBeforeTaskSideEffects,

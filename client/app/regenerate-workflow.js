@@ -221,12 +221,30 @@
       state.editingNode=t;
       state.editingQuoteContext=submitHelpers.quoteContextJson(t?.dataset?.quoteContext||t?.__displayItem?.quoteContext||state.messages[n]?.quoteContext);
       t.classList.add("editing");
+      let attachmentRestoreError=null;
       try{
-        const originalAttachmentContext=getUserAttachmentContextFromNode(t);
-        state.attachments=originalAttachmentContext?await restoreUserAttachmentsFromContext(originalAttachmentContext):[];
+        const rawAttachmentContext=getUserAttachmentContextFromNode(t);
+        const originalAttachmentContext=typeof rawAttachmentContext==="string"?JSON.parse(rawAttachmentContext):rawAttachmentContext;
+        const expectedAttachmentCount=Array.isArray(originalAttachmentContext?.attachments)?originalAttachmentContext.attachments.length:0;
+        if(expectedAttachmentCount){
+          if(typeof restoreUserAttachmentsFromContext!=="function")throw new Error("attachment restore service unavailable");
+          const restoredAttachments=await restoreUserAttachmentsFromContext(originalAttachmentContext);
+          if(!Array.isArray(restoredAttachments)||restoredAttachments.length<expectedAttachmentCount)throw new Error("original attachments were not fully restored");
+          state.attachments=restoredAttachments
+        }else state.attachments=[]
       }catch(err){
         console.warn("restore regeneration attachments failed",err);
+        attachmentRestoreError=err;
         state.attachments=[]
+      }
+      if(attachmentRestoreError){
+        state.editingIndex=null;
+        state.editingNode=null;
+        state.editingQuoteContext="";
+        t.classList.remove("editing");
+        resetMessageActionStates(e);
+        toast?.("\u539f\u6d88\u606f\u4e2d\u7684\u9644\u4ef6\u5f53\u524d\u65e0\u6cd5\u5b8c\u6574\u6062\u590d\uff0c\u4e0d\u80fd\u76f4\u63a5\u91cd\u8bd5\u3002\u8bf7\u91cd\u65b0\u4e0a\u4f20\u539f\u9644\u4ef6\u540e\u518d\u53d1\u9001\uff0c\u907f\u514d\u6a21\u578b\u5728\u7f3a\u5c11\u8bc1\u636e\u65f6\u7ee7\u7eed\u3002");
+        return false
       }
       resetMessageActionStates(e);
       await submitWorkflow.onSubmit({preventDefault(){}},{promptOverride:s})

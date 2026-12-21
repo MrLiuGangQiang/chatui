@@ -290,8 +290,55 @@ async function testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn() {
     'the current turn must explicitly state that history attachments are not current evidence');
 }
 
+async function testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence() {
+  const fileContext = (name, text) => JSON.stringify({
+    attachments: [{ id: name, name, type: 'text/plain', size: text.length, text, src: 'indexeddb://' + name }],
+  });
+  const session = {
+    id: 'session-middle-retry-context',
+    messages: [
+      { role: 'user', content: 'q1', rawText: 'q1', messageIndex: '0', attachmentContext: fileContext('before.txt', 'BEFORE EVIDENCE') },
+      { role: 'assistant', content: 'a1', rawText: 'a1', responseIndex: '1' },
+      { role: 'user', content: 'q2', rawText: 'q2', messageIndex: '2', attachmentContext: fileContext('target-old.txt', 'TARGET OLD EVIDENCE') },
+      { role: 'assistant', content: 'TARGET OLD ANSWER', rawText: 'TARGET OLD ANSWER', responseIndex: '3' },
+      { role: 'user', content: 'q3', rawText: 'q3', messageIndex: '4', attachmentContext: fileContext('after.txt', 'AFTER EVIDENCE') },
+      { role: 'assistant', content: 'LATER ANSWER', rawText: 'LATER ANSWER', responseIndex: '5' },
+    ],
+    display: [],
+  };
+  const deps = makeDeps(session);
+  deps.restoreUserAttachmentsFromContext = async context => (context?.attachments || []).map(item => ({ ...item }));
+  const workflow = agentWorkflow.createAgentWorkflow(deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: 'q2',
+    rawPromptText: 'q2',
+    currentUserMessageIndex: 2,
+    replacementIndex: 2,
+    responseIndex: 3,
+    attachments: [{ name: 'current.txt', type: 'text/plain', size: 13, text: 'CURRENT TARGET' }],
+  });
+  const serialized = JSON.stringify(prepared.request);
+  assert.ok(serialized.includes('q1') && serialized.includes('a1'));
+  assert.ok(serialized.includes('CURRENT TARGET'));
+  assert.ok(!serialized.includes('TARGET OLD ANSWER'), 'the replaced answer must not enter its own retry context');
+  assert.ok(!serialized.includes('q3') && !serialized.includes('LATER ANSWER'), 'turns after the retry target must not enter the retry context');
+  assert.ok(serialized.includes('BEFORE EVIDENCE'), 'prior history evidence must remain anchored as history');
+  assert.ok(!serialized.includes('TARGET OLD EVIDENCE') && !serialized.includes('AFTER EVIDENCE'), 'target and later attachments must not be injected as history');
+  assert.ok(prepared.request.resources.some(resource => resource.source === 'current' && resource.name === 'current.txt'));
+  assert.ok(prepared.request.resources.some(resource => resource.source === 'history' && resource.name === 'before.txt'));
+  assert.ok(!prepared.request.resources.some(resource => /target-old|after/.test(resource.name)));
+  const input = buildAgentInput(await prepareAgentRequestForModel(prepared.request));
+  const inputJson = JSON.stringify(input);
+  assert.ok(inputJson.includes('BEFORE EVIDENCE'));
+  assert.ok(inputJson.includes('CURRENT TARGET'));
+  assert.ok(!inputJson.includes('TARGET OLD ANSWER'));
+  assert.ok(!inputJson.includes('AFTER EVIDENCE'));
+}
+
 module.exports = [
   testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot,
   testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn,
   testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn,
+  testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence,
 ];

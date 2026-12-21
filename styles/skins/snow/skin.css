@@ -917,3 +917,65 @@ html[data-skin="snow"] .usage-feedback-model-values code {
   font-family: var(--snow-font-mono) !important;
   text-shadow: none !important;
 }
+/* Live process trace: a frosted-paper card with a continuous status timeline. */
+html[data-skin="snow"] .intent-reasoning-trace,
+html[data-skin="snow"] .intent-waiting-surface {
+  border: 1px solid rgba(183, 205, 224, .52) !important;
+  border-radius: 14px !important;
+  background: rgba(246, 250, 253, .82) !important;
+  box-shadow: 0 3px 14px rgba(31, 63, 96, .045) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: var(--skin-muted-strong) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace > summary,
+html[data-skin="snow"] .intent-waiting-surface > summary {
+  min-height: 52px !important;
+  padding: 12px 14px !important;
+  background: transparent !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-title {
+  color: var(--skin-text) !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-progress {
+  padding: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--skin-muted) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-progress-text {
+  border: 0 !important;
+  color: var(--skin-muted-strong) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-steps {
+  border: 0 !important;
+  padding: 6px 14px !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-step-status {
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 3px 8px !important;
+  border-radius: 999px !important;
+  background: rgba(103, 123, 145, .08) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-step-status.is-completed {
+  background: rgba(45, 154, 103, .12) !important;
+  color: var(--skin-success) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-step-status.is-running {
+  background: rgba(74, 124, 214, .12) !important;
+  color: var(--skin-accent) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-step-status.is-failed {
+  background: rgba(191, 82, 75, .11) !important;
+  color: var(--skin-danger) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-step-status.is-pending {
+  background: rgba(103, 123, 145, .08) !important;
+  color: var(--skin-muted-strong) !important;
+}
+html[data-skin="snow"] .intent-reasoning-trace .intent-reasoning-step-detail {
+  color: var(--skin-muted-strong) !important;
+}

@@ -130,7 +130,7 @@
         id: 'stage-prepare',
         stage: 'prepare',
         status: 'running',
-        summary: '正在准备上下文',
+        summary: '准备上下文',
       }],
     });
   }
@@ -183,6 +183,25 @@
 
   function traceHasProcessActivity(trace = {}) {
     return traceHasToolActivity(trace) || Boolean(String(trace?.progressText || '').trim());
+  }
+
+  function mergeTraceContinuity(currentTrace, nextTrace) {
+    const current = normalizeTrace(currentTrace);
+    const next = normalizeTrace(nextTrace);
+    const nextIds = new Set(next.steps.map(step => String(step.id || '')));
+    const nextStages = new Set(next.steps.map(step => String(step.stage || '')));
+    const carried = current.steps
+      .filter(step => step.id === 'stage-prepare')
+      .filter(step => !nextIds.has(String(step.id || '')) && !nextStages.has(String(step.stage || '')))
+      .map(step => ({
+        ...step,
+        status: next.status === 'running' && !next.steps.some(item => item.stage !== 'prepare')
+          ? step.status
+          : 'completed',
+        summary: '准备上下文',
+      }));
+    if (!carried.length) return next;
+    return normalizeTrace({ ...next, steps: [...carried, ...next.steps] });
   }
 
   function traceStepSignature(step = {}) {
@@ -1594,7 +1613,7 @@
 
     function showTrace(trace, context) {
       if (!context) return;
-      const normalized = normalizeTrace(trace);
+      const normalized = mergeTraceContinuity(context.lastTrace, trace);
       context.lastTrace = normalized;
       if (context.liveItem) context.liveItem.agentTrace = normalized;
       const node = resolveNode(context);
@@ -1721,7 +1740,7 @@
         forceDisplay: true,
         followActive: false,
         forceScroll: false,
-        skipScroll: done,
+        skipScroll: true,
       });
       if (done) context.reasoningDone = true;
       return true;
@@ -1877,7 +1896,7 @@
       if (incomingFrameSeq !== null) context.lastAgentStreamFrameSeq = incomingFrameSeq;
       queueLiveArtifacts(job, context);
       const trace = job.agentTrace && typeof job.agentTrace === 'object'
-        ? normalizeTrace(job.agentTrace)
+        ? mergeTraceContinuity(context.lastTrace, job.agentTrace)
         : null;
       const message = job.data?.choices?.[0]?.message || {};
       const content = typeof message.content === 'string' ? message.content : '';

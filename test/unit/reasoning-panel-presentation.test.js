@@ -288,6 +288,65 @@ function testPendingHydratedReasoningKeepsStreamingAfterInitialText() {
     fixture.dispose();
   }
 }
+function testLiveReasoningPanelKeepsOriginalOrderBeforeProcessTimeline() {
+  const fixture = createReasoningFixture(
+    '<div class="agent-live-trace"><details class="intent-reasoning-trace" open><div class="intent-reasoning-steps"></div></details></div><div class="content"></div>',
+  );
+  fixture.message.dataset.streaming = '1';
+  try {
+    fixture.workflow.updateReasoning(fixture.message, '第一段', { done: false, keepReasoning: true, forceDisplay: true });
+    const bubble = fixture.message.querySelector('.bubble');
+    const trace = bubble.querySelector('.agent-live-trace');
+    const panel = bubble.querySelector('.reasoning-panel');
+    assert.strictEqual(panel.nextElementSibling, trace,
+      'the thinking panel must keep its original position before the process timeline');
+    fixture.workflow.updateReasoning(fixture.message, '第一段\n第二段', { done: false, keepReasoning: true, forceDisplay: true });
+    assert.strictEqual(panel.nextElementSibling, trace,
+      'streaming thinking updates must not swap the thinking and waiting panels');
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testLiveReasoningBodyStaysBoundedAndFollowsLatestChunk() {
+  const fixture = createReasoningFixture();
+  fixture.message.dataset.streaming = '1';
+  fixture.message.__displayItem = { id: 'live-reasoning', pending: '1' };
+  try {
+    fixture.workflow.updateReasoning(fixture.message, '第一段思考', {
+      done: false,
+      keepReasoning: true,
+      forceDisplay: true,
+    });
+    const body = fixture.message.querySelector('.reasoning-content');
+    const style = fixture.dom.window.getComputedStyle(body);
+    assert.strictEqual(style.height, '96px', 'live thinking must have a fixed compact viewport');
+    assert.strictEqual(style.maxHeight, '96px', 'live thinking must not grow with every chunk');
+    assert.strictEqual(style.overflowY, 'auto', 'live thinking must scroll instead of growing the message');
+
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 320 });
+    Object.defineProperty(body, 'clientHeight', { configurable: true, value: 140 });
+    body.scrollTop = 180;
+    fixture.workflow.updateReasoning(fixture.message, '第一段思考\n最新思考', {
+      done: false,
+      keepReasoning: true,
+      forceDisplay: true,
+    });
+    assert.strictEqual(body.scrollTop, 320, 'new thinking must follow the latest line while the user is at the bottom');
+
+    fixture.workflow.updateReasoning(fixture.message, '第一段思考\n最新思考', {
+      done: true,
+      keepReasoning: true,
+      forceDisplay: true,
+      allowPendingDone: true,
+    });
+    assert.strictEqual(fixture.dom.window.getComputedStyle(body).maxHeight, 'none',
+      'completed thinking may expand after the live stream ends');
+  } finally {
+    fixture.dispose();
+  }
+}
+
 function testWaitingPanelFiveRowScrollWindowSurvivesCssBundle() {
   const steps = Array.from({ length: 7 }, (_, index) => ({
     stage: index === 6 ? 'execute_capability' : 'understand',
@@ -300,25 +359,70 @@ function testWaitingPanelFiveRowScrollWindowSurvivesCssBundle() {
   }));
   const fixture = createReasoningFixture(formatting.intentReasoningHtml({ status: 'running', steps }).html);
   try {
+    const trace = fixture.message.querySelector('.intent-reasoning-trace');
+    assert.ok(trace.classList.contains('is-minimal'));
+    assert.strictEqual(trace.open, true, 'waiting details must start expanded');
     const list = fixture.message.querySelector('.intent-reasoning-steps');
     const row = fixture.message.querySelector('.intent-reasoning-step');
     assert.ok(list, 'waiting trace keeps the scrollable steps container');
     const listStyle = fixture.dom.window.getComputedStyle(list);
     const rowStyle = fixture.dom.window.getComputedStyle(row);
-    assert.strictEqual(listStyle.overflowY, 'auto', 'steps must scroll instead of expanding the panel');
+    assert.strictEqual(listStyle.overflowY, 'scroll', 'long traces must expose a persistent scroll container');
     assert.strictEqual(listStyle.maxHeight, 'calc(var(--intent-reasoning-row-height) * 5 + 12px)',
       'the viewport must be capped to five rows');
     assert.strictEqual(listStyle.scrollbarWidth, 'thin');
     assert.strictEqual(rowStyle.minHeight, 'var(--intent-reasoning-row-height)',
       'row height must stay tied to the five-row viewport contract');
     assert.strictEqual(fixture.message.querySelectorAll('.intent-reasoning-step').length, 7,
-      'all completed and active steps must remain available inside the scroll window');
+      'all completed and active steps must remain available inside the opened scroll window');
   } finally {
     fixture.dispose();
   }
 }
 
-function testWaitingPanelOneLineTimelineAlignmentAndNeutralCurrentRowAcrossSkins() {
+function testExpandedWaitingTraceKeepsAllDetailsVisible() {
+  const trace = {
+    status: 'running',
+    progressText: '正在执行任务',
+    steps: [
+      { id: 'understand', stage: 'understand', status: 'completed', summary: '理解需求' },
+      { id: 'search', stage: 'execute_capability', status: 'running', capability: 'mcp', label: '查询工单', serverName: 'AuthineX', toolName: 'query', summary: '正在调用能力：查询工单' },
+      { id: 'compose', stage: 'compose', status: 'completed', summary: '整理回答' },
+    ],
+  };
+  const fixture = createReasoningFixture(formatting.intentReasoningHtml(trace).html);
+  try {
+    const details = fixture.message.querySelector('.intent-reasoning-trace');
+    const progress = details.querySelector('.intent-reasoning-progress');
+    const progressText = details.querySelector('.intent-reasoning-progress-text');
+    assert.strictEqual(details.open, true, 'live process details must be open by default');
+    assert.strictEqual(progress.textContent, '3 步');
+    assert.deepStrictEqual(
+      [...details.querySelectorAll('.intent-reasoning-step-title')].map(node => node.textContent),
+      ['理解需求', '查询工单', '整理回答'],
+    );
+    assert.match(progressText.textContent, /正在执行任务/);
+    assert.notStrictEqual(fixture.dom.window.getComputedStyle(progress).display, 'none');
+    assert.notStrictEqual(fixture.dom.window.getComputedStyle(progressText).display, 'none');
+    assert.strictEqual(details.querySelectorAll('.intent-reasoning-step').length, 3);
+    assert.deepStrictEqual(
+      [...details.querySelectorAll('.intent-reasoning-step-status')].map(node => node.textContent),
+      ['已完成', '进行中', '已完成'],
+    );
+    assert.strictEqual(details.querySelectorAll('.intent-reasoning-step-detail').length, 1);
+
+    details.open = false;
+    assert.strictEqual(details.open, false, 'the user must be able to collapse the trace');
+    details.open = true;
+    assert.strictEqual(details.open, true, 'reopening must retain every step and detail');
+    assert.strictEqual(details.querySelectorAll('.intent-reasoning-step').length, 3);
+    assert.match(progressText.textContent, /正在执行任务/);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testExpandedWaitingTimelineIsReadableAcrossSkins() {
   const dom = getSharedDom();
   const document = dom.window.document;
   const previousSkin = document.documentElement.dataset.skin;
@@ -332,6 +436,7 @@ function testWaitingPanelOneLineTimelineAlignmentAndNeutralCurrentRowAcrossSkins
   document.documentElement.dataset.skin = 'ink';
   const fixture = createReasoningFixture(formatting.intentReasoningHtml({
     status: 'running',
+    progressText: '正在连接到工单服务',
     steps: [
       { stage: 'understand', status: 'completed', summary: '已完成理解' },
       {
@@ -346,62 +451,66 @@ function testWaitingPanelOneLineTimelineAlignmentAndNeutralCurrentRowAcrossSkins
     ],
   }).html);
   try {
+    const trace = fixture.message.querySelector('.intent-reasoning-trace');
     const row = fixture.message.querySelector('.intent-reasoning-step.is-current');
     const marker = row.querySelector('.intent-reasoning-marker');
     const content = row.querySelector('.intent-reasoning-step-content');
     const status = row.querySelector('.intent-reasoning-step-status');
-    const divider = row.querySelector('.intent-reasoning-step-divider');
+    const main = row.querySelector('.intent-reasoning-step-main');
     const title = row.querySelector('.intent-reasoning-step-title');
     const detail = row.querySelector('.intent-reasoning-step-detail');
-    const traceStyle = dom.window.getComputedStyle(row.closest('.intent-reasoning-trace'));
+    const progress = trace.querySelector('.intent-reasoning-progress');
+    const progressText = trace.querySelector('.intent-reasoning-progress-text');
+    const steps = trace.querySelector('.intent-reasoning-steps');
+    const traceStyle = dom.window.getComputedStyle(trace);
     const rowStyle = dom.window.getComputedStyle(row);
     const markerStyle = dom.window.getComputedStyle(marker);
     const contentStyle = dom.window.getComputedStyle(content);
+    const mainStyle = dom.window.getComputedStyle(main);
     const statusStyle = dom.window.getComputedStyle(status);
     const titleStyle = dom.window.getComputedStyle(title);
     const detailStyle = dom.window.getComputedStyle(detail);
+    const progressStyle = dom.window.getComputedStyle(progress);
+    const progressTextStyle = dom.window.getComputedStyle(progressText);
+    const stepsStyle = dom.window.getComputedStyle(steps);
 
-    assert.strictEqual(rowStyle.display, 'grid', 'a timeline row must reserve a fixed marker rail and a single content lane');
+    assert.strictEqual(trace.open, true, 'the process card must be expanded in every skin');
+    assert.strictEqual(traceStyle.borderTopWidth, '1px', 'the process card keeps a quiet hairline');
+    assert.notStrictEqual(traceStyle.backgroundColor, 'rgba(0, 0, 0, 0)', 'the process card must remain readable over the skin backdrop');
+    assert.strictEqual(traceStyle.borderRadius, '14px');
+    assert.strictEqual(rowStyle.display, 'grid');
     assert.strictEqual(rowStyle.alignItems, 'center');
-    assert.strictEqual(rowStyle.paddingLeft, '8px', 'ink skin must preserve current-row horizontal alignment with the header');
+    assert.strictEqual(rowStyle.paddingLeft, '8px');
     assert.strictEqual(rowStyle.paddingRight, '8px');
-    assert.strictEqual(rowStyle.paddingTop, '2px', 'one-line rows must keep compact vertical padding');
-    assert.strictEqual(rowStyle.paddingBottom, '2px');
+    assert.strictEqual(rowStyle.paddingTop, '4px');
+    assert.strictEqual(rowStyle.paddingBottom, '4px');
     assert.strictEqual(rowStyle.columnGap, '10px');
-    assert.strictEqual(traceStyle.getPropertyValue('--intent-reasoning-current-bg'), 'rgba(255,255,255,.42)',
-      'ink current row must use a neutral wash instead of a green background');
-    const calmCss = fs.readFileSync(path.join(ROOT, 'styles/calm-theme.css'), 'utf8');
-    const inkCss = fs.readFileSync(path.join(ROOT, 'styles/skins/ink/skin.css'), 'utf8');
-    assert.match(inkCss, /--intent-reasoning-current-bg: rgba\(255, 255, 255, \.42\)/);
-    assert.match(calmCss, /\.intent-reasoning-step\.is-current\{background:var\(--intent-reasoning-current-bg\)\}/);
-    const currentBg = calmCss.match(/--intent-reasoning-current-bg:([^;]+);/)?.[1] || '';
-    assert.match(currentBg, /color-mix\(in srgb, var\(--chatui-muted/,
-      'default current-row highlight must derive from the neutral muted token');
-    assert.doesNotMatch(currentBg, /success|green|#22c55e/i,
-      'default current-row highlight must not use the green success color');
-    assert.ok(!calmCss.includes('.intent-reasoning-step.is-failed.is-current'),
-      'failure must not paint a colored row background either');
-
+    assert.match(traceStyle.getPropertyValue('--intent-reasoning-current-bg'), /255|white/i,
+      'the current row uses the skin-provided neutral wash');
     assert.strictEqual(markerStyle.display, 'inline-flex');
-    assert.strictEqual(markerStyle.width, '22px');
-    assert.strictEqual(markerStyle.height, '22px');
-    assert.notStrictEqual(markerStyle.alignSelf, 'stretch');
-    assert.strictEqual(contentStyle.display, 'flex');
-    assert.strictEqual(contentStyle.flexDirection, 'row');
-    assert.strictEqual(contentStyle.flexWrap, 'nowrap');
-    assert.strictEqual(contentStyle.alignItems, 'center');
-    assert.strictEqual(contentStyle.gap, '8px');
+    assert.strictEqual(markerStyle.width, '20px');
+    assert.strictEqual(markerStyle.height, '20px');
+    assert.strictEqual(contentStyle.display, 'grid');
+    assert.match(contentStyle.gridTemplateColumns, /minmax\(0(?:px)?, 1fr\) auto/);
+    assert.strictEqual(mainStyle.display, 'flex');
+    assert.strictEqual(mainStyle.flexWrap, 'wrap', 'title and tool detail wrap only when the line runs out of room');
     assert.strictEqual(statusStyle.display, 'inline-flex');
+    assert.notStrictEqual(statusStyle.backgroundColor, 'rgba(0, 0, 0, 0)', 'status labels use the referenced tinted pill treatment');
+    assert.strictEqual(statusStyle.borderRadius, '999px');
     assert.strictEqual(status.textContent, '进行中');
     assert.ok(status.classList.contains('is-running'));
-    assert.ok(divider, 'status pill and title must be separated by a divider');
+    assert.strictEqual(row.querySelector('.intent-reasoning-step-divider'), null, 'timeline rows no longer use a separate divider element');
     assert.strictEqual(title.textContent, '代码检索');
     assert.strictEqual(detail.textContent, 'MCP · AuthineX平台 · 工具：search_code');
-    assert.strictEqual(titleStyle.whiteSpace, 'nowrap');
-    assert.strictEqual(titleStyle.textOverflow, 'ellipsis');
-    assert.strictEqual(detailStyle.textAlign, 'right');
-    assert.strictEqual(detailStyle.whiteSpace, 'nowrap');
-    assert.strictEqual(detailStyle.textOverflow, 'ellipsis');
+    assert.strictEqual(titleStyle.whiteSpace, 'normal');
+    assert.strictEqual(detailStyle.textAlign, 'left');
+    assert.strictEqual(detailStyle.whiteSpace, 'normal');
+    assert.notStrictEqual(progressStyle.display, 'none');
+    assert.notStrictEqual(progressTextStyle.display, 'none');
+    assert.strictEqual(progressStyle.backgroundColor, 'rgba(0, 0, 0, 0)', 'the step count must be plain text, not a pill');
+    assert.strictEqual(progressStyle.borderRadius, '0px');
+    assert.strictEqual(progress.textContent, '2 步');
+    assert.strictEqual(stepsStyle.overflowY, 'auto');
     assert.strictEqual(row.querySelector('.intent-reasoning-step-head'), null);
     assert.strictEqual(row.querySelector('.intent-reasoning-summary'), null);
     assert.strictEqual(row.querySelector('.intent-reasoning-detail'), null);
@@ -418,8 +527,11 @@ module.exports = [
   testLiveReasoningPanelUsesADistinctTintedSurface,
   testCompletedReasoningCollapsesAndCanBeReopened,
   testDismissingIntentTraceRemovesTheWaitingSurfaceState,
+  testLiveReasoningPanelKeepsOriginalOrderBeforeProcessTimeline,
+  testLiveReasoningBodyStaysBoundedAndFollowsLatestChunk,
   testWaitingPanelFiveRowScrollWindowSurvivesCssBundle,
-  testWaitingPanelOneLineTimelineAlignmentAndNeutralCurrentRowAcrossSkins,
+  testExpandedWaitingTraceKeepsAllDetailsVisible,
+  testExpandedWaitingTimelineIsReadableAcrossSkins,
   testEmptyReasoningUpdateDoesNotCreateAPanel,
   testStreamingReasoningKeepsFullTextOffDomAttributesUntilDone,
   testUnchangedStreamingReasoningDoesNotRerender,

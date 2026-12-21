@@ -1687,174 +1687,68 @@ html[data-skin="ink"] .message.assistant .reasoning-live-panel .reasoning-conten
 }
 html[data-skin="ink"] .intent-reasoning-trace,
 html[data-skin="ink"] .intent-waiting-surface {
-  border-color: var(--skin-border) !important;
-  background: var(--skin-thought) !important;
-  color: var(--skin-muted-strong) !important;
+  --intent-reasoning-rail: rgba(74, 95, 86, .30);
+  --intent-reasoning-current-bg: rgba(255, 255, 255, .38);
+  border: 1px solid rgba(184, 203, 192, .40) !important;
+  border-radius: 16px !important;
+  background: rgba(237, 243, 239, .58) !important;
+  box-shadow: 0 3px 14px rgba(46, 60, 54, .045) !important;
+  backdrop-filter: blur(14px) saturate(1.05) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.05) !important;
+  color: #4a544e !important;
 }
 html[data-skin="ink"] .intent-reasoning-trace > summary,
 html[data-skin="ink"] .intent-waiting-surface > summary {
-  background: var(--skin-thought) !important;
+  min-height: 58px !important;
+  padding: 14px 16px !important;
+  background: transparent !important;
 }
 html[data-skin="ink"] .intent-reasoning-title {
-  color: var(--skin-accent) !important;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif !important;
+  font-size: 15px !important;
+  font-weight: 700 !important;
+  color: #24332d !important;
+}
+html[data-skin="ink"] .intent-reasoning-icon {
+  color: #4a544e !important;
+}
+html[data-skin="ink"] .intent-reasoning-progress {
+  background: transparent !important;
+  color: #4a544e !important;
 }
 html[data-skin="ink"] .intent-reasoning-steps {
-  border-top-color: var(--skin-border) !important;
+  padding: 9px 16px !important;
+  border: 0 !important;
+}
+html[data-skin="ink"] .intent-reasoning-step-title {
+  color: #24332d !important;
 }
 html[data-skin="ink"] .intent-reasoning-step-detail {
-  color: var(--skin-muted-strong) !important;
+  color: #62736b !important;
 }
-
-/* Dialogs, announcement and usage surfaces stay warm paper. */
-html[data-skin="ink"] .config-dialog,
-html[data-skin="ink"] .confirm-dialog-card,
-html[data-skin="ink"] .web-preview-dialog,
-html[data-skin="ink"] .changelog-dialog {
-  border-radius: 16px !important;
-  background: radial-gradient(circle at 18% -12%, rgba(104, 131, 153, .08), transparent 36%), #fffdf8 !important;
-  box-shadow: var(--skin-shadow-lg), inset 0 1px 0 rgba(255, 255, 255, .8) !important;
+html[data-skin="ink"] .intent-reasoning-step-status {
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 4px 10px !important;
+  border-radius: 999px !important;
+  background: rgba(74, 95, 86, .08) !important;
 }
-html[data-skin="ink"] .config-card,
-html[data-skin="ink"] .changelog-entry {
-  border-radius: 12px !important;
-  background: var(--skin-surface-soft) !important;
-  box-shadow: 0 4px 14px rgba(74, 57, 36, .05) !important;
+html[data-skin="ink"] .intent-reasoning-step-status.is-completed {
+  background: rgba(74, 108, 90, .12) !important;
+  color: #3b6553 !important;
 }
-html[data-skin="ink"] .config-dialog input:focus,
-html[data-skin="ink"] .config-dialog select:focus,
-html[data-skin="ink"] .config-dialog textarea:focus,
-html[data-skin="ink"] .session-prompt-input:focus {
-  border-color: rgba(166, 63, 42, .55) !important;
-  box-shadow: 0 0 0 3px rgba(166, 63, 42, .13) !important;
+html[data-skin="ink"] .intent-reasoning-step-status.is-running {
+  background: rgba(88, 107, 128, .12) !important;
+  color: #4b6177 !important;
 }
-html[data-skin="ink"] .dialog-actions #saveConfigBtn,
-html[data-skin="ink"] .announcement-acknowledge-btn {
-  background: linear-gradient(135deg, #b4472f 0%, #9d3c27 60%, #8e3321 100%) !important;
-  color: #ffffff !important;
-  box-shadow: 0 8px 22px rgba(166, 63, 42, .22) !important;
+html[data-skin="ink"] .intent-reasoning-step-status.is-failed {
+  background: rgba(139, 70, 63, .10) !important;
+  color: #8a463f !important;
 }
-html[data-skin="ink"] .announcement-backdrop {
-  background: rgba(246, 241, 230, .82) !important;
-  backdrop-filter: blur(18px) saturate(1.2) !important;
-  -webkit-backdrop-filter: blur(18px) saturate(1.2) !important;
+html[data-skin="ink"] .intent-reasoning-step-status.is-pending {
+  background: rgba(74, 95, 86, .08) !important;
+  color: #62736b !important;
 }
-html[data-skin="ink"] .announcement-dialog {
-  background: var(--skin-surface) !important;
-  color: var(--skin-text) !important;
-}
-html[data-skin="ink"] .announcement-hero,
-html[data-skin="ink"] .announcement-surface {
-  border-color: var(--skin-border) !important;
-  background: linear-gradient(160deg, rgba(104, 131, 153, .07), rgba(165, 124, 63, .05)), var(--skin-surface-soft) !important;
-  color: var(--skin-text) !important;
-}
-html[data-skin="ink"] .announcement-table-wrap th {
-  background: var(--skin-surface-subtle) !important;
-  color: var(--skin-text) !important;
-}
-html[data-skin="ink"] .usage-stats-card,
-html[data-skin="ink"] .usage-feedback-card {
-  border-color: var(--skin-border-strong) !important;
-  background: var(--skin-surface) !important;
-  color: var(--skin-text) !important;
-  box-shadow: 0 24px 70px rgba(74, 57, 36, .16) !important;
-}
-html[data-skin="ink"] .usage-stats-head,
-html[data-skin="ink"] .usage-feedback-head,
-html[data-skin="ink"] .usage-feedback-foot {
-  border-color: var(--skin-border) !important;
-  background: var(--skin-surface) !important;
-}
-html[data-skin="ink"] .usage-feedback-field,
-html[data-skin="ink"] .usage-feedback-models,
-html[data-skin="ink"] .usage-feedback-notice {
-  border-color: var(--skin-border) !important;
-  background: var(--skin-surface-soft) !important;
-  color: var(--skin-text) !important;
-}
-html[data-skin="ink"] [class*="usage-personal-metric"] {
-  border-color: var(--skin-border) !important;
-  background: var(--skin-surface-soft) !important;
-}
-
-/* Image preview keeps an ink-dark shell. */
-html[data-skin="ink"] .image-preview-mask {
-  background: rgba(18, 15, 12, .88) !important;
-}
-html[data-skin="ink"] .image-preview-action,
-html[data-skin="ink"] .image-preview-close,
-html[data-skin="ink"] .image-preview-nav {
-  border-radius: 10px !important;
-  background: rgba(38, 32, 26, .62) !important;
-  border-color: rgba(255, 246, 228, .22) !important;
-  color: #f3e6cd !important;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, .3) !important;
-  backdrop-filter: blur(12px) saturate(1.2) !important;
-  -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
-}
-html[data-skin="ink"] .image-preview-action:hover,
-html[data-skin="ink"] .image-preview-close:hover,
-html[data-skin="ink"] .image-preview-nav:hover:not(:disabled) {
-  background: rgba(56, 47, 37, .82) !important;
-  border-color: rgba(255, 246, 228, .32) !important;
-}
-
-/* The switcher itself. */
-html[data-skin="ink"] .skin-switcher-trigger {
-  border-color: rgba(198, 181, 154, .55) !important;
-  background: rgba(255, 253, 248, .86) !important;
-  color: var(--skin-accent) !important;
-  box-shadow: 0 8px 22px rgba(74, 57, 36, .14), inset 0 1px 0 rgba(255, 255, 255, .7) !important;
-  backdrop-filter: blur(12px) saturate(1.2) !important;
-  -webkit-backdrop-filter: blur(12px) saturate(1.2) !important;
-}
-html[data-skin="ink"] .skin-switcher-trigger:hover,
-html[data-skin="ink"] .skin-switcher-trigger:focus-visible,
-html[data-skin="ink"] .skin-switcher-trigger[aria-expanded="true"] {
-  border-color: var(--skin-accent-border) !important;
-  background: var(--skin-accent-soft) !important;
-  box-shadow: 0 10px 24px rgba(166, 63, 42, .18) !important;
-}
-html[data-skin="ink"] .skin-switcher-menu {
-  border-color: var(--skin-border-strong) !important;
-  background: rgba(255, 253, 248, .96) !important;
-  box-shadow: var(--skin-shadow-lg) !important;
-}
-
-/* Selection and scrollbar. */
-html[data-skin="ink"] ::selection {
-  background: rgba(166, 63, 42, .17);
-  color: var(--skin-text);
-}
-html[data-skin="ink"] .messages,
-html[data-skin="ink"] .session-list,
-html[data-skin="ink"] .changelog-content {
-  scrollbar-color: rgba(166, 63, 42, .24) transparent;
-}
-html[data-skin="ink"] .messages::-webkit-scrollbar-thumb,
-html[data-skin="ink"] .session-list::-webkit-scrollbar-thumb,
-html[data-skin="ink"] .changelog-content::-webkit-scrollbar-thumb {
-  background: rgba(166, 63, 42, .22);
-  background-clip: padding-box;
-}
-html[data-skin="ink"] .messages::-webkit-scrollbar-thumb:hover,
-html[data-skin="ink"] .session-list::-webkit-scrollbar-thumb:hover,
-html[data-skin="ink"] .changelog-content::-webkit-scrollbar-thumb:hover {
-  background: rgba(166, 63, 42, .34);
-  background-clip: padding-box;
-}
-
-@media (max-width: 840px) {
-  html[data-skin="ink"] .main::after {
-    left: 0;
-    height: 58px;
-    background: linear-gradient(180deg, rgba(246, 241, 230, .95) 0%, rgba(246, 241, 230, .88) 68%, rgba(246, 241, 230, 0) 100%);
-  }
-  html[data-skin="ink"] .input-stack {
-    border-radius: 14px !important;
-  }
-}
-
 /* ═══════════════════════════════════════════════════════════════
    Landscape ink refinement: layered distant mountains, mist bands,
    organic paper fibers and a restrained cinnabar seal mark.
@@ -3263,4 +3157,67 @@ html[data-skin="ink"] .announcement-version {
   font-family: var(--ink-font-body) !important;
   font-weight: 600 !important;
   letter-spacing: .03em !important;
+}
+/* Live process trace: compact paper annotation with a continuous timeline. */
+html[data-skin="ink"] .intent-reasoning-trace,
+html[data-skin="ink"] .intent-waiting-surface {
+  border: 1px solid rgba(184, 203, 192, .48) !important;
+  border-radius: 14px !important;
+  background: rgba(248, 251, 248, .72) !important;
+  box-shadow: 0 3px 14px rgba(46, 60, 54, .04) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: #4a544e !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace > summary,
+html[data-skin="ink"] .intent-waiting-surface > summary {
+  min-height: 52px !important;
+  padding: 12px 14px !important;
+  background: transparent !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-title {
+  color: #24332d !important;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-progress {
+  padding: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--skin-muted) !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-progress-text {
+  border: 0 !important;
+  color: var(--skin-muted-strong) !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-steps {
+  border: 0 !important;
+  padding: 6px 14px !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-step-status {
+  min-height: 0 !important;
+  height: auto !important;
+  padding: 3px 8px !important;
+  border-radius: 999px !important;
+  background: rgba(74, 95, 86, .08) !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-step-status.is-completed {
+  background: rgba(74, 108, 90, .12) !important;
+  color: #3b6553 !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-step-status.is-running {
+  background: rgba(88, 107, 128, .12) !important;
+  color: #4b6177 !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-step-status.is-failed {
+  background: rgba(139, 70, 63, .10) !important;
+  color: #8a463f !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-step-status.is-pending {
+  background: rgba(74, 95, 86, .08) !important;
+  color: #62736b !important;
+}
+html[data-skin="ink"] .intent-reasoning-trace .intent-reasoning-step-detail {
+  color: var(--skin-muted-strong) !important;
 }

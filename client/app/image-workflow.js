@@ -518,11 +518,6 @@
             });
           if (h && selectedIndexes.length)
             mergeSelectedGeneratedImages(n, selectedIndexes, E, C);
-          (h || (!isRefGen && "edit_image" === I.mode)) &&
-            (b.html = b.html.replace(
-              "生成完成",
-              h ? "基于上一张图修改完成" : "图片修改完成",
-            ));
           const w = window.ChatUIServices?.images?.buildImageCompletionMessage
             ? window.ChatUIServices.images.buildImageCompletionMessage({
                 prompt: E,

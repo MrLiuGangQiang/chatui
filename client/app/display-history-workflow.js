@@ -16,6 +16,15 @@
     const stripLegacyAgentSummary = deps.stripPersistedAgentProcessSummary
       || sessionPersistenceFallback.stripPersistedAgentProcessSummary
       || (html => String(html || ''));
+    const stripImageCompletionMarker = deps.stripImageCompletionMarker
+      || formattingFallback.stripImageCompletionMarker
+      || (value => String(value ?? ''));
+    const stripImageCompletionStatus = deps.stripImageCompletionStatus
+      || formattingFallback.stripImageCompletionStatus
+      || stripImageCompletionMarker;
+    const stripImageCompletionMarkerFromHtml = deps.stripImageCompletionMarkerFromHtml
+      || formattingFallback.stripImageCompletionMarkerFromHtml
+      || (html => stripImageCompletionMarker(String(html ?? '')));
     const sharedInsertMessageNodeAtDisplayPosition = root?.ChatUIAppDisplayItems?.insertMessageNodeAtDisplayPosition;
     const insertMessageNodeAtDisplayPosition = deps.insertMessageNodeAtDisplayPosition
       || (typeof sharedInsertMessageNodeAtDisplayPosition === 'function'
@@ -589,7 +598,7 @@
         transparentPixel: transparent,
       });
       if (!imageHtml) return '';
-      const agentText = String(message?.agentText || '').trim();
+      const agentText = stripImageCompletionStatus(String(message?.agentText || '').trim());
       if (!agentText) return imageHtml;
       const markdownRenderer = deps.renderMarkdown || root?.ChatUIApp?.markdown?.renderMarkdown;
       const textHtml = typeof markdownRenderer === 'function'
@@ -621,7 +630,11 @@
           : normalized?.role === 'assistant' && normalized?.responseIndex !== undefined && normalized.responseIndex !== ''
             ? Number(normalized.responseIndex)
             : fallbackIndex;
-        const persistedHtml = stripLegacyAgentSummary(normalized?.html || presentation.html || '', deps.document || root?.document);
+        const persistedHtml = stripImageCompletionMarkerFromHtml(
+          stripLegacyAgentSummary(normalized?.html || presentation.html || '', deps.document || root?.document),
+          deps.document || root?.document,
+          { includeBare: presentation.kind === 'image-result' },
+        );
         const quoteContext = normalized?.quoteContext || extractQuoteContextFromHtml(persistedHtml) || '';
         // Canonical descriptors are durable semantic data. Persisted HTML is only a
         // compatibility fallback and must never override richer image/file records.
@@ -631,9 +644,14 @@
             ? imagePresentationHtml(normalized, presentation)
             : '';
         const html = descriptorHtml || persistedHtml;
-        const displayText = Object.prototype.hasOwnProperty.call(presentation, 'displayText')
+        const rawDisplayText = Object.prototype.hasOwnProperty.call(presentation, 'displayText')
           ? String(presentation.displayText || '')
           : normalized.role === 'user' ? normalized.rawText || normalized.content : normalized.content;
+        const displayText = normalized.role === 'assistant'
+          ? (presentation.kind === 'image-result'
+            ? stripImageCompletionStatus(rawDisplayText)
+            : stripImageCompletionMarker(rawDisplayText))
+          : rawDisplayText;
         const rich = !!html && (
           displayItemHasRichMedia({ html })
           || presentation.kind === 'attachment'

@@ -129,6 +129,7 @@
           }
           const body=panel.querySelector(".reasoning-content");
           if(body){
+            const stickToLatest=!done&&(body.clientHeight<=0||body.scrollHeight-body.scrollTop-body.clientHeight<=24);
             const renderer=reasoningStreamingRendererFor(body);
             if(n){
               if(done){renderer.final(body,n);try{typeof deps.bindInlineCopyButtons==="function"&&deps.bindInlineCopyButtons(panel)}catch(err){}}
@@ -136,6 +137,7 @@
             }else{
               try{renderer.reset(body)}catch(err){}
             }
+            if(!done&&stickToLatest&&body.scrollHeight>body.clientHeight)body.scrollTop=body.scrollHeight;
           }
           const completed=done;
           panel.classList.toggle("reasoning-done",completed);

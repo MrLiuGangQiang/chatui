@@ -33,6 +33,81 @@ function testPendingStatusRendersOneEscapedAtomicLine() {
     'multi-task progress must preserve both task texts independently');
 }
 
+function testImageCompletionMarkerIsStrippedFromVisibleText() {
+  assert.strictEqual(formatting.stripImageCompletionMarker('[图片生成完成] 水彩风格的小猫'), '水彩风格的小猫');
+  assert.strictEqual(formatting.stripImageCompletionMarker('[图片编辑完成] 加一顶帽子'), '加一顶帽子');
+  assert.strictEqual(formatting.stripImageCompletionMarker('[图片修改完成] 调整光线'), '调整光线');
+  assert.strictEqual(formatting.stripImageCompletionMarker('[图片生成完成]'), '');
+  assert.strictEqual(formatting.stripImageCompletionMarker('普通回答 [图片生成完成] 不是开头'), '普通回答 [图片生成完成] 不是开头');
+  assert.strictEqual(formatting.stripImageCompletionStatus('\u56fe\u7247\u751f\u6210\u5b8c\u6210'), '');
+  assert.strictEqual(formatting.stripImageCompletionStatus('\u56fe\u7247\u4fee\u6539\u5b8c\u6210\n\u8c03\u6574\u5149\u7ebf'), '\u8c03\u6574\u5149\u7ebf');
+  assert.strictEqual(formatting.stripImageCompletionStatus('\u666e\u901a\u56de\u7b54'), '\u666e\u901a\u56de\u7b54');
+
+  const dom = new JSDOM('<body></body>');
+  try {
+    const stripped = formatting.stripImageCompletionMarkerFromHtml(
+      '<p>[图片生成完成]</p><figure><img src="indexeddb://cat"></figure>',
+      dom.window.document,
+    );
+    assert.ok(!stripped.includes('[图片生成完成]'));
+    assert.ok(stripped.includes('<figure>'));
+    assert.ok(!stripped.includes('<p></p>'), 'marker-only text wrappers must not leave a blank line');
+    const bareStripped = formatting.stripImageCompletionMarkerFromHtml(
+      '<p>\u56fe\u7247\u4fee\u6539\u5b8c\u6210</p><figure><img src="indexeddb://cat"></figure>',
+      dom.window.document,
+      { includeBare: true },
+    );
+    assert.ok(!bareStripped.includes('\u56fe\u7247\u4fee\u6539\u5b8c\u6210'));
+    assert.ok(!bareStripped.includes('<p></p>'));
+    const suffixed = formatting.stripImageCompletionMarkerFromHtml(
+      '<p><strong>[图片生成完成]</strong> 水彩风格的小猫</p><figure><img src="indexeddb://cat"></figure>',
+      dom.window.document,
+    );
+    assert.ok(suffixed.includes('水彩风格的小猫'));
+    assert.ok(!suffixed.includes('<strong></strong>'), 'empty marker wrappers must be removed when a suffix follows');
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testWaitingTraceStartsExpandedWithAllDetailsVisible() {
+  const html = formatting.intentReasoningHtml({
+    status: 'running',
+    progressText: '\u6b63\u5728\u67e5\u8be2\u672c\u5468\u5de5\u5355',
+    steps: [{
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'mcp',
+      label: '\u67e5\u8be2\u5de5\u5355',
+      serverName: 'AuthineX',
+      toolName: 'query',
+      summary: '\u6b63\u5728\u8c03\u7528\u80fd\u529b\uff1a\u67e5\u8be2\u5de5\u5355',
+    }],
+  }).html;
+  const dom = new JSDOM('<body>' + html + '</body>');
+  try {
+    const details = dom.window.document.querySelector('.intent-reasoning-trace');
+    assert.ok(details.classList.contains('is-minimal'));
+    assert.strictEqual(details.open, true, 'waiting details must start expanded');
+    assert.strictEqual(details.hasAttribute('open'), true);
+    assert.ok(details.querySelector('.intent-reasoning-heading'));
+    assert.strictEqual(details.querySelector('.intent-reasoning-status-dot').getAttribute('aria-hidden'), 'true');
+    assert.strictEqual(details.querySelector('.intent-reasoning-progress').textContent, '1 \u6b65');
+    assert.strictEqual(details.querySelector('.intent-reasoning-progress').getAttribute('aria-hidden'), null);
+    assert.match(details.querySelector('.intent-reasoning-progress-text').textContent, /\u6b63\u5728\u67e5\u8be2\u672c\u5468\u5de5\u5355/);
+    assert.strictEqual(details.querySelectorAll('.intent-reasoning-step-status').length, 1);
+    assert.strictEqual(details.querySelectorAll('.intent-reasoning-step-detail').length, 1);
+
+    details.open = false;
+    assert.strictEqual(details.open, false, 'the expanded trace must remain collapsible');
+    details.open = true;
+    assert.strictEqual(details.open, true, 'the trace can be reopened without losing its content');
+    assert.strictEqual(details.querySelectorAll('.intent-reasoning-step').length, 1);
+  } finally {
+    dom.window.close();
+  }
+}
+
 function testExecutionStatusUsesOperationSpecificLatestState() {
   assert.strictEqual(executionStatus.operationStatusText('plain_chat', 'execute'), '正在等待模型生成回答');
   assert.strictEqual(executionStatus.operationStatusText('ocr', 'execute'), '正在提取图片文字');
@@ -92,11 +167,12 @@ function testAgentWaitingPanelRendersOneLineTimelineRows() {
     const document = dom.window.document;
     const header = document.querySelector('.intent-reasoning-trace > summary');
     const heading = header.querySelector('.intent-reasoning-heading');
-    const icon = heading.querySelector('.intent-reasoning-icon');
-    assert.ok(icon, 'header must render the thinking icon');
-    assert.strictEqual(icon.getAttribute('aria-hidden'), 'true');
+    const statusDot = heading.querySelector('.intent-reasoning-status-dot');
+    assert.ok(statusDot, 'header must render a compact process status dot');
+    assert.strictEqual(statusDot.getAttribute('aria-hidden'), 'true');
     assert.strictEqual(heading.querySelector('.intent-reasoning-title').textContent, '正在调用 MCP 工具');
     assert.strictEqual(header.querySelector('.intent-reasoning-progress').textContent, '3 步');
+    assert.strictEqual(header.querySelector('.intent-reasoning-progress').getAttribute('aria-hidden'), null);
     for (const obsolete of [
       '.intent-reasoning-current-detail', '.intent-reasoning-detail', '.intent-reasoning-summary',
       '.intent-reasoning-status', '.intent-reasoning-capability', '.intent-reasoning-step-head',
@@ -114,13 +190,15 @@ function testAgentWaitingPanelRendersOneLineTimelineRows() {
     const understanding = steps[0];
     assert.strictEqual(understanding.querySelector('.intent-reasoning-marker').textContent, '✓');
     const understandingContent = understanding.querySelector('.intent-reasoning-step-content');
-    assert.strictEqual(understandingContent.children.length, 3,
-      'a stage without capability detail must render status + divider + title on one line');
-    assert.strictEqual(understandingContent.children[0].textContent, '已完成');
-    assert.ok(understandingContent.children[0].classList.contains('intent-reasoning-step-status'));
-    assert.ok(understandingContent.children[0].classList.contains('is-completed'));
-    assert.ok(understandingContent.children[1].classList.contains('intent-reasoning-step-divider'));
-    assert.strictEqual(understandingContent.children[2].textContent, '理解需求');
+    assert.strictEqual(understandingContent.children.length, 2,
+      'a stage without capability detail keeps one main line plus its status label');
+    const understandingMain = understandingContent.children[0];
+    const understandingStatus = understandingContent.children[1];
+    assert.ok(understandingMain.classList.contains('intent-reasoning-step-main'));
+    assert.strictEqual(understandingMain.querySelector('.intent-reasoning-step-title').textContent, '理解需求');
+    assert.strictEqual(understandingStatus.textContent, '已完成');
+    assert.ok(understandingStatus.classList.contains('intent-reasoning-step-status'));
+    assert.ok(understandingStatus.classList.contains('is-completed'));
     assert.strictEqual(understanding.querySelector('.intent-reasoning-step-detail'), null,
       'stage copy must not duplicate 理解需求/已完成理解');
     assert.strictEqual(understanding.getAttribute('aria-label'), '已完成：理解需求');
@@ -257,62 +335,80 @@ function testAgentWaitingPanelScrollsAfterFiveRows() {
     sixDom.window.close();
   }
 
-  const css = fs.readFileSync(path.join(root, 'styles/calm-theme.css'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'styles/calm-theme.css'), 'utf8')
+    .replace(/\s*:\s*/g, ':')
+    .replace(/\s*\{\s*/g, '{')
+    .replace(/\s*;\s*/g, ';');
   const stepsRule = css.match(/\.intent-reasoning-steps\s*\{([^}]*)\}/)?.[1] || '';
-  assert.match(stepsRule, /max-height:calc\(var\(--intent-reasoning-row-height\) \* 5 \+ 12px\)/);
-  assert.match(stepsRule, /overflow-y:auto/);
-  assert.match(stepsRule, /padding:3px 10px 6px/);
-  assert.match(css, /--intent-reasoning-row-height:36px/);
-  assert.match(css, /--intent-reasoning-current-bg:color-mix\(in srgb, var\(--chatui-muted, #8a919d\) 6%, transparent\)/);
-  assert.match(css, /\.intent-reasoning-step\s*\{[^}]*min-height:var\(--intent-reasoning-row-height\)/);
-  assert.match(css, /\.intent-reasoning-step\s*\{[^}]*padding:2px 8px!important/);
-  assert.match(css, /\.intent-reasoning-step\.is-current\{background:var\(--intent-reasoning-current-bg\)\}/);
+  assert.match(stepsRule, /max-height:\s*calc\(var\(--intent-reasoning-row-height\) \* 5 \+ 12px\)/);
+  assert.match(stepsRule, /position:\s*relative/);
+  assert.match(stepsRule, /overflow-y:\s*auto/);
+  assert.match(stepsRule, /scrollbar-gutter:\s*stable/);
+  assert.match(stepsRule, /padding:\s*6px 14px/);
+  assert.match(css, /\.intent-reasoning-steps\.is-scrollable\{\s*overflow-y:\s*scroll;\s*\}/);
+  assert.match(css, /--intent-reasoning-row-height:40px/);
+  assert.match(css, /--intent-reasoning-current-bg:\s*color-mix\(in srgb, var\(--intent-reasoning-accent\) 3%, transparent\)/);
+  assert.match(css, /\.intent-reasoning-step\s*\{[^}]*min-height:\s*var\(--intent-reasoning-row-height\)/);
+  assert.match(css, /\.intent-reasoning-step\s*\{[^}]*padding:\s*4px 8px\s*!important/);
+  assert.match(css, /\.intent-reasoning-step\.is-current\{\s*background:var\(--intent-reasoning-current-bg\);\}/);
+  assert.ok(!/\.intent-reasoning-step\.is-current\{[^}]*box-shadow:inset/.test(css), 'the current row must not add a decorative accent bar');
   assert.ok(!css.includes('.intent-reasoning-step.is-failed.is-current'),
     'the current row must stay neutral instead of showing a colored background');
-  assert.match(css, /@media \(max-width:640px\)\{\s*\.intent-reasoning-trace,\s*\.intent-waiting-surface\{--intent-reasoning-row-height:38px\}/);
+  assert.ok(!/\.intent-reasoning-trace\s*\{[^}]*border-radius:999px/.test(css), 'the process card must not regress to a capsule treatment');
+  assert.ok(!/\.intent-reasoning-trace\s*>\s*summary\s*\{[^}]*border-radius:999px/.test(css), 'the process header must not regress to a capsule treatment');
   assert.ok(!css.includes('.intent-reasoning-status.is-running'));
   assert.ok(!css.includes('.intent-reasoning-capability'));
   assert.ok(!css.includes('.intent-reasoning-current-detail'));
   assert.ok(!css.includes('.intent-reasoning-step-head'));
   assert.ok(!css.includes('.intent-reasoning-step-body'));
-  const stepRule = css.match(/\.intent-reasoning-step\{([^}]*)\}/)?.[1] || '';
-  assert.match(stepRule, /display:grid!important/);
-  assert.match(stepRule, /grid-template-columns:22px minmax\(0,1fr\)!important/);
-  assert.match(stepRule, /align-items:center!important/);
-  assert.match(stepRule, /column-gap:10px!important/);
-  assert.ok(css.includes('.intent-reasoning-step::before{top:0;bottom:50%}'));
-  assert.ok(css.includes('.intent-reasoning-step::after{top:50%;bottom:0}'));
-  assert.ok(css.includes('.intent-reasoning-step:first-child::before'));
-  assert.ok(css.includes('.intent-reasoning-step:last-child::after'));
-  assert.match(css, /@media \(max-width:420px\)\{\s*\.intent-reasoning-step-status,\s*\.intent-reasoning-step-divider\{display:none\}/,
-    'narrow phones must reserve the row width for the title and capability/tool detail');
-  const contentRule = css.match(/\.intent-reasoning-step-content\{([^}]*)\}/)?.[1] || '';
-  assert.match(contentRule, /display:flex!important/);
-  assert.match(contentRule, /flex-direction:row!important/);
-  assert.match(contentRule, /flex-wrap:nowrap!important/);
-  assert.match(contentRule, /align-items:center/);
-  assert.match(contentRule, /gap:8px/);
+
+  const progressTextRule = css.match(/\.intent-reasoning-progress-text\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(progressTextRule, /height:36px/);
+  assert.match(progressTextRule, /max-height:36px/);
+  assert.match(progressTextRule, /overflow-y:auto/);
+
+  const stepRule = css.match(/\.intent-reasoning-step\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(stepRule, /display:grid\s*!important/);
+  assert.match(stepRule, /grid-template-columns:20px minmax\(0,\s*1fr\)\s*!important/);
+  assert.match(stepRule, /align-items:center\s*!important/);
+  assert.match(stepRule, /column-gap:10px\s*!important/);
+  assert.match(css, /\.intent-reasoning-step::before\{[^}]*top:0[^}]*bottom:0[^}]*left:var\(--intent-reasoning-rail-x\)[^}]*transform:translateX\(-50%\)[^}]*repeating-linear-gradient/);
+  assert.match(css, /\.intent-reasoning-step:first-child::before\{\s*top:50%/);
+  assert.match(css, /\.intent-reasoning-step:last-child::before\{\s*bottom:50%/);
+  assert.match(css, /\.intent-reasoning-step:only-child::before\{\s*display:none/);
+  assert.match(css, /\.intent-reasoning-marker\{[^}]*justify-self:center/);
+  assert.ok(!css.includes('@media (max-width:420px){.intent-reasoning-step-status,'),
+    'phone rules must keep step status and detail visible');
+
+  const contentRule = css.match(/\.intent-reasoning-step-content\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(contentRule, /display:grid\s*!important/);
+  assert.match(contentRule, /grid-template-columns:minmax\(0, 1fr\) auto/);
+  const mainRule = css.match(/\.intent-reasoning-step-main\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(mainRule, /display:flex/);
+  assert.match(mainRule, /flex-wrap:wrap/);
   assert.match(css, /\.intent-reasoning-step-status\.is-completed\{/);
   assert.match(css, /\.intent-reasoning-step-status\.is-running\{/);
   assert.match(css, /\.intent-reasoning-step-status\.is-failed\{/);
-  assert.match(css, /\.intent-reasoning-step-divider\{/);
-  const titleRule = css.match(/\.intent-reasoning-step-title\{([^}]*)\}/)?.[1] || '';
-  assert.match(titleRule, /flex:0 0 auto/);
-  assert.match(titleRule, /max-width:100%/);
-  assert.match(titleRule, /white-space:nowrap/);
-  assert.match(titleRule, /overflow:hidden/);
-  assert.match(titleRule, /text-overflow:ellipsis/);
-  const detailRule = css.match(/\.intent-reasoning-step-detail\{([^}]*)\}/)?.[1] || '';
-  assert.match(detailRule, /text-align:right/);
-  assert.match(detailRule, /white-space:nowrap/);
-  assert.match(detailRule, /overflow:hidden/);
-  assert.match(detailRule, /text-overflow:ellipsis/);
+  assert.match(css, /\.intent-reasoning-step-status\.is-pending\{/);
+  assert.ok(!css.includes('.intent-reasoning-step-divider{'), 'status pills must not bring back separator chrome');
+  const titleRule = css.match(/\.intent-reasoning-step-title\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(titleRule, /font-size:13px/);
+  assert.match(titleRule, /white-space:normal/);
+  assert.match(titleRule, /overflow-wrap:anywhere/);
+  assert.doesNotMatch(titleRule, /text-overflow:ellipsis/);
+  const detailRule = css.match(/\.intent-reasoning-step-detail\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(detailRule, /font-size:12px/);
+  assert.match(detailRule, /text-align:left/);
+  assert.match(detailRule, /white-space:normal/);
+  assert.match(detailRule, /overflow-wrap:anywhere/);
+  assert.doesNotMatch(detailRule, /text-overflow:ellipsis/);
   const markerRule = css.match(/\.intent-reasoning-marker\{([^}]*)\}/)?.[1] || '';
   assert.match(markerRule, /display:inline-flex/);
-  assert.match(markerRule, /width:22px!important/);
-  assert.match(markerRule, /height:22px/);
-  const runningMarkerRule = css.match(/\.intent-reasoning-marker\.is-running\{([^}]*)\}/)?.[1] || '';
-  assert.doesNotMatch(runningMarkerRule, /align-self:stretch/);
+  assert.match(markerRule, /width:20px\s*!important/);
+  assert.match(markerRule, /height:20px/);
+  assert.match(markerRule, /border-radius:50%/);
+  assert.match(markerRule, /background:var\(--intent-reasoning-success\)/);
+
 }
 
 function createAutoScrollDom(markup) {
@@ -454,6 +550,8 @@ function testAgentTraceDoesNotDependOnLegacyIntentWorkflow() {
 
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
+  testWaitingTraceStartsExpandedWithAllDetailsVisible,
+  testImageCompletionMarkerIsStrippedFromVisibleText,
   testExecutionStatusUsesOperationSpecificLatestState,
   testHumanizeStatusTextHidesInternalIdentifiers,
   testLegacyIntentStatusesAreRemovedFromExecutionStatus,

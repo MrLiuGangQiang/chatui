@@ -573,6 +573,62 @@ async function testRunAgentStreamsTraceAndCommitsFinalText() {
   assert.strictEqual(fixture.state.followingAgentJobs.size, 0);
 }
 
+async function testAgentTraceKeepsPrepareRowWhenUnderstandingStarts() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const fixture = makeFixture({ node });
+  const traceUnderstanding = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在理解你的需求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: traceUnderstanding,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const finalJob = {
+      id: options.url.split('/').filter(Boolean).at(-2),
+      status: 'done',
+      agentTrace: {
+        ...traceUnderstanding,
+        status: 'ready',
+        steps: [{ ...traceUnderstanding.steps[0], status: 'completed' }],
+      },
+      data: { choices: [{ message: { content: '完成' } }] },
+      metrics: { durationMs: 100 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-prepare-understand',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  const mergedHtml = fixture.calls.traceHtml.find(html => html.includes('理解你的需求'));
+  assert.ok(mergedHtml, 'the understanding stage must render into the waiting trace');
+  assert.ok(mergedHtml.includes('准备上下文'), 'the synthetic prepare row must survive the first server trace');
+  const traceDom = new JSDOM(mergedHtml);
+  assert.deepStrictEqual(
+    [...traceDom.window.document.querySelectorAll('.intent-reasoning-step-title')].map(item => item.textContent),
+    ['准备上下文', '理解需求'],
+    'prepare must stay before understanding instead of disappearing and being reinserted',
+  );
+  traceDom.window.close();
+  dom.window.close();
+}
+
 async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer() {
   const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
   const node = dom.window.document.querySelector('.message');
@@ -676,6 +732,9 @@ async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAns
     options.onUpdate(snapshot(understandTrace, ''));
     assert.ok(contentNode.querySelector('.intent-waiting-surface'), 'the initial waiting panel belongs inside content before any output');
     assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'tool progress must not appear before any process output');
+    const syntheticReasoning = node.ownerDocument.createElement('section');
+    syntheticReasoning.className = 'reasoning-panel';
+    bubble.insertBefore(syntheticReasoning, contentNode);
 
     options.onUpdate(snapshot({ ...understandTrace, progressText: firstNarration }, ''));
     assert.strictEqual(contentNode.textContent, '', 'process narration must not enter the message body');
@@ -685,6 +744,7 @@ async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAns
     assert.ok(liveCard.querySelector('.agent-tool-progress'), 'the live execution card must not use the waiting-surface variant');
     assert.ok(liveCard.textContent.includes(firstNarration), 'process narration must stay inside the execution card');
     assert.ok([...bubble.children].indexOf(liveCard) < [...bubble.children].indexOf(contentNode), 'the execution card must appear above the answer body');
+    assert.ok([...bubble.children].indexOf(syntheticReasoning) < [...bubble.children].indexOf(liveCard), 'streaming reasoning must keep its original position before the execution card');
 
     options.onUpdate(snapshot(firstToolTrace, ''));
     liveCard = bubble.querySelector('.agent-live-trace');
@@ -697,10 +757,16 @@ async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAns
     options.onUpdate(snapshot(firstToolCompletedTrace, ''));
     assert.ok(bubble.querySelector('.agent-live-trace'), 'completed tool step must remain visible while the next model round runs');
     assert.strictEqual(contentNode.textContent, '');
+    const stableDetails = bubble.querySelector('.agent-live-trace details');
+    const stableProgressText = bubble.querySelector('.intent-reasoning-progress-text');
 
     options.onUpdate(snapshot(secondNarrationTrace, ''));
     liveCard = bubble.querySelector('.agent-live-trace');
     assert.ok(liveCard.textContent.includes(secondNarration), 'a later model round must stream its narration into the same execution card');
+    assert.strictEqual(liveCard.querySelector('details'), stableDetails,
+      'progress-only narration updates must patch text instead of replacing the timeline DOM');
+    assert.strictEqual(liveCard.querySelector('.intent-reasoning-progress-text'), stableProgressText,
+      'the progress viewport must keep its identity and scroll position while narration streams');
     assert.strictEqual(contentNode.textContent, '', 'second-round narration must not enter the message body');
 
     options.onUpdate(snapshot(secondToolTrace, ''));
@@ -1017,7 +1083,11 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
     scrollToActiveOutput: () => {},
   });
   fixture.deps.textThrottleMs = 0;
-  fixture.deps.updateReasoning = reasoning.updateReasoning;
+  const reasoningScrollOptions = [];
+  fixture.deps.updateReasoning = (target, value, options = {}) => {
+    reasoningScrollOptions.push(options.skipScroll);
+    return reasoning.updateReasoning(target, value, options);
+  };
   fixture.deps.clearPendingFeedback = target => {
     target.querySelectorAll?.('.pending-feedback').forEach(element => element.remove());
     target.querySelector?.('.intent-reasoning-trace')?.remove();
@@ -1099,6 +1169,8 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
   assert.ok(observed.afterReasoning.panel, 'the first reasoning delta must render the thinking panel while the job is still running');
   assert.strictEqual(observed.afterReasoning.collapsed, '0', 'live reasoning must remain expanded while reasoning streams');
   assert.ok(observed.afterReasoning.trace, 'reasoning deltas must not dismiss the live waiting trace');
+  assert.ok(reasoningScrollOptions.length > 0 && reasoningScrollOptions.every(value => value === true),
+    'live reasoning must scroll inside its own viewport without moving the waiting panel');
   assert.strictEqual(observed.afterReasoning.pending, null, 'the first reasoning delta must clear pending feedback');
   assert.strictEqual(observed.afterText.samePanel, true, 'the reasoning panel node must survive answer streaming');
   assert.strictEqual(observed.afterText.done, true, 'reasoning must be marked done when the answer starts');
@@ -2052,6 +2124,7 @@ function testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData() {
     }],
   };
   const html = agentWorkflow.traceToHtml(trace, { intentReasoningHtml: formatting.intentReasoningHtml });
+  assert.ok(/<details[^>]*\bopen\b/.test(html), 'live waiting traces must start expanded');
   assert.ok(html.includes('正在调用 MCP 工具'));
   assert.ok(html.includes('MCP · AuthineX 工单 · 工具：query'));
   assert.ok(html.includes('>查询工单<'));
@@ -2882,6 +2955,7 @@ module.exports = [
   testBuildAgentRequestNormalizesBearerClientTokens,
   testBuildAgentMessagesTruncatesReplacementHistory,
   testRunAgentStreamsTraceAndCommitsFinalText,
+  testAgentTraceKeepsPrepareRowWhenUnderstandingStarts,
   testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer,
   testAgentWorkflowClearsProvisionalTextAfterTextResetRevision,
   testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface,

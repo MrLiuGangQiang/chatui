@@ -74,7 +74,62 @@
     if (status === 'running') return '进行中';
     if (status === 'failed') return '未完成';
     if (status === 'completed') return '已完成';
+    if (status === 'pending') return '待执行';
     return '';
+  }
+
+  const IMAGE_COMPLETION_PREFIX = /^\s*\[(?:\u56fe\u7247\u751f\u6210\u5b8c\u6210|\u56fe\u7247\u7f16\u8f91\u5b8c\u6210|\u56fe\u7247\u4fee\u6539\u5b8c\u6210)\]\s*/;
+  const IMAGE_COMPLETION_STATUS_PREFIX = /^\s*(?:\u56fe\u7247\u751f\u6210\u5b8c\u6210|\u56fe\u7247\u7f16\u8f91\u5b8c\u6210|\u56fe\u7247\u4fee\u6539\u5b8c\u6210)(?=\s|$)\s*/;
+
+  function stripImageCompletionMarker(value = '') {
+    return String(value ?? '').replace(IMAGE_COMPLETION_PREFIX, '');
+  }
+
+  function stripImageCompletionStatus(value = '') {
+    return stripImageCompletionMarker(value).replace(IMAGE_COMPLETION_STATUS_PREFIX, '');
+  }
+
+  function stripImageCompletionMarkerFromHtml(value = '', documentRef, { includeBare = false } = {}) {
+    const source = String(value ?? '');
+    if (!source.includes('[') && !(includeBare && /(?:\u56fe\u7247\u751f\u6210\u5b8c\u6210|\u56fe\u7247\u7f16\u8f91\u5b8c\u6210|\u56fe\u7247\u4fee\u6539\u5b8c\u6210)/.test(source))) return source;
+    try {
+      const doc = documentRef || root?.document || (typeof document !== 'undefined' ? document : null);
+      const template = doc?.createElement?.('template');
+      if (template?.content && typeof doc.createTreeWalker === 'function') {
+        template.innerHTML = source;
+        const walker = doc.createTreeWalker(template.content, 4);
+        let firstVisibleText = true;
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          const text = String(node.nodeValue || '');
+          if (!text.trim()) continue;
+          if (firstVisibleText) {
+            firstVisibleText = false;
+            const stripped = includeBare ? stripImageCompletionStatus(text) : stripImageCompletionMarker(text);
+            if (stripped !== text) {
+              node.nodeValue = stripped;
+              if (!stripped.trim()) {
+                let empty = node.parentNode;
+                while (empty && empty !== template.content
+                  && !String(empty.textContent || '').trim()
+                  && !empty.querySelector?.('img,svg,video,audio,canvas,iframe,object,embed')) {
+                  const parent = empty.parentNode;
+                  empty.remove?.();
+                  empty = parent;
+                }
+              }
+              break;
+            }
+          }
+        }
+        return typeof template.innerHTML === 'string' ? template.innerHTML : source;
+      }
+    } catch {}
+    const markerStripped = source.replace(/^(\s*(?:<[^>]*>\s*)*)\[(?:\u56fe\u7247\u751f\u6210\u5b8c\u6210|\u56fe\u7247\u7f16\u8f91\u5b8c\u6210|\u56fe\u7247\u4fee\u6539\u5b8c\u6210)\]\s*/, '$1');
+    const stripped = includeBare
+      ? markerStripped.replace(/^(\s*(?:<[^>]*>\s*)*)(?:\u56fe\u7247\u751f\u6210\u5b8c\u6210|\u56fe\u7247\u7f16\u8f91\u5b8c\u6210|\u56fe\u7247\u4fee\u6539\u5b8c\u6210)(?=\s|<|$)\s*/, '$1')
+      : markerStripped;
+    return stripped === source ? source : stripped.replace(/<p\b[^>]*>\s*<\/p>/gi, '');
   }
 
   function boundedDisplayText(value = '', limit = 120) {
@@ -97,7 +152,7 @@
     compose: '整理回答',
   });
 
-  const INTENT_REASONING_ICON = '<svg class="intent-reasoning-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.5 4.8A2.6 2.6 0 0 0 6.8 7.7a3 3 0 0 0-1.1 5.4 3.2 3.2 0 0 0 3.3 4.9 2.6 2.6 0 0 0 3-2.2V6.7a2.4 2.4 0 0 0-2.5-1.9Z"/><path d="M14.5 4.8a2.6 2.6 0 0 1 2.7 2.9 3 3 0 0 1 1.1 5.4 3.2 3.2 0 0 1-3.3 4.9 2.6 2.6 0 0 1-3-2.2V6.7a2.4 2.4 0 0 1 2.5-1.9Z"/><path d="M7.3 10.5c.9.2 1.7 0 2.1-.5M16.7 10.5c-.9.2-1.7 0-2.1-.5M8.7 15c.7-.2 1.5-.1 2.1.3M15.3 15c-.7-.2-1.5-.1-2.1.3"/><path d="m19.6 2.2.55 1.55L21.7 4.3l-1.55.55-.55 1.55-.55-1.55-1.55-.55 1.55-.55.55-1.55Z"/></svg>';
+  const INTENT_REASONING_STATUS_DOT = '<span class="intent-reasoning-status-dot" aria-hidden="true"></span>';
 
   function compactStepSummary(step = {}, humanize = value => String(value || '')) {
     return boundedDisplayText(humanize(step?.summary || step?.stage || ''), 120)
@@ -230,6 +285,7 @@
   function intentReasoningMarker(status = '') {
     if (status === 'failed') return '✕';
     if (status === 'completed') return '✓';
+    if (status === 'pending') return '';
     return '·';
   }
 
@@ -253,7 +309,7 @@
       : '';
     const stepSummaries = [];
     const rows = steps.map(step => {
-      const status = ['running', 'completed', 'failed'].includes(String(step?.status || ''))
+      const status = ['running', 'completed', 'failed', 'pending'].includes(String(step?.status || ''))
         ? String(step.status)
         : 'completed';
       const { title: stepTitle, detail: stepDetail } = stepDisplayParts(step, humanize);
@@ -266,35 +322,40 @@
         isCurrent ? 'is-current' : '',
         isRunning ? 'is-running-step' : '',
         status === 'failed' ? 'is-failed' : '',
+        status === 'pending' ? 'is-pending' : '',
       ].filter(Boolean).join(' ');
       const capabilityAttr = step?.capability ? ` data-capability="${escapeAttr(String(step.capability))}"` : '';
       const ariaLabel = `${statusText}：${stepTitle}${stepDetail ? `，${stepDetail}` : ''}`;
       stepSummaries.push(stepDetail ? `${stepTitle} · ${stepDetail}` : stepTitle);
       const statusBadge = statusText
-        ? `<span class="intent-reasoning-step-status is-${escapeAttr(status)}" aria-hidden="true">${escapeHtml(statusText)}</span><span class="intent-reasoning-step-divider" aria-hidden="true"></span>`
+        ? `<span class="intent-reasoning-step-status is-${escapeAttr(status)}" aria-hidden="true">${escapeHtml(statusText)}</span>`
         : '';
       const titleAttr = ` title="${escapeAttr(stepTitle)}"`;
       const detail = stepDetail
         ? `<span class="intent-reasoning-step-detail" title="${escapeAttr(stepDetail)}">${escapeHtml(stepDetail)}</span>`
         : '';
-      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${capabilityAttr}><span class="intent-reasoning-marker${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content">${statusBadge}<span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span></div>`;
+      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${statusBadge}</span></div>`;
     }).join('');
     const scrollable = steps.length > 5;
     const stepsClass = `intent-reasoning-steps${scrollable ? ' is-scrollable' : ''}`;
     const stepsAttrs = scrollable
       ? ` tabindex="0" aria-label="处理步骤，共 ${steps.length} 项，超过 5 项可滚动查看"`
       : '';
-    const progress = steps.length ? `<span class="intent-reasoning-progress" aria-hidden="true">${steps.length} 步</span>` : '';
-    const summary = `<summary><span class="intent-reasoning-current"><span class="intent-reasoning-heading">${INTENT_REASONING_ICON}<span class="intent-reasoning-title${terminal ? '' : ' is-current-status'}">${escapeHtml(title)}</span></span></span>${progress}</summary>`;
+    const progress = steps.length ? `<span class="intent-reasoning-progress">${steps.length} 步</span>` : '';
+    const summary = `<summary><span class="intent-reasoning-current"><span class="intent-reasoning-heading">${INTENT_REASONING_STATUS_DOT}<span class="intent-reasoning-title${terminal ? '' : ' is-current-status'}">${escapeHtml(title)}</span></span></span>${progress}</summary>`;
     const surfaceClass = variant === 'tool'
       ? 'agent-tool-progress'
       : variant === 'summary'
         ? 'agent-process-summary'
         : 'intent-waiting-surface';
+    const traceStatus = String(trace?.status || 'running');
+    const terminalClass = terminal ? ['ready', 'failed', 'cancelled'].includes(traceStatus) ? `is-${traceStatus}` : 'is-terminal' : 'is-running';
     const surfaceClasses = [
       'intent-reasoning-trace',
+      'is-minimal',
       surfaceClass,
-      terminal ? 'is-terminal' : 'is-running',
+      terminal ? 'is-terminal' : '',
+      terminalClass,
     ].filter(Boolean).join(' ');
     return {
       html: `<details class="${surfaceClasses}" data-intent-reasoning="true" data-step-count="${steps.length}"${collapsed ? '' : ' open'}>${summary}${progressHtml}<div class="${stepsClass}" role="list" data-step-count="${steps.length}"${stepsAttrs}>${rows}</div></details>`,
@@ -317,15 +378,39 @@
     if (!steps.classList?.contains?.('is-scrollable')) return false;
     const scrollHeight = Number(steps.scrollHeight) || 0;
     const clientHeight = Number(steps.clientHeight) || 0;
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
     const current = steps.querySelector?.('.intent-reasoning-step.is-current');
-    const offsetTop = Number(current?.offsetTop);
-    const offsetHeight = Number(current?.offsetHeight);
-    if (current && Number.isFinite(offsetTop) && Number.isFinite(offsetHeight) && offsetHeight > 0 && clientHeight > 0) {
-      const maxScroll = Math.max(0, scrollHeight - clientHeight);
-      steps.scrollTop = Math.min(maxScroll, Math.max(0, offsetTop + offsetHeight - clientHeight + 8));
-    } else {
-      steps.scrollTop = scrollHeight;
+    if (!current || clientHeight <= 0) {
+      steps.scrollTop = maxScroll;
+      return true;
     }
+
+    let stepTop = NaN;
+    let stepBottom = NaN;
+    const containerRect = steps.getBoundingClientRect?.();
+    const currentRect = current.getBoundingClientRect?.();
+    if (Number(containerRect?.height) > 0 && Number(currentRect?.height) > 0) {
+      stepTop = currentRect.top - containerRect.top + (Number(steps.scrollTop) || 0);
+      stepBottom = stepTop + Number(currentRect.height);
+    } else {
+      const currentOffset = Number(current.offsetTop);
+      const containerOffset = Number(steps.offsetTop) || 0;
+      if (Number.isFinite(currentOffset)) {
+        stepTop = Math.max(0, currentOffset - containerOffset);
+        stepBottom = stepTop + (Number(current.offsetHeight) || 0);
+      }
+    }
+
+    if (!Number.isFinite(stepTop) || !Number.isFinite(stepBottom)) {
+      steps.scrollTop = maxScroll;
+      return true;
+    }
+    const visibleTop = Number(steps.scrollTop) || 0;
+    const visibleBottom = visibleTop + clientHeight;
+    let target = visibleTop;
+    if (stepTop < visibleTop) target = stepTop - 8;
+    else if (stepBottom > visibleBottom) target = stepBottom - clientHeight + 8;
+    steps.scrollTop = Math.min(maxScroll, Math.max(0, target));
     return true;
   }
 
@@ -335,7 +420,8 @@
     const current = node.querySelector('.intent-reasoning-trace');
     if (current) {
       const host = current.parentNode || node;
-      current.outerHTML = intentReasoningHtml(trace).html;
+      const wasOpen = current.open !== false;
+      current.outerHTML = intentReasoningHtml(trace, { collapsed: !wasOpen }).html;
       scrollIntentReasoningToCurrent(host);
       return true;
     }
@@ -433,6 +519,9 @@
     scrollIntentReasoningToCurrent,
     attachIntentReasoningTrace,
     dismissIntentReasoningTrace,
+    stripImageCompletionMarker,
+    stripImageCompletionStatus,
+    stripImageCompletionMarkerFromHtml,
     isChatStatusText,
   });
 

@@ -275,6 +275,99 @@ function testAgentProcessSummaryIsStrippedFromPersistedAssistantHtml() {
   assert.ok(rendered.html.includes('indexeddb://agent-existing'));
   assert.strictEqual(rendered.options.rawText, '最终回答。', 'copy and raw text must stay limited to the final answer');
 }
+function testImageCompletionMarkerIsStrippedFromCanonicalHistory() {
+  let rendered = null;
+  const session = { id: 'session-image-completion', messages: [], display: [] };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], reasoningMode: false },
+    document: { getElementById: () => null },
+    $: () => ({ querySelectorAll: () => [] }),
+    getActiveSession: () => session,
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => null,
+    compactDisplayItems: items => items,
+    persistSessionDisplay: () => {},
+    pendingFeedbackHtml: formatting.pendingFeedbackHtml,
+    makeDisplayItemId: () => 'display-id',
+    messageRecords,
+    renderMarkdown: value => `<p class="agent-md">${formatting.escapeHtml(value)}</p>`,
+    imageResultRenderer: images => `<figure class="generated">${images.map(image => `<img class="generated-thumb" src="${image.src}">`).join('')}</figure>`,
+    addMessage: (role, html, options) => {
+      rendered = { role, html, options };
+      return { dataset: {}, isConnected: false };
+    },
+    updateReasoning: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    displayItemHasRichMedia: item => /<(?:img|figure)/i.test(String(item?.html || item || '')),
+    renderUserMessageWithAttachments: value => value,
+    downloadAllImagesButtonHtml: '',
+    insertMessageNodeAtDisplayPosition: () => {},
+  });
+  const message = {
+    id: 'assistant-image-completion',
+    role: 'assistant',
+    content: '[图片生成完成] 水彩风格的小猫',
+    rawText: '[图片生成完成] 水彩风格的小猫',
+    html: '<p>[图片生成完成] 水彩风格的小猫</p><figure class="generated"><img class="generated-thumb" src="indexeddb://cat" /></figure>',
+    responseIndex: '1',
+  };
+
+  workflow.renderMessageFromCanonical(session, message, 1);
+
+  assert.ok(rendered);
+  assert.ok(!rendered.html.includes('[图片生成完成]'), 'persisted completion marker must not be rendered');
+  assert.ok(rendered.html.includes('水彩风格的小猫'), 'the descriptive suffix must remain visible');
+  assert.ok(rendered.html.includes('generated-thumb'), 'the image must remain visible');
+  assert.strictEqual(rendered.options.rawText, '水彩风格的小猫', 'copy text must not include the marker');
+}
+
+function testImageCompletionMarkerOnlyLeavesTheImage() {
+  let rendered = null;
+  const session = { id: 'session-image-completion-only', messages: [], display: [] };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], reasoningMode: false },
+    document: { getElementById: () => null },
+    $: () => ({ querySelectorAll: () => [] }),
+    getActiveSession: () => session,
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => null,
+    compactDisplayItems: items => items,
+    persistSessionDisplay: () => {},
+    pendingFeedbackHtml: formatting.pendingFeedbackHtml,
+    makeDisplayItemId: () => 'display-id',
+    messageRecords,
+    renderMarkdown: value => `<p class="agent-md">${formatting.escapeHtml(value)}</p>`,
+    imageResultRenderer: images => `<figure class="generated">${images.map(image => `<img class="generated-thumb" src="${image.src}">`).join('')}</figure>`,
+    addMessage: (role, html, options) => {
+      rendered = { role, html, options };
+      return { dataset: {}, isConnected: false };
+    },
+    updateReasoning: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    displayItemHasRichMedia: item => /<(?:img|figure)/i.test(String(item?.html || item || '')),
+    renderUserMessageWithAttachments: value => value,
+    downloadAllImagesButtonHtml: '',
+    insertMessageNodeAtDisplayPosition: () => {},
+  });
+  const message = {
+    id: 'assistant-image-completion-only',
+    role: 'assistant',
+    content: '[图片生成完成]',
+    rawText: '[图片生成完成]',
+    html: '<p>[图片生成完成]</p><figure class="generated"><img class="generated-thumb" src="indexeddb://cat-only" /></figure>',
+    responseIndex: '1',
+  };
+
+  workflow.renderMessageFromCanonical(session, message, 1);
+
+  assert.ok(rendered);
+  assert.ok(!rendered.html.includes('[图片生成完成]'));
+  assert.ok(rendered.html.includes('generated-thumb'));
+  assert.strictEqual(rendered.options.rawText, '');
+}
+
 function testStoredAssistantMessageDropsLegacyAgentProcessSummary() {
   const processSummary = '<details class="intent-reasoning-trace agent-process-summary is-terminal" data-intent-reasoning="true"><summary>已完成处理</summary><div class="intent-reasoning-steps"></div></details>';
   const cleaned = sessionPersistence.sanitizeStoredMessage({
@@ -346,5 +439,7 @@ module.exports = [
   testAgentPendingProjectionStartsWithSafeWaitingStatus,
   testAgentTextRendersBeforePersistedImageResult,
   testAgentProcessSummaryIsStrippedFromPersistedAssistantHtml,
+  testImageCompletionMarkerIsStrippedFromCanonicalHistory,
+  testImageCompletionMarkerOnlyLeavesTheImage,
   testStoredAssistantMessageDropsLegacyAgentProcessSummary,
 ];

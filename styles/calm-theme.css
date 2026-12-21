@@ -317,6 +317,29 @@ body,
 .message.assistant .reasoning-live-panel .reasoning-content {
   color: var(--chatui-muted-strong, #555b64) !important;
 }
+.message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content {
+  height: 96px !important;
+  max-height: 96px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  overflow-anchor: none;
+}
+.message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content::-webkit-scrollbar {
+  width: 6px;
+}
+.message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--chatui-muted, #8a919d) 48%, transparent);
+}
+@media (max-width: 640px) {
+  .message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content {
+    height: 88px !important;
+    max-height: 88px !important;
+  }
+}
 .reasoning-title { color: var(--chatui-accent) !important; }
 .content img,
 .markdown-body img { border-color: var(--chatui-border) !important; background: var(--chatui-surface) !important; }
@@ -384,315 +407,593 @@ body,
 }
 
 
-/* Intent waiting surface: compact one-line timeline with a five-row viewport.
-   A generated-image bubble shrink-wraps to its image, so keep the bubble at
-   column width while the live progress card is present. */
-.message.assistant .bubble:has(.agent-live-trace){
-  width:100%!important;
-  max-width:100%!important;
+/* Live agent process: a spacious, continuous timeline. */
+.message.assistant .bubble:has(.agent-live-trace) {
+  width: 100% !important;
+  max-width: 100% !important;
 }
-.agent-live-trace{
-  width:100%;
-  max-width:100%;
-  min-width:0;
-  margin:0 0 12px;
+.agent-live-trace {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0 0 8px;
 }
-.agent-live-trace>.intent-reasoning-trace,
-.agent-live-trace>.intent-waiting-surface{
-  margin:0;
+.agent-live-trace > .intent-reasoning-trace,
+.agent-live-trace > .intent-waiting-surface {
+  margin: 0;
 }
+
 .intent-reasoning-trace,
-.intent-waiting-surface{
-  --intent-reasoning-row-height:36px;
-  --intent-reasoning-success:var(--chatui-success, #22c55e);
-  --intent-reasoning-rail:color-mix(in srgb, var(--chatui-muted, #8a919d) 34%, transparent);
-  --intent-reasoning-current-bg:color-mix(in srgb, var(--chatui-muted, #8a919d) 6%, transparent);
-  width:100%;
-  box-sizing:border-box;
-  margin:0 0 14px;
-  padding:0;
-  border:1px solid var(--chatui-border, #dbe4f0);
-  border-radius:14px;
-  background:var(--chatui-surface-subtle, #f8fafc);
-  color:var(--chatui-muted-strong, #526275);
-  overflow:hidden;
-  font-size:13px;
-  line-height:1.35;
-  box-shadow:0 1px 2px rgba(15,23,42,.035);
+.intent-waiting-surface {
+  --intent-reasoning-row-height: 40px;
+  --intent-reasoning-accent: var(--skin-accent, var(--chatui-accent, #4d6bfe));
+  --intent-reasoning-success: var(--skin-success, #10b981);
+  --intent-reasoning-danger: var(--skin-danger, #c0504a);
+  --intent-reasoning-text: var(--skin-text, var(--chatui-text, #1f2329));
+  --intent-reasoning-muted: var(--skin-muted, var(--chatui-muted, #8a919d));
+  --intent-reasoning-muted-strong: var(--skin-muted-strong, var(--chatui-muted-strong, #68717f));
+  --intent-reasoning-border: var(--skin-border, var(--chatui-border, #e5e8ee));
+  --intent-reasoning-surface: var(--skin-surface-soft, var(--chatui-surface-soft, #fbfcfe));
+  --intent-reasoning-rail: color-mix(in srgb, var(--intent-reasoning-muted) 40%, transparent);
+  --intent-reasoning-current-bg: color-mix(in srgb, var(--intent-reasoning-accent) 3%, transparent);
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 12px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--intent-reasoning-border) 80%, transparent);
+  border-radius: 14px;
+  background: var(--intent-reasoning-surface);
+  color: var(--intent-reasoning-text);
+  box-shadow: 0 3px 14px rgba(15, 23, 42, .035);
+  font-size: 13px;
+  line-height: 1.4;
 }
-.intent-reasoning-trace>summary,
-.intent-waiting-surface>summary{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:10px;
-  min-height:36px;
-  padding:5px 12px;
-  cursor:pointer;
-  list-style:none;
-  user-select:none;
-  background:var(--chatui-surface-subtle, #f8fafc);
+.intent-reasoning-trace > summary,
+.intent-waiting-surface > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--intent-reasoning-text);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
 }
-.intent-reasoning-trace>summary::-webkit-details-marker,
-.intent-waiting-surface>summary::-webkit-details-marker{display:none}
-.intent-reasoning-current{
-  display:flex;
-  align-items:center;
-  flex:1 1 auto;
-  min-width:0;
+.intent-reasoning-trace[open] > summary,
+.intent-waiting-surface[open] > summary {
+  border-bottom: 1px solid color-mix(in srgb, var(--intent-reasoning-border) 62%, transparent);
 }
-.intent-reasoning-heading{
-  display:inline-flex;
-  align-items:center;
-  gap:8px;
-  min-width:0;
+.intent-reasoning-trace > summary::-webkit-details-marker,
+.intent-waiting-surface > summary::-webkit-details-marker {
+  display: none;
 }
-.intent-reasoning-icon{
-  width:19px;
-  height:19px;
-  flex:0 0 auto;
-  color:var(--chatui-muted-strong, #526275);
-  fill:none;
-  stroke:currentColor;
-  stroke-width:1.7;
-  stroke-linecap:round;
-  stroke-linejoin:round;
+.intent-reasoning-trace > summary::marker,
+.intent-waiting-surface > summary::marker {
+  content: '';
 }
-.intent-reasoning-title{
-  display:inline-flex;
-  align-items:center;
-  gap:2px;
-  min-width:0;
-  color:var(--chatui-text, #1f2329);
-  font-size:14px;
-  font-weight:700;
-  line-height:1.35;
-  overflow-wrap:anywhere;
+.intent-reasoning-trace > summary:hover,
+.intent-waiting-surface > summary:hover {
+  background: color-mix(in srgb, var(--intent-reasoning-muted) 3.5%, transparent);
 }
+.intent-reasoning-trace > summary:focus-visible,
+.intent-waiting-surface > summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--intent-reasoning-accent) 42%, transparent);
+  outline-offset: -2px;
+}
+.intent-reasoning-current {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.intent-reasoning-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.intent-reasoning-status-dot {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--intent-reasoning-success);
+}
+.intent-reasoning-status-dot::before {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg, currentColor 0deg 22deg, transparent 22deg 45deg);
+  -webkit-mask: radial-gradient(circle, transparent 0 6px, #000 6.5px);
+  mask: radial-gradient(circle, transparent 0 6px, #000 6.5px);
+  animation: intentReasoningSpin 3s linear infinite;
+}
+.intent-reasoning-status-dot::after {
+  content: '';
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .3;
+}
+.intent-reasoning-trace.is-ready .intent-reasoning-status-dot,
+.intent-reasoning-trace.is-failed .intent-reasoning-status-dot,
+.intent-reasoning-trace.is-cancelled .intent-reasoning-status-dot {
+  border: 1px solid transparent;
+  color: #fff;
+}
+.intent-reasoning-trace.is-ready .intent-reasoning-status-dot {
+  background: var(--intent-reasoning-success);
+}
+.intent-reasoning-trace.is-failed .intent-reasoning-status-dot {
+  background: var(--intent-reasoning-danger);
+}
+.intent-reasoning-trace.is-cancelled .intent-reasoning-status-dot {
+  border-color: color-mix(in srgb, var(--intent-reasoning-muted) 45%, transparent);
+  background: color-mix(in srgb, var(--intent-reasoning-muted) 8%, transparent);
+  color: var(--intent-reasoning-muted);
+}
+.intent-reasoning-trace.is-ready .intent-reasoning-status-dot::before,
+.intent-reasoning-trace.is-failed .intent-reasoning-status-dot::before,
+.intent-reasoning-trace.is-cancelled .intent-reasoning-status-dot::before {
+  display: none;
+}
+.intent-reasoning-trace.is-ready .intent-reasoning-status-dot::after {
+  content: '✓';
+  width: auto;
+  height: auto;
+  background: transparent;
+  opacity: 1;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+}
+.intent-reasoning-trace.is-failed .intent-reasoning-status-dot::after {
+  content: '!';
+  width: auto;
+  height: auto;
+  background: transparent;
+  opacity: 1;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+.intent-reasoning-trace.is-cancelled .intent-reasoning-status-dot::after {
+  content: '–';
+  width: auto;
+  height: auto;
+  background: transparent;
+  opacity: 1;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.intent-reasoning-title {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--intent-reasoning-text);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.intent-reasoning-title::after,
 .intent-reasoning-title.is-current-status::after,
 .intent-reasoning-trace.is-running .intent-reasoning-title::after,
-.intent-waiting-surface.is-running .intent-reasoning-title::after{
-  content:'...';
-  display:inline-block;
-  width:1.05em;
-  overflow:hidden;
-  vertical-align:bottom;
-  white-space:nowrap;
-  animation:intentReasoningEllipsis 1.2s steps(4,end) infinite;
+.intent-waiting-surface.is-running .intent-reasoning-title::after {
+  content: none !important;
+  display: none !important;
+  animation: none !important;
 }
-@keyframes intentReasoningEllipsis{
-  0%,20%{width:0}
-  45%,65%{width:.45em}
-  90%,100%{width:1.05em}
+.intent-reasoning-progress {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--intent-reasoning-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.intent-reasoning-progress{
-  flex:0 0 auto;
-  padding:2px 9px;
-  border-radius:999px;
-  background:color-mix(in srgb, var(--chatui-muted, #8a919d) 10%, transparent);
-  color:var(--chatui-muted-strong, #68717f);
-  font-size:11px;
-  font-weight:650;
-  line-height:1.35;
-  white-space:nowrap;
+.intent-reasoning-trace > summary::after,
+.intent-waiting-surface > summary::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  margin: -2px 1px 0 1px;
+  border-right: 1.5px solid var(--intent-reasoning-muted-strong);
+  border-bottom: 1.5px solid var(--intent-reasoning-muted-strong);
+  opacity: .68;
+  transform: rotate(45deg);
+  transition: transform .16s ease, opacity .16s ease;
 }
-.intent-reasoning-progress-text{
-  margin:0;
-  padding:9px 12px;
-  border-top:1px solid var(--chatui-border, #e2e8f0);
-  color:var(--chatui-text, #1f2329);
-  font-size:13px;
-  line-height:1.55;
-  white-space:pre-wrap;
-  overflow-wrap:anywhere;
-  max-height:150px;
-  overflow-y:auto;
-  overscroll-behavior:contain;
-  scrollbar-width:thin;
-  scrollbar-color:color-mix(in srgb, var(--chatui-muted, #8a919d) 50%, transparent) transparent;
+.intent-reasoning-trace[open] > summary::after,
+.intent-waiting-surface[open] > summary::after {
+  transform: rotate(225deg);
+  opacity: .82;
 }
-.intent-reasoning-progress-text:empty{display:none}
-.intent-reasoning-steps{
-  margin:0;
-  max-height:calc(var(--intent-reasoning-row-height) * 5 + 12px);
-  padding:3px 10px 6px;
-  overflow-y:auto;
-  overscroll-behavior:contain;
-  border-top:1px solid var(--chatui-border, #e2e8f0);
-  list-style:none;
-  scrollbar-width:thin;
-  scrollbar-color:color-mix(in srgb, var(--chatui-muted, #8a919d) 50%, transparent) transparent;
+.intent-reasoning-progress-text {
+  margin: 0;
+  box-sizing: border-box;
+  height: 36px;
+  max-height: 36px;
+  padding: 6px 14px 0 46px;
+  border: 0;
+  color: var(--intent-reasoning-muted-strong);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--intent-reasoning-muted) 44%, transparent) transparent;
 }
-.intent-reasoning-steps:focus-visible{
-  outline:2px solid color-mix(in srgb, var(--chatui-accent, #4d6bfe) 36%, transparent);
-  outline-offset:-2px;
+.intent-reasoning-progress-text:empty {
+  display: none;
 }
-.intent-reasoning-steps::-webkit-scrollbar{width:6px}
-.intent-reasoning-steps::-webkit-scrollbar-track{background:transparent}
-.intent-reasoning-steps::-webkit-scrollbar-thumb{
-  border-radius:999px;
-  background:color-mix(in srgb, var(--chatui-muted, #8a919d) 46%, transparent);
+.intent-reasoning-steps {
+  position: relative;
+  margin: 0;
+  max-height: calc(var(--intent-reasoning-row-height) * 5 + 12px);
+  padding: 6px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  list-style: none;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--intent-reasoning-muted) 44%, transparent) transparent;
 }
-.intent-reasoning-progress-text + .intent-reasoning-steps{border-top:0}
-.intent-reasoning-progress-text + .intent-reasoning-steps:empty{display:none}
-.intent-reasoning-step{
-  --intent-reasoning-rail-x:19px;
-  position:relative;
-  display:grid!important;
-  grid-template-columns:22px minmax(0,1fr)!important;
-  align-items:center!important;
-  column-gap:10px!important;
-  min-height:var(--intent-reasoning-row-height);
-  box-sizing:border-box;
-  margin:0!important;
-  padding:2px 8px!important;
-  border-radius:8px;
-  list-style:none!important;
+.intent-reasoning-progress-text + .intent-reasoning-steps {
+  padding-top: 2px;
 }
-.intent-reasoning-step.is-current{background:var(--intent-reasoning-current-bg)}
-.intent-reasoning-step::before,
-.intent-reasoning-step::after{
-  content:'';
-  position:absolute;
-  left:var(--intent-reasoning-rail-x);
-  z-index:0;
-  width:2px;
-  border-radius:999px;
-  background:var(--intent-reasoning-rail);
-  transform:translateX(-50%);
-  pointer-events:none;
+.intent-reasoning-steps.is-scrollable {
+  overflow-y: scroll;
 }
-.intent-reasoning-step::before{top:0;bottom:50%}
-.intent-reasoning-step::after{top:50%;bottom:0}
-.intent-reasoning-step:first-child::before,
-.intent-reasoning-step:last-child::after{display:none}
-.intent-reasoning-marker{
-  position:relative;
-  z-index:1;
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-  justify-self:center;
-  width:22px!important;
-  height:22px;
-  border-radius:50%;
-  background:var(--intent-reasoning-success, #22c55e);
-  color:#fff;
-  font-size:12px;
-  font-weight:800;
-  line-height:1;
+.intent-reasoning-steps:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--intent-reasoning-accent) 36%, transparent);
+  outline-offset: -2px;
 }
-.intent-reasoning-step.is-failed .intent-reasoning-marker{background:var(--chatui-danger, #dc2626)}
-.intent-reasoning-marker.is-running{
-  background:color-mix(in srgb, var(--intent-reasoning-success, #22c55e) 16%, var(--chatui-surface, #fff));
-  box-shadow:0 0 0 1px color-mix(in srgb, var(--intent-reasoning-success, #22c55e) 24%, transparent);
-  color:transparent;
+.intent-reasoning-steps::-webkit-scrollbar {
+  width: 6px;
 }
-.intent-reasoning-marker.is-running .intent-reasoning-pulse{
-  display:block;
-  width:9px;
-  height:9px;
-  border-radius:50%;
-  background:var(--intent-reasoning-success, #22c55e);
-  animation:intentReasoningBreathing 1.2s ease-in-out infinite;
+.intent-reasoning-steps::-webkit-scrollbar-track {
+  background: transparent;
 }
-@keyframes intentReasoningBreathing{
-  0%,100%{opacity:.55;transform:scale(.82)}
-  50%{opacity:1;transform:scale(1)}
+.intent-reasoning-steps::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--intent-reasoning-muted) 54%, transparent);
 }
-.intent-reasoning-step-content{
-  display:flex!important;
-  flex-direction:row!important;
-  flex-wrap:nowrap!important;
-  align-items:center;
-  gap:8px;
-  width:100%;
-  min-width:0;
-  overflow:hidden;
+.intent-reasoning-step {
+  --intent-reasoning-rail-x: 18px;
+  position: relative;
+  display: grid !important;
+  grid-template-columns: 20px minmax(0, 1fr) !important;
+  align-items: center !important;
+  column-gap: 10px !important;
+  min-height: var(--intent-reasoning-row-height);
+  box-sizing: border-box;
+  margin: 0 -8px !important;
+  padding: 4px 8px !important;
+  border-radius: 10px;
 }
-.intent-reasoning-step-status{
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-  flex:0 0 auto;
-  min-width:46px;
-  height:20px;
-  padding:0 8px;
-  box-sizing:border-box;
-  border-radius:999px;
-  background:color-mix(in srgb, var(--chatui-muted, #8a919d) 10%, transparent);
-  color:var(--chatui-muted-strong, #526275);
-  font-size:11px;
-  font-weight:650;
-  line-height:1;
-  white-space:nowrap;
+.intent-reasoning-step.is-current {
+  background: var(--intent-reasoning-current-bg);
 }
-.intent-reasoning-step-status.is-completed{
-  background:color-mix(in srgb, var(--intent-reasoning-success, #22c55e) 9%, transparent);
-  color:color-mix(in srgb, var(--intent-reasoning-success, #16a34a) 68%, var(--chatui-text, #1f2329));
+.intent-reasoning-step::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--intent-reasoning-rail-x);
+  z-index: 1;
+  width: 1px;
+  transform: translateX(-50%);
+  background-image: repeating-linear-gradient(to bottom, var(--intent-reasoning-rail) 0 3px, transparent 3px 7px);
+  pointer-events: none;
 }
-.intent-reasoning-step-status.is-running{
-  background:color-mix(in srgb, var(--chatui-accent, #4d6bfe) 9%, transparent);
-  color:color-mix(in srgb, var(--chatui-accent, #4d6bfe) 78%, var(--chatui-text, #1f2329));
+.intent-reasoning-step:first-child::before {
+  top: 50%;
 }
-.intent-reasoning-step-status.is-failed{
-  background:color-mix(in srgb, var(--chatui-danger, #dc2626) 9%, transparent);
-  color:var(--chatui-danger, #b91c1c);
+.intent-reasoning-step:last-child::before {
+  bottom: 50%;
 }
-.intent-reasoning-step-divider{
-  flex:0 0 auto;
-  width:1px;
-  height:15px;
-  background:color-mix(in srgb, var(--chatui-muted, #8a919d) 28%, transparent);
+.intent-reasoning-step:only-child::before {
+  display: none;
 }
-.intent-reasoning-step-title{
-  flex:0 0 auto;
-  max-width:100%;
-  min-width:0;
-  color:var(--chatui-text, #1f2329);
-  font-size:13px;
-  font-weight:700;
-  line-height:1.3;
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
+.intent-reasoning-marker {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  width: 20px !important;
+  height: 20px;
+  box-sizing: border-box;
+  border: 1px solid var(--intent-reasoning-success);
+  border-radius: 50%;
+  background: var(--intent-reasoning-success);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 850;
+  line-height: 1;
 }
-.intent-reasoning-step-title:not(:last-child){max-width:42%}
-.intent-reasoning-step.is-failed .intent-reasoning-step-title{color:var(--chatui-danger, #b91c1c)}
-.intent-reasoning-step-detail{
-  flex:1 1 auto;
-  min-width:0;
-  margin-left:auto;
-  color:var(--chatui-muted-strong, #68717f);
-  font-size:11.5px;
-  line-height:1.3;
-  text-align:right;
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
+.intent-reasoning-marker.is-failed {
+  border-color: var(--intent-reasoning-danger);
+  background: var(--intent-reasoning-danger);
+  color: #fff;
 }
-@media (max-width:640px){
+.intent-reasoning-marker.is-pending {
+  border: 1.5px dashed color-mix(in srgb, var(--intent-reasoning-muted) 58%, transparent);
+  background: var(--intent-reasoning-surface);
+  color: transparent;
+}
+.intent-reasoning-marker.is-running {
+  border-color: color-mix(in srgb, var(--intent-reasoning-accent) 24%, var(--intent-reasoning-border));
+  background: var(--intent-reasoning-surface);
+  color: transparent;
+}
+.intent-reasoning-marker.is-running::before {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg, var(--intent-reasoning-accent) 0deg 22deg, transparent 22deg 45deg);
+  -webkit-mask: radial-gradient(circle, transparent 0 6px, #000 6.5px);
+  mask: radial-gradient(circle, transparent 0 6px, #000 6.5px);
+  animation: intentReasoningSpin 2.6s linear infinite;
+}
+.intent-reasoning-marker.is-running .intent-reasoning-pulse {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--intent-reasoning-accent) 24%, transparent);
+}
+.intent-reasoning-step-content {
+  position: relative;
+  z-index: 2;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.intent-reasoning-step-main {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 1px 6px;
+  min-width: 0;
+}
+.intent-reasoning-step-status {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: auto;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--intent-reasoning-muted) 8%, transparent);
+  color: var(--intent-reasoning-muted-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.intent-reasoning-step-status.is-completed {
+  background: color-mix(in srgb, var(--intent-reasoning-success) 12%, transparent);
+  color: color-mix(in srgb, var(--intent-reasoning-success) 72%, var(--intent-reasoning-text));
+}
+.intent-reasoning-step-status.is-running {
+  background: color-mix(in srgb, var(--intent-reasoning-accent) 12%, transparent);
+  color: var(--intent-reasoning-accent);
+}
+.intent-reasoning-step-status.is-failed {
+  background: color-mix(in srgb, var(--intent-reasoning-danger) 11%, transparent);
+  color: var(--intent-reasoning-danger);
+}
+.intent-reasoning-step-status.is-pending {
+  background: color-mix(in srgb, var(--intent-reasoning-muted) 8%, transparent);
+  color: var(--intent-reasoning-muted-strong);
+}
+.intent-reasoning-step-title {
+  min-width: 0;
+  color: var(--intent-reasoning-text);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.45;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+.intent-reasoning-step.is-failed .intent-reasoning-step-title {
+  color: color-mix(in srgb, var(--intent-reasoning-danger) 72%, var(--intent-reasoning-text));
+}
+.intent-reasoning-step-detail {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  color: var(--intent-reasoning-muted-strong);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+.intent-reasoning-step-detail::before {
+  content: '';
+  display: inline-block;
+  width: 3px;
+  height: 3px;
+  margin: 0 7px 3px 0;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .42;
+}
+
+/* Pending feedback is a quiet status line, not a capsule. */
+.pending-feedback,
+html[data-skin] .pending-feedback {
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 3px 0;
+  gap: 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--skin-muted-strong, var(--chatui-muted-strong, #68717f));
+  font-size: 13px;
+  line-height: 1.55;
+}
+.pending-feedback-multiline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 0;
+}
+.pending-feedback-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.pending-feedback .pending-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pending-feedback .pending-dots {
+  display: none !important;
+}
+.pending-feedback .pending-orb {
+  width: 7px !important;
+  height: 7px !important;
+  flex-basis: 7px !important;
+  background: var(--skin-accent, var(--chatui-accent, #4d6bfe));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--skin-accent, var(--chatui-accent, #4d6bfe)) 12%, transparent);
+  animation-duration: 1.6s !important;
+}
+
+@keyframes intentReasoningStatusPulse {
+  0%, 100% { opacity: .58; transform: scale(.94); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+@keyframes intentReasoningSpin {
+  to { transform: rotate(360deg); }
+}
+@keyframes intentReasoningBreathing {
+  0%, 100% { opacity: .58; transform: scale(.86); }
+  50% { opacity: 1; transform: scale(1); }
+}
+@keyframes intentReasoningEllipsis {
+  0%, 20% { width: 0; }
+  45%, 65% { width: .45em; }
+  90%, 100% { width: 1.05em; }
+}
+
+@media (max-width: 640px) {
   .intent-reasoning-trace,
-  .intent-waiting-surface{--intent-reasoning-row-height:38px}
-  .intent-reasoning-trace>summary,
-  .intent-waiting-surface>summary{min-height:34px;padding:4px 10px}
-  .intent-reasoning-steps{padding:2px 6px 5px}
-  .intent-reasoning-step{--intent-reasoning-rail-x:17px;column-gap:9px!important;padding:2px 6px!important}
-  .intent-reasoning-step-content{gap:6px}
-  .intent-reasoning-step-status{min-width:0;height:19px;padding:0 6px;font-size:10.5px}
-  .intent-reasoning-step-title{font-size:12.5px}
-  .intent-reasoning-step-title:not(:last-child){max-width:38%}
-  .intent-reasoning-step-detail{font-size:11px}
-  .intent-reasoning-progress{padding:2px 8px}
+  .intent-waiting-surface {
+    --intent-reasoning-row-height: 40px;
+  }
+  .intent-reasoning-trace > summary,
+  .intent-waiting-surface > summary {
+    min-height: 50px;
+    padding: 11px 12px;
+  }
+  .intent-reasoning-heading {
+    gap: 9px;
+  }
+  .intent-reasoning-title {
+    font-size: 13.5px;
+  }
+  .intent-reasoning-progress-text {
+    height: 34px;
+    max-height: 34px;
+    padding: 5px 12px 0 39px;
+  }
+  .intent-reasoning-steps {
+    padding: 6px 12px;
+  }
+  .intent-reasoning-progress-text + .intent-reasoning-steps {
+    padding-top: 2px;
+  }
+  .intent-reasoning-step {
+    --intent-reasoning-rail-x: 16px;
+    grid-template-columns: 20px minmax(0, 1fr) !important;
+    column-gap: 9px !important;
+    padding: 4px 6px !important;
+  }
+  .intent-reasoning-step-content {
+    gap: 8px;
+  }
+  .intent-reasoning-step-title {
+    font-size: 12.5px;
+  }
+  .intent-reasoning-step-detail {
+    flex-basis: 180px;
+    font-size: 11.5px;
+  }
+  .intent-reasoning-step-status {
+    padding: 3px 8px;
+    font-size: 10.5px;
+  }
+  .intent-reasoning-progress {
+    font-size: 11px;
+  }
 }
-@media (max-width:420px){
-  .intent-reasoning-step-status,
-  .intent-reasoning-step-divider{display:none}
-  .intent-reasoning-step-title:not(:last-child){max-width:42%}
+@media (max-width: 420px) {
+  .intent-reasoning-title {
+    font-size: 13px;
+  }
+  .intent-reasoning-step-title {
+    font-size: 12px;
+  }
+  .intent-reasoning-step-detail {
+    flex-basis: 100%;
+    font-size: 11px;
+  }
+  .intent-reasoning-step-status {
+    font-size: 10px;
+  }
 }
-@media (prefers-reduced-motion:reduce){
-  .intent-reasoning-marker.is-running .intent-reasoning-pulse{animation:none}
-  .intent-reasoning-title.is-current-status::after,
+@media (prefers-reduced-motion: reduce) {
+  .intent-reasoning-status-dot::before,
+  .intent-reasoning-marker.is-running::before,
   .intent-reasoning-trace.is-running .intent-reasoning-title::after,
-  .intent-waiting-surface.is-running .intent-reasoning-title::after{animation:none}
+  .intent-waiting-surface.is-running .intent-reasoning-title::after,
+  .pending-feedback .pending-orb {
+    animation: none !important;
+  }
 }

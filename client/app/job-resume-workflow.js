@@ -507,13 +507,6 @@
               : normalizeImageContextForStorage(s.imageContext || {}),
               resultImageContextText = JSON.stringify(resultImageContext);
             if (
-              (a &&
-                (d.html = d.html.replace(
-                  "生成完成",
-                  s.imageContext?.usePreviousImage
-                    ? "基于上一张图修改完成"
-                    : "图片修改完成",
-                )),
               updateSessionDisplayItem(e, i, "assistant", d.html, {
                 html: !0,
                 rawText: `${d.raw}
@@ -522,7 +515,7 @@
                 pending: !1,
                 imageContext: resultImageContextText,
               }),
-              e === state.activeSessionId)
+              e === state.activeSessionId
             ) {
               const e = findMessageNodeByDisplayItem(i);
               e &&

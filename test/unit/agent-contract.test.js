@@ -205,8 +205,23 @@ function testAgentContractSupportsExplicitTextResetEvent() {
   );
 }
 
+function testAgentContractSupportsBackendDefaultMcpSelection() {
+  const normalized = contract.normalizeAgentRunRequest(baseRequest({
+    capabilities: {
+      webSearch: false,
+      images: true,
+      mcp: { enabled: true, selectionMode: 'default', allowedToolIds: [], clientTokens: {} },
+    },
+  }));
+  assert.ok(normalized);
+  assert.strictEqual(normalized.capabilities.mcp.enabled, true);
+  assert.strictEqual(normalized.capabilities.mcp.selectionMode, 'default');
+  assert.deepStrictEqual(normalized.capabilities.mcp.allowedToolIds, []);
+}
+
 module.exports = [
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
+  testAgentContractSupportsBackendDefaultMcpSelection,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,
   testAgentContractValidatesToolDescriptorAndProviderTools,
   testAgentContractSupportsExplicitTextResetEvent,

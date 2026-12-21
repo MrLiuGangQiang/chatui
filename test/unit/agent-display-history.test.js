@@ -7,7 +7,7 @@ const messageRecords = require('../../client/app/message-records');
 const jobWorkflow = require('../../client/app/job-workflow');
 const sessionPersistence = require('../../client/app/session-persistence');
 
-function makeDisplayFixture({ item, node, activeAgentJob, pendingItems = null }) {
+function makeDisplayFixture({ item, node, activeAgentJob, pendingItems = null, run = { stopped: false }, completedForResponse = false }) {
   const session = {
     id: 'session-agent-display',
     messages: [{ id: 'user-1', role: 'user', content: '请处理', rawText: '请处理', messageIndex: '0' }],
@@ -31,10 +31,10 @@ function makeDisplayFixture({ item, node, activeAgentJob, pendingItems = null })
     loadAgentJob: () => activeAgentJob,
     loadPendingSubmit: () => null,
     isSessionBusy: () => true,
-    getActiveRun: () => ({ stopped: false }),
+    getActiveRun: () => run,
     isImagePendingDisplayItem: () => false,
     isChatStatusText: formatting.isChatStatusText,
-    sessionHasCompletedAssistantForResponse: () => false,
+    sessionHasCompletedAssistantForResponse: () => completedForResponse,
     clearChatJob: id => calls.cleared.push(id),
     compactDisplayItems: items => items,
     persistSessionDisplay: () => { calls.persisted += 1; },
@@ -62,6 +62,10 @@ function makeDisplayFixture({ item, node, activeAgentJob, pendingItems = null })
       target.dataset.rawText = options.rawText || '';
     },
     updateReasoning: () => {},
+    dismissIntentReasoningTrace: target => {
+      target.querySelector?.('.intent-reasoning-trace')?.remove();
+      return true;
+    },
     reconcileMessageActions: () => {},
     readMessageMetaText: () => '',
     addMessage: () => null,
@@ -116,6 +120,37 @@ function testAgentPendingProjectionUsesSafeStatusAndKeepsTrace() {
   assert.strictEqual(node.dataset.outputStarted, undefined);
   assert.ok(!fixture.calls.updated.some(call => String(call.value || call.html || '').includes('已等待')));
   assert.ok(fixture.calls.scrolled.includes(node), 'restored pending traces must reveal the current step');
+}
+
+function testLiveAgentRunKeepsPendingProjectionWhenCompletionHeuristicIsStale() {
+  const item = {
+    id: 'display-agent-live',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    reasoningText: '',
+    keepReasoning: false,
+    pending: '1',
+    responseIndex: '1',
+    jobId: 'agentjob-live',
+    outputStarted: false,
+  };
+  const fixture = makeDisplayFixture({
+    item,
+    activeAgentJob: null,
+    run: { stopped: false, jobIds: new Set(['agent:agentjob-live']) },
+    completedForResponse: true,
+    pendingItems: [item],
+  });
+
+  fixture.workflow.restorePendingDisplayItems(fixture.session, [item]);
+
+  assert.strictEqual(
+    fixture.session.display.length,
+    1,
+    'an active run must retain its owned pending projection even when a stale completion heuristic says the response is complete',
+  );
+  assert.strictEqual(fixture.session.display[0].jobId, item.jobId, 'the live run identity must remain bound to the pending projection');
 }
 
 function testAgentPendingProjectionStartsWithSafeWaitingStatus() {
@@ -307,6 +342,7 @@ function testAgentDisplayOnlyJobIdentitySupportsRecovery() {
 module.exports = [
   testAgentDisplayOnlyJobIdentitySupportsRecovery,
   testAgentPendingProjectionUsesSafeStatusAndKeepsTrace,
+  testLiveAgentRunKeepsPendingProjectionWhenCompletionHeuristicIsStale,
   testAgentPendingProjectionStartsWithSafeWaitingStatus,
   testAgentTextRendersBeforePersistedImageResult,
   testAgentProcessSummaryIsStrippedFromPersistedAssistantHtml,

@@ -1098,7 +1098,7 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
   assert.strictEqual(result.ok, true);
   assert.ok(observed.afterReasoning.panel, 'the first reasoning delta must render the thinking panel while the job is still running');
   assert.strictEqual(observed.afterReasoning.collapsed, '0', 'live reasoning must remain expanded while reasoning streams');
-  assert.strictEqual(observed.afterReasoning.trace, null, 'the first reasoning delta must dismiss the initial waiting trace');
+  assert.ok(observed.afterReasoning.trace, 'reasoning deltas must not dismiss the live waiting trace');
   assert.strictEqual(observed.afterReasoning.pending, null, 'the first reasoning delta must clear pending feedback');
   assert.strictEqual(observed.afterText.samePanel, true, 'the reasoning panel node must survive answer streaming');
   assert.strictEqual(observed.afterText.done, true, 'reasoning must be marked done when the answer starts');
@@ -2758,9 +2758,116 @@ async function testAgentArtifactFailureIsNotRetriedOnProgressSnapshots() {
   assert.strictEqual(artifactFetches, 1, 'a failed artifact lease must not be retried on every progress snapshot');
 }
 
+async function testAgentRequestDefersMcpDirectoryLoadingToBackend() {
+  let ensureLoadedCalls = 0;
+  const fixture = makeFixture({
+    deps: {
+      pluginWorkflow: {
+        shouldPrefetchForAgent: () => true,
+        hasExplicitToolSelection: () => false,
+        ensureLoaded: async () => {
+          ensureLoadedCalls += 1;
+          throw new Error('frontend must not load the MCP directory for an Agent request');
+        },
+      },
+      pluginService: {
+        clientTokens: () => ({ 'mcp-auth': 'user-token' }),
+      },
+    },
+  });
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '处理任务',
+    currentUserMessageIndex: 0,
+  });
+
+  assert.strictEqual(ensureLoadedCalls, 0, 'Agent submission must defer MCP catalog loading to the backend');
+  assert.deepStrictEqual(prepared.request.capabilities.mcp, {
+    enabled: true,
+    allowedToolIds: [],
+    selectionMode: 'default',
+    clientTokens: { 'mcp-auth': 'user-token' },
+  });
+}
+
+async function testResumeAgentJobPrefersNewerLiveTraceOverStaleSnapshot() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const liveItem = {
+    id: 'display-newer-trace',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: 'agentjob-newer-trace',
+    outputStarted: false,
+    agentTrace: {
+      schema_version: 'agent_trace.v1',
+      status: 'running',
+      title: '正在准备请求',
+      updatedAt: 200,
+      steps: [
+        { id: 'understand', stage: 'understand', status: 'completed', summary: '理解需求' },
+        { id: 'select', stage: 'select_capability', status: 'running', capability: 'mcp', summary: '选择工具' },
+      ],
+    },
+  };
+  const session = {
+    id: 'session-newer-trace',
+    messages: [{ id: 'user-newer-trace', role: 'user', content: '处理任务', rawText: '处理任务', messageIndex: '0' }],
+    display: [liveItem],
+  };
+  const fixture = makeFixture({ session, liveItem, node });
+  fixture.calls.persistedStorage.set(session.id, {
+    id: liveItem.jobId,
+    kind: 'agent',
+    prompt: '处理任务',
+    startedAt: Date.now() - 2000,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    submissionId: 'submit-newer-trace',
+    agentTrace: {
+      schema_version: 'agent_trace.v1',
+      status: 'running',
+      title: '正在理解你的需求',
+      updatedAt: 100,
+      steps: [{ id: 'understand', stage: 'understand', status: 'running', summary: '理解需求' }],
+    },
+  });
+  fixture.state.activeRuns.clear();
+  let releaseJob;
+  const jobGate = new Promise(resolve => { releaseJob = resolve; });
+  fixture.deps.getAgentJob = async () => {
+    await jobGate;
+    return {
+      id: liveItem.jobId,
+      status: 'done',
+      agentTrace: { ...liveItem.agentTrace, status: 'ready', updatedAt: 300, steps: liveItem.agentTrace.steps.map(step => ({ ...step, status: 'completed' })) },
+      data: { choices: [{ message: { content: '完成' } }] },
+      metrics: { durationMs: 20 },
+    };
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const resumePromise = workflow.resumeAgentJob(session.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(liveItem.agentTrace.updatedAt, 200, 'the newer in-memory trace must win during resume');
+  const trace = node.querySelector('.agent-live-trace .intent-reasoning-trace');
+  assert.ok(trace, 'resume must render the current live trace before the server poll completes');
+  assert.strictEqual(trace.dataset.stepCount, '2', 'a stale snapshot must not reset a running Agent to its first step');
+
+  releaseJob();
+  const result = await resumePromise;
+  assert.strictEqual(result.ok, true);
+  dom.window.close();
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
+  testAgentRequestDefersMcpDirectoryLoadingToBackend,
   testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride,
   testBuildAgentRequestKeepsMoreThanLegacyMcpLimits,
   testBuildAgentRequestNormalizesBearerClientTokens,
@@ -2773,6 +2880,7 @@ module.exports = [
   testAgentLiveImageHostSurvivesTextStreamingAndCompletion,
   testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextStarts,
   testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning,
+  testResumeAgentJobPrefersNewerLiveTraceOverStaleSnapshot,
   testAgentWorkflowNeverResurrectsLiveTraceAfterTextStarts,
   testRunAgentScrollsLongWaitingTraceToCurrentStep,
   testFinalizeArtifactCombinesAgentTextAndImage,

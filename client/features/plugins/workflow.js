@@ -1039,10 +1039,6 @@
       if (explicitSelection && storedSelectedToolIds().length === 0) return false;
       const enabledPreference = storedEnabledIds();
       if (Array.isArray(enabledPreference) && enabledPreference.length === 0) return false;
-      if (loaded) {
-        const available = plugins.filter(isAvailable);
-        if (!available.length) return false;
-      }
       return true;
     }
 

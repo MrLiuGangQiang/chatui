@@ -6,6 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const displayHistory = require('../../client/app/display-history-workflow');
+const formatting = require('../../client/app/formatting');
 
 function testReasoningOnlyPendingItemRestoresAfterRefresh() {
   const dom = new JSDOM('<!doctype html><div id="messages"></div>');
@@ -175,8 +176,275 @@ function testReasoningOnlyRestoreRemovesStaleWaitingStatus() {
   dom.window.close();
 }
 
+function testAgentTraceRestoresWithReasoningAfterSessionSwitch() {
+  const dom = new JSDOM('<!doctype html><div id="messages"></div>');
+  const document = dom.window.document;
+  const session = { id: 'session-agent-switch', messages: [], display: [] };
+  const item = {
+    id: 'display-agent-switch',
+    role: 'assistant',
+    rawText: '',
+    html: '',
+    reasoningText: '正在检查相关单据',
+    keepReasoning: true,
+    pending: '1',
+    jobId: 'agentjob-switch',
+    responseIndex: '1',
+    agentTrace: {
+      schema_version: 'agent_trace.v1',
+      status: 'running',
+      title: '正在处理你的请求',
+      steps: [{ id: 'tool-1', stage: 'execute_capability', status: 'running', capability: 'mcp', summary: '正在查询工单' }],
+    },
+  };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], disposedSessionIds: new Set(), reasoningMode: true },
+    $: id => document.getElementById(id),
+    getActiveSession: () => session,
+    makeDisplayItemId: () => 'display-created',
+    persistSessionDisplay: () => {},
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => ({ id: item.jobId, kind: 'agent', displayItemId: item.id, responseIndex: item.responseIndex }),
+    loadPendingSubmit: () => null,
+    isImagePendingDisplayItem: () => false,
+    addDisplayItemNode: value => {
+      const node = document.createElement('article');
+      node.className = 'message assistant';
+      node.dataset.displayItemId = value.id;
+      node.dataset.responseIndex = value.responseIndex;
+      node.innerHTML = '<div class="bubble"><div class="content"></div></div>';
+      document.getElementById('messages').appendChild(node);
+      return node;
+    },
+    insertMessageNodeAtDisplayPosition: () => {},
+    addMessage: () => null,
+    updateMessage: (node, html, options = {}) => {
+      node.querySelector('.content').innerHTML = String(html || '');
+      node.dataset.rawText = options.rawText || '';
+    },
+    updateMessageContentLight: (node, value, options = {}) => {
+      node.querySelector('.content').textContent = String(value || '');
+      node.dataset.rawText = options.rawText || '';
+    },
+    updateReasoning: (node, value) => {
+      const panel = document.createElement('section');
+      panel.className = 'reasoning-panel';
+      panel.textContent = value;
+      node.querySelector('.bubble').prepend(panel);
+    },
+    dismissIntentReasoningTrace: node => {
+      node.querySelector('.intent-reasoning-trace')?.remove();
+      return true;
+    },
+    reconcileMessageActions: () => {},
+    pendingFeedbackHtml: value => '<div class="pending-feedback">' + value + '</div>',
+    isChatStatusText: () => false,
+    isSessionBusy: () => true,
+    getActiveRun: () => ({ stopped: false, jobIds: new Set(['agent:' + item.jobId]) }),
+    readMessageMetaText: () => '',
+    sessionHasCompletedAssistantForResponse: () => false,
+    clearChatJob: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    compactDisplayItems: items => items,
+    messageRecords: {},
+    renderUserMessageWithAttachments: () => '',
+    downloadAllImagesButtonHtml: '',
+  });
+
+  workflow.restorePendingDisplayItems(session, [item]);
+
+  const node = document.getElementById('messages').querySelector('.message.assistant');
+  assert.ok(node.querySelector('.agent-live-trace'), 'an active agent tool trace must be restored after session switching');
+  assert.ok(node.querySelector('.intent-reasoning-trace'), 'the restored trace must retain its structured waiting panel');
+  assert.ok(node.querySelector('.reasoning-panel'), 'restored reasoning content must remain visible beside the trace');
+  dom.window.close();
+}
+
+function testCompletedAnswerDoesNotRestoreStaleAgentTrace() {
+  const dom = new JSDOM('<!doctype html><div id=messages></div>');
+  const document = dom.window.document;
+  const session = { id: 'session-agent-answer', messages: [], display: [] };
+  const item = {
+    id: 'display-agent-answer',
+    role: 'assistant',
+    rawText: '\u6700\u7ec8\u56de\u7b54\u5df2\u7ecf\u5b8c\u6210',
+    html: '<p>\u6700\u7ec8\u56de\u7b54\u5df2\u7ecf\u5b8c\u6210</p>',
+    pending: '1',
+    jobId: 'agentjob-answer',
+    responseIndex: '1',
+    agentTrace: {
+      schema_version: 'agent_trace.v1',
+      status: 'running',
+      title: '\u6b63\u5728\u5904\u7406\u4f60\u7684\u8bf7\u6c42',
+      steps: [{ id: 'tool-1', stage: 'execute_capability', status: 'done', capability: 'mcp', summary: '\u67e5\u8be2\u5b8c\u6210' }],
+    },
+  };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], disposedSessionIds: new Set(), reasoningMode: true },
+    $: id => document.getElementById(id),
+    getActiveSession: () => session,
+    makeDisplayItemId: () => 'display-created',
+    persistSessionDisplay: () => {},
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => ({ id: item.jobId, kind: 'agent', displayItemId: item.id, responseIndex: item.responseIndex }),
+    loadPendingSubmit: () => null,
+    isImagePendingDisplayItem: () => false,
+    addDisplayItemNode: value => {
+      const node = document.createElement('article');
+      node.className = 'message assistant';
+      node.dataset.displayItemId = value.id;
+      node.dataset.responseIndex = value.responseIndex;
+      node.innerHTML = '<div class=bubble><div class=content></div></div>';
+      document.getElementById('messages').appendChild(node);
+      return node;
+    },
+    insertMessageNodeAtDisplayPosition: () => {},
+    addMessage: () => null,
+    updateMessage: (node, html, options = {}) => {
+      node.querySelector('.content').innerHTML = String(html || '');
+      node.dataset.rawText = options.rawText || '';
+    },
+    updateMessageContentLight: (node, value, options = {}) => {
+      node.querySelector('.content').textContent = String(value || '');
+      node.dataset.rawText = options.rawText || '';
+    },
+    updateReasoning: () => {},
+    dismissIntentReasoningTrace: node => {
+      node.querySelector('.intent-reasoning-trace')?.remove();
+      return true;
+    },
+    reconcileMessageActions: () => {},
+    pendingFeedbackHtml: value => '<div class=pending-feedback>' + value + '</div>',
+    isChatStatusText: formatting.isChatStatusText,
+    isSessionBusy: () => true,
+    getActiveRun: () => ({ stopped: false, jobIds: new Set(['agent:' + item.jobId]) }),
+    readMessageMetaText: () => '',
+    sessionHasCompletedAssistantForResponse: () => false,
+    clearChatJob: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    compactDisplayItems: items => items,
+    messageRecords: {},
+    renderUserMessageWithAttachments: () => '',
+    downloadAllImagesButtonHtml: '',
+  });
+
+  workflow.restorePendingDisplayItems(session, [item]);
+
+  const node = document.getElementById('messages').querySelector('.message.assistant');
+  assert.strictEqual(node.querySelector('.agent-live-trace'), null,
+    'a completed answer must not resurrect an old running agent trace after session switching');
+  dom.window.close();
+}
+
+function testPendingAgentTraceRestoresOnceAtTheLatestStep() {
+  const dom = new JSDOM('<!doctype html><div id=messages></div>');
+  const document = dom.window.document;
+  const session = { id: 'session-agent-latest-trace', messages: [], display: [] };
+  const staleTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在理解你的需求',
+    updatedAt: 100,
+    steps: [{ id: 'understand', stage: 'understand', status: 'completed', summary: '理解需求' }],
+  };
+  const currentTrace = {
+    ...staleTrace,
+    updatedAt: 200,
+    steps: [
+      ...staleTrace.steps,
+      { id: 'prepare', stage: 'prepare', status: 'running', summary: '准备请求' },
+    ],
+  };
+  const item = {
+    id: 'display-agent-latest-trace',
+    role: 'assistant',
+    rawText: '正在处理你的请求 已等待 999 秒',
+    html: formatting.pendingFeedbackHtml('正在处理你的请求') + formatting.intentReasoningHtml(staleTrace).html,
+    pending: '1',
+    jobId: 'agentjob-latest-trace',
+    responseIndex: '1',
+    outputStarted: false,
+    agentTrace: staleTrace,
+  };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], disposedSessionIds: new Set(), reasoningMode: false },
+    $: id => document.getElementById(id),
+    getActiveSession: () => session,
+    makeDisplayItemId: () => 'display-created',
+    persistSessionDisplay: () => {},
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => ({
+      id: item.jobId,
+      kind: 'agent',
+      displayItemId: item.id,
+      responseIndex: item.responseIndex,
+      startedAt: Date.now() - 1000,
+      agentTrace: currentTrace,
+    }),
+    loadPendingSubmit: () => null,
+    isImagePendingDisplayItem: () => false,
+    addDisplayItemNode: value => {
+      const node = document.createElement('article');
+      node.className = 'message assistant';
+      node.dataset.displayItemId = value.id;
+      node.dataset.responseIndex = value.responseIndex;
+      node.innerHTML = '<div class=bubble><div class=content></div></div>';
+      node.querySelector('.content').innerHTML = String(value.html || '');
+      document.getElementById('messages').appendChild(node);
+      return node;
+    },
+    insertMessageNodeAtDisplayPosition: () => {},
+    addMessage: () => null,
+    updateMessage: (node, html, options = {}) => {
+      node.querySelector('.content').innerHTML = String(html || '');
+      node.dataset.rawText = options.rawText || '';
+    },
+    updateMessageContentLight: (node, value, options = {}) => {
+      node.querySelector('.content').textContent = String(value || '');
+      node.dataset.rawText = options.rawText || '';
+    },
+    updateReasoning: () => {},
+    dismissIntentReasoningTrace: node => {
+      node.querySelectorAll('.intent-reasoning-trace').forEach(trace => trace.remove());
+      return true;
+    },
+    reconcileMessageActions: () => {},
+    pendingFeedbackHtml: value => '<div class=pending-feedback>' + value + '</div>',
+    isChatStatusText: formatting.isChatStatusText,
+    isSessionBusy: () => true,
+    getActiveRun: () => ({ stopped: false, jobIds: new Set(['agent:' + item.jobId]) }),
+    readMessageMetaText: () => '',
+    sessionHasCompletedAssistantForResponse: () => false,
+    clearChatJob: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    compactDisplayItems: items => items,
+    messageRecords: {},
+    renderUserMessageWithAttachments: () => '',
+    downloadAllImagesButtonHtml: '',
+  });
+
+  workflow.restorePendingDisplayItems(session, [item]);
+
+  const node = document.getElementById('messages').querySelector('.message.assistant');
+  const traces = [...node.querySelectorAll('.intent-reasoning-trace')];
+  assert.strictEqual(traces.length, 1, 'session switching must render exactly one progress panel');
+  assert.strictEqual(traces[0].dataset.stepCount, '2',
+    'session switching must restore the latest trace instead of the stale first-step HTML');
+  assert.strictEqual(node.querySelector('.pending-feedback'), null,
+    'an active agent trace must replace the stale waiting line');
+  assert.strictEqual(node.dataset.pendingFeedback, undefined,
+    'the restored node must not remain marked as a pending-feedback surface');
+  dom.window.close();
+}
+
 module.exports = [
   testReasoningOnlyPendingItemRestoresAfterRefresh,
   testAppReasoningWrapperAllowsProviderReturnedThinkingWhenModeIsOff,
   testReasoningOnlyRestoreRemovesStaleWaitingStatus,
+  testAgentTraceRestoresWithReasoningAfterSessionSwitch,
+  testCompletedAnswerDoesNotRestoreStaleAgentTrace,
+  testPendingAgentTraceRestoresOnceAtTheLatestStep,
 ];

@@ -62,6 +62,12 @@ function testBuildStreamCheckpointBoundsTextAndOmitsHistory() {
   assert.strictEqual(globalThis.ChatUIStreamCheckpointStore, undefined, 'the service must register through the module registry, not a new browser global');
   const item = longItem('session-a', 'one');
   item.rawText += ' data:image/png;base64,' + 'A'.repeat(3000);
+  item.agentTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'tool-1', stage: 'execute_capability', status: 'running', capability: 'mcp', summary: '正在查询工单' }],
+  };
   const record = storeApi.buildStreamCheckpoint('session-a', [item], { now: 42 });
 
   assert.strictEqual(record.version, 1);
@@ -77,6 +83,8 @@ function testBuildStreamCheckpointBoundsTextAndOmitsHistory() {
   assert.strictEqual(record.items[0].streamCheckpoint.tailOnly, true);
   assert.ok(!record.items[0].rawText.includes('AAAA'), 'bounded cursor text must strip large inline data URLs');
   assert.ok(record.items[0].rawText.includes('[inline-media-omitted]'));
+  assert.deepStrictEqual(record.items[0].agentTrace, item.agentTrace,
+    'stream checkpoints must retain the bounded live agent trace for session switching');
 }
 
 function testMergeStreamCheckpointRestoresCursorIdentityAndTailMarker() {

@@ -410,6 +410,8 @@
     }
     if (!isPlainObject(value)) return null;
     if (value.enabled !== undefined && typeof value.enabled !== 'boolean') return null;
+    const selectionMode = value.selectionMode === undefined ? 'explicit' : String(value.selectionMode).trim();
+    if (!['explicit', 'default'].includes(selectionMode)) return null;
     const rawToolIds = value.allowedToolIds === undefined ? [] : value.allowedToolIds;
     if (!Array.isArray(rawToolIds)) return null;
     const toolIds = [];
@@ -422,6 +424,7 @@
       seenToolIds.add(toolId);
       toolIds.push(toolId);
     }
+    if (selectionMode === 'default' && toolIds.length) return null;
     const tokens = {};
     const rawTokens = value.clientTokens;
     if (rawTokens !== undefined && rawTokens !== null && !isPlainObject(rawTokens)) return null;
@@ -436,12 +439,12 @@
       tokens[connectionId] = valueText;
     }
     return {
-      enabled: value.enabled === true && toolIds.length > 0,
+      enabled: value.enabled === true && (toolIds.length > 0 || selectionMode === 'default'),
       allowedToolIds: toolIds,
       clientTokens: tokens,
+      ...(selectionMode === 'default' ? { selectionMode } : {}),
     };
   }
-
   function normalizeAgentRunRequest(value) {
     if (!isPlainObject(value) || value.schema_version !== AGENT_RUN_VERSION) return null;
     if (!isPlainObject(value.model)) return null;
@@ -498,6 +501,7 @@
           enabled: capabilities.mcp.enabled,
           allowedToolIds: Object.freeze([...capabilities.mcp.allowedToolIds]),
           clientTokens: Object.freeze({ ...capabilities.mcp.clientTokens }),
+          ...(capabilities.mcp.selectionMode ? { selectionMode: capabilities.mcp.selectionMode } : {}),
         }),
       }),
       options: Object.freeze(options),

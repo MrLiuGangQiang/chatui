@@ -122,9 +122,14 @@
         const fromDom = nodes.map(pendingItemFromNode).map(sanitizeStoredDisplayItem);
         const byId = new Map();
         currentPending.forEach(item => byId.set(item.id || item.jobId || `legacy:${byId.size}`, item));
-        fromDom.forEach(item => byId.set(item.id || item.jobId || `dom:${byId.size}`, item));
+        fromDom.forEach(item => {
+          const key = item.id || item.jobId || `dom:${byId.size}`;
+          const agentTrace = preferPendingAgentTrace(byId.get(key)?.agentTrace, item.agentTrace);
+          if (agentTrace) item.agentTrace = agentTrace;
+          byId.set(key, item);
+        });
         session.display = compactDisplayItems([...byId.values()].filter(item => item?.pending === '1'));
-        const snapshotKey = `${session.id}|${JSON.stringify(session.display.map(item => ({ id: item.id || '', jobId: item.jobId || '', rawText: item.rawText || '', html: item.html || '', reasoningText: item.reasoningText || '', outputStarted: !!item.outputStarted, responseIndex: item.responseIndex || '', messageIndex: item.messageIndex || '', imageContext: item.imageContext || '', attachmentContext: item.attachmentContext || '' })))}`;
+        const snapshotKey = `${session.id}|${JSON.stringify(session.display.map(item => ({ id: item.id || '', jobId: item.jobId || '', rawText: item.rawText || '', html: item.html || '', reasoningText: item.reasoningText || '', outputStarted: !!item.outputStarted, agentTrace: item.agentTrace || null, responseIndex: item.responseIndex || '', messageIndex: item.messageIndex || '', imageContext: item.imageContext || '', attachmentContext: item.attachmentContext || '' })))}`;
         if (snapshotKey === lastPendingSnapshotKey) return;
         session.updatedAt = Date.now();
         persistSessionDisplay(session.id);
@@ -285,6 +290,100 @@
       return projected;
     }
 
+    function preferPendingAgentTrace(current, next) {
+      if (!current || typeof current !== 'object') return next && typeof next === 'object' ? next : null;
+      if (!next || typeof next !== 'object') return current;
+      const currentUpdatedAt = Number(current.updatedAt) || 0;
+      const nextUpdatedAt = Number(next.updatedAt) || 0;
+      if (currentUpdatedAt !== nextUpdatedAt) return nextUpdatedAt > currentUpdatedAt ? next : current;
+      const currentSteps = Array.isArray(current.steps) ? current.steps.length : 0;
+      const nextSteps = Array.isArray(next.steps) ? next.steps.length : 0;
+      if (currentSteps !== nextSteps) return nextSteps > currentSteps ? next : current;
+      return String(next.progressText || '').length > String(current.progressText || '').length ? next : current;
+    }
+
+    function pendingAgentTraceHtml(item, { variant = 'tool' } = {}) {
+      if (!item?.agentTrace || typeof item.agentTrace !== 'object') return '';
+      if (String(item.agentTrace.status || 'running') !== 'running') return '';
+      const rawText = String(item.rawText || '').trim();
+      if (rawText && typeof deps.isChatStatusText === 'function' && !deps.isChatStatusText(rawText)) return '';
+      const steps = Array.isArray(item.agentTrace.steps) ? item.agentTrace.steps : [];
+      if (!steps.length && !String(item.agentTrace.progressText || '').trim()) return '';
+      const renderer = typeof deps.intentReasoningHtml === 'function'
+        ? deps.intentReasoningHtml
+        : formattingFallback.intentReasoningHtml;
+      if (typeof renderer !== 'function') return '';
+      try {
+        const rendered = renderer(item.agentTrace, {
+          variant,
+          currentStatus: String(item.agentTrace.title || ''),
+        });
+        return String(rendered?.html || rendered || '');
+      } catch {
+        return '';
+      }
+    }
+
+    function clearTraceWaitingFeedback(node, bubble) {
+      bubble.querySelectorAll?.('.pending-feedback').forEach?.(element => element.remove?.());
+      if (node.dataset) delete node.dataset.pendingFeedback;
+      try { deps.clearPendingFeedback?.(node); } catch {}
+    }
+
+    function restorePendingAgentTrace(node, item) {
+      if (!node || !item || (typeof isImagePendingDisplayItem === 'function' && isImagePendingDisplayItem(item))) return false;
+      const bubble = node.querySelector?.('.bubble');
+      if (!bubble) return false;
+      const html = pendingAgentTraceHtml(item);
+      const hosts = [...(bubble.querySelectorAll?.('.agent-live-trace') || [])];
+      const host = hosts.shift() || null;
+      hosts.forEach(extra => extra.remove?.());
+      const contentTraces = [...(bubble.querySelectorAll?.('.intent-reasoning-trace') || [])]
+        .filter(trace => !trace.closest?.('.agent-live-trace'));
+      if (!html) {
+        const rawText = String(item.rawText || '').trim();
+        const finalAnswer = rawText && typeof deps.isChatStatusText === 'function' && !deps.isChatStatusText(rawText);
+        const legacyTrace = (!item.agentTrace || typeof item.agentTrace !== 'object') && !finalAnswer;
+        if (legacyTrace && (host || contentTraces.length)) {
+          clearTraceWaitingFeedback(node, bubble);
+          if (host) contentTraces.forEach(trace => trace.remove?.());
+          else contentTraces.slice(1).forEach(trace => trace.remove?.());
+          return true;
+        }
+        host?.remove?.();
+        contentTraces.forEach(trace => trace.remove?.());
+        return false;
+      }
+      clearTraceWaitingFeedback(node, bubble);
+      if (host) {
+        contentTraces.forEach(trace => trace.remove?.());
+        if (host.innerHTML !== html) host.innerHTML = html;
+        return true;
+      }
+      if (contentTraces.length) {
+        const canonical = contentTraces.shift();
+        contentTraces.forEach(trace => trace.remove?.());
+        const contentHtml = pendingAgentTraceHtml(item, { variant: '' });
+        if (!contentHtml) {
+          canonical.remove?.();
+          return false;
+        }
+        if (canonical.outerHTML !== contentHtml) canonical.outerHTML = contentHtml;
+        return true;
+      }
+      const doc = node.ownerDocument || deps.document || root?.document;
+      if (!doc?.createElement) return false;
+      const liveHost = doc.createElement('div');
+      liveHost.className = 'agent-live-trace';
+      liveHost.setAttribute('data-agent-tool-progress', '1');
+      liveHost.setAttribute('role', 'status');
+      liveHost.setAttribute('aria-live', 'polite');
+      const content = bubble.querySelector?.('.content');
+      bubble.insertBefore(liveHost, content?.parentNode === bubble ? content : null);
+      const liveHtml = pendingAgentTraceHtml(item);
+      if (liveHost.innerHTML !== liveHtml) liveHost.innerHTML = liveHtml;
+      return true;
+    }
     function restorePendingDisplayItems(session, pendingItems = []) {
       with (deps) {
         if (!session) return;
@@ -295,7 +394,21 @@
         pendingItems = ensurePendingTaskProjection(session, pendingItems, pendingSubmit, activeImageJob, activeChatJob, activeAgentJob);
         if (!pendingItems.length) return;
         const activeJobIds = new Set([activeImageJob?.id, activeChatJob?.id, activeAgentJob?.id].filter(Boolean));
-        const sessionActive = !!(isSessionBusy(session.id) || getActiveRun(session.id) || pendingSubmit || activeAgentJob?.id);
+        const activeRun = typeof getActiveRun === 'function' ? getActiveRun(session.id) : null;
+        const activeRunJobIds = new Set(
+          activeRun && !activeRun.stopped ? [...(activeRun.jobIds || [])].map(value => String(value)) : [],
+        );
+        const sessionActive = !!(isSessionBusy(session.id) || activeRun || pendingSubmit || activeAgentJob?.id);
+        // The active run owns the live job even when localStorage has not yet
+        // exposed the durable job pointer (or a stale completion message exists).
+        const matchesActiveRunJob = item => {
+          const jobId = String(item?.jobId || '').trim();
+          if (!sessionActive || !jobId) return false;
+          return [...activeRunJobIds].some(value => {
+            const separator = value.indexOf(':');
+            return separator > 0 && value.slice(separator + 1) === jobId;
+          });
+        };
         const userCount = Array.isArray(session.messages) ? session.messages.filter(item => item?.role === 'user').length : 0;
         const assistantCount = Array.isArray(session.messages) ? session.messages.filter(item => item?.role === 'assistant' && !isChatStatusText(item.content || item.rawText || '')).length : 0;
         const hasCompletePair = userCount > 0 && assistantCount >= userCount;
@@ -347,7 +460,10 @@
         // pending cleanup can discard the UI anchor needed after a switch/refresh.
         (pendingItems || []).forEach(item => {
           if (item?.pending === '1' && matchesActiveChatJob(item)) item.jobId = activeChatJob.id;
-          else if (item?.pending === '1' && matchesActiveAgentJob(item)) item.jobId = activeAgentJob.id;
+          else if (item?.pending === '1' && matchesActiveAgentJob(item)) {
+            item.jobId = activeAgentJob.id;
+            item.agentTrace = preferPendingAgentTrace(item.agentTrace, activeAgentJob.agentTrace) || item.agentTrace;
+          }
         });
         const hasMeaningfulProjection = item => !!String(item.rawText || '').trim()
           || !!String(item.reasoningText || '').trim()
@@ -357,7 +473,7 @@
           ? !hasCompletedImage(item) && String(item.jobId || '').trim() !== ''
           : isImagePendingDisplayItem(item)
             ? !hasCompletedImage(item) && item.jobId && activeJobIds.has(item.jobId)
-            : !hasCompletedChat(item) && (matchesActiveChatJob(item) || matchesActiveAgentJob(item) || (item.jobId && activeJobIds.has(item.jobId)) || hasMeaningfulProjection(item));
+            : matchesActiveRunJob(item) || (!hasCompletedChat(item) && (matchesActiveChatJob(item) || matchesActiveAgentJob(item) || (item.jobId && activeJobIds.has(item.jobId)) || hasMeaningfulProjection(item)));
         const keptPending = pendingItems.filter(item => item?.pending === '1' && shouldKeepPending(item));
         if (session.display?.length) {
           const before = session.display.length;
@@ -404,10 +520,15 @@
             node.querySelector?.('.pending-feedback')?.remove();
             delete node.dataset.pendingFeedback;
             node.dataset.outputStarted = '1';
-            root?.ChatUIApp?.formatting?.dismissIntentReasoningTrace?.(node);
+            const dismissTrace = typeof deps.dismissIntentReasoningTrace === 'function'
+              ? deps.dismissIntentReasoningTrace
+              : formattingFallback.dismissIntentReasoningTrace
+                || root?.ChatUIApp?.formatting?.dismissIntentReasoningTrace;
+            if (typeof dismissTrace === 'function') dismissTrace(node);
           } else if (node) {
             delete node.dataset.outputStarted;
           }
+          restorePendingAgentTrace(node, item);
           if (item.reasoningText && typeof updateReasoning === 'function') {
             updateReasoning(node, item.reasoningText, { done: false, keepReasoning: !!item.keepReasoning, keepEmpty: true, restoreHistory: true, forceDisplay: true });
           }
@@ -418,7 +539,9 @@
             node.dataset.streaming = '1';
             node.dataset.streamKind = (isImagePendingDisplayItem(item) || isImageBatchPendingItem(item)) ? 'image' : 'chat';
             node.dataset.sessionId = session.id;
-            if (!outputStarted && String(item.html || '').includes('pending-feedback')) node.dataset.pendingFeedback = '1';
+            const hasVisibleTrace = !!node.querySelector?.('.agent-live-trace, .intent-reasoning-trace');
+            if (!outputStarted && !hasVisibleTrace && String(item.html || '').includes('pending-feedback')) node.dataset.pendingFeedback = '1';
+            else delete node.dataset.pendingFeedback;
             deps.reconcileMessageActions?.(node, { state: 'pending' });
             const scrollTrace = typeof deps.scrollIntentReasoningToCurrent === 'function'
               ? deps.scrollIntentReasoningToCurrent

@@ -579,6 +579,21 @@ function createPluginService(options = {}) {
     return selected;
   }
 
+  function defaultSelectedToolIds(clientTokens = {}) {
+    const tokens = isPlainObject(clientTokens) ? clientTokens : {};
+    const selected = [];
+    for (const plugin of publicPlugins()) {
+      if (plugin.type !== 'mcp' || plugin.availability !== 'ready') continue;
+      const connectionId = String(plugin.connectionId || plugin.id || '');
+      if (plugin.authType === 'client' && !String(tokens[connectionId] || tokens[plugin.id] || '').trim()) continue;
+      for (const tool of Array.isArray(plugin.tools) ? plugin.tools : []) {
+        if (tool.defaultEnabled === false || tool.risk === 'destructive') continue;
+        selected.push(plugin.id + ':' + tool.name);
+      }
+    }
+    return [...new Set(selected)];
+  }
+
   function chatTools(toolIds = []) {
     return resolveSelectedTools(toolIds).map(({ tool }) => pluginContract.chatCompletionsTool(tool));
   }
@@ -1085,6 +1100,7 @@ function createPluginService(options = {}) {
     normalizeClientTokens,
     chatTools,
     resolveSelectedTools,
+    defaultSelectedToolIds,
     callTool,
     adminServers,
     saveMcpServers,

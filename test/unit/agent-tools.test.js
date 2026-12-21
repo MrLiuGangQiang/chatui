@@ -1023,7 +1023,20 @@ async function testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCrede
   assert.strictEqual(calls[0].options.crossOriginRedirect, 'safe');
 }
 
+async function testMcpDefaultSelectionIsResolvedByBackend() {
+  const orders = plugin('orders', { tools: [tool('query')] });
+  const service = makePluginService([orders]);
+  service.defaultSelectedToolIds = () => ['orders:query'];
+  const request = makeRequest({
+    capabilities: { mcp: { enabled: true, selectionMode: 'default', allowedToolIds: [], clientTokens: {} } },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.ok(descriptors.some(item => item.toolName === 'query'), 'backend default selection must resolve catalog tools without frontend IDs');
+}
+
 module.exports = [
+  testMcpDefaultSelectionIsResolvedByBackend,
   testMcpLongPollSurvivesOrdinaryTimeoutAndReturnsFreshProgress,
   testMcpWaitRespectsAdminAndRemainingRunDeadlines,
   testMcpCancellationAfterHeadersAbortsTheOpenToolStream,

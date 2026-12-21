@@ -261,7 +261,8 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
   const capability = request?.capabilities?.mcp || {};
   const allowedToolIds = Array.isArray(capability.allowedToolIds) ? capability.allowedToolIds : [];
   const clientTokens = isPlainObject(capability.clientTokens) ? capability.clientTokens : {};
-  const enabled = capability.enabled !== false && allowedToolIds.length > 0;
+  const selectionMode = capability.selectionMode === 'default' ? 'default' : 'explicit';
+  const enabled = capability.enabled === true;
   const cursorKey = crypto.randomBytes(32);
   let activeServerId = '';
   let activeToolOffset = 0;
@@ -484,15 +485,22 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
   }
 
   async function buildCatalog() {
+    let selectedToolIds = allowedToolIds;
+    if (!selectedToolIds.length && selectionMode === 'default' && typeof pluginService?.ensureTools === 'function') {
+      await pluginService.ensureTools();
+      selectedToolIds = typeof pluginService?.defaultSelectedToolIds === 'function'
+        ? pluginService.defaultSelectedToolIds(clientTokens)
+        : [];
+    }
     const resolveSelected = () => {
       const resolved = typeof pluginService?.resolveSelectedTools === 'function'
-        ? pluginService.resolveSelectedTools(allowedToolIds)
+        ? pluginService.resolveSelectedTools(selectedToolIds)
         : [];
       return Array.isArray(resolved) ? resolved : [];
     };
     const unresolvedToolIds = selected => {
       const resolved = new Set(selected.map(item => String(item?.toolId || '')).filter(Boolean));
-      return allowedToolIds.filter(toolId => !resolved.has(toolId));
+      return selectedToolIds.filter(toolId => !resolved.has(toolId));
     };
     let selected = resolveSelected();
     let unresolved = unresolvedToolIds(selected);
@@ -505,6 +513,10 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
         unresolved = unresolvedToolIds(selected);
       }
       if (unresolved.length) throw selectedToolsUnavailableError(refreshError);
+    }
+    if (!selected.length) {
+      catalog = { servers: [], toolByModelName: new Map(), revision: '' };
+      return catalog;
     }
 
     const metadataList = typeof pluginService?.routingMetadata === 'function'

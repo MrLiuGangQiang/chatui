@@ -207,6 +207,23 @@
     ]);
   }
 
+  function preferNewerAgentTrace(current, next) {
+    if (!isPlainObject(current)) return isPlainObject(next) ? next : null;
+    if (!isPlainObject(next)) return current;
+    const currentUpdatedAt = Number(current.updatedAt) || 0;
+    const nextUpdatedAt = Number(next.updatedAt) || 0;
+    if (currentUpdatedAt !== nextUpdatedAt) return nextUpdatedAt > currentUpdatedAt ? next : current;
+    const currentTerminal = ['ready', 'failed', 'cancelled'].includes(String(current.status || ''));
+    const nextTerminal = ['ready', 'failed', 'cancelled'].includes(String(next.status || ''));
+    if (currentTerminal !== nextTerminal) return nextTerminal ? next : current;
+    const currentSteps = Array.isArray(current.steps) ? current.steps.length : 0;
+    const nextSteps = Array.isArray(next.steps) ? next.steps.length : 0;
+    if (currentSteps !== nextSteps) return nextSteps > currentSteps ? next : current;
+    const currentProgress = String(current.progressText || '').length;
+    const nextProgress = String(next.progressText || '').length;
+    return nextProgress > currentProgress ? next : current;
+  }
+
   function traceStructureSignature(trace = {}) {
     const normalized = normalizeTrace(trace);
     return JSON.stringify([
@@ -873,54 +890,41 @@
     const service = deps.pluginService || registry?.get?.('pluginService') || null;
     const disabled = { enabled: false, allowedToolIds: [], clientTokens: {} };
     if (!workflow) return disabled;
-    let needsPrefetch = true;
+    let needsMcp = true;
     try {
-      needsPrefetch = typeof workflow.shouldPrefetchForAgent === 'function'
+      needsMcp = typeof workflow.shouldPrefetchForAgent === 'function'
         ? workflow.shouldPrefetchForAgent()
-        : true;
+        : typeof workflow.selectedToolIds === 'function';
     } catch (error) {
       throw mcpPrefetchError(error);
     }
-    if (!needsPrefetch) return disabled;
-    try {
-      if (typeof workflow.ensureLoaded === 'function') await workflow.ensureLoaded();
-    } catch (error) {
-      throw mcpPrefetchError(error);
-    }
+    if (!needsMcp) return disabled;
     let explicit = false;
     try {
       explicit = typeof workflow.hasExplicitToolSelection === 'function'
         ? workflow.hasExplicitToolSelection()
-        : false;
+        : typeof workflow.selectedToolIds === 'function';
     } catch (error) {
       throw mcpPrefetchError(error);
     }
-    if (!explicit) {
-      let unavailable = false;
+    let allowedToolIds = [];
+    if (explicit) {
       try {
-        unavailable = typeof workflow.hasUnavailablePlugins === 'function'
-          ? workflow.hasUnavailablePlugins()
-          : false;
+        allowedToolIds = typeof service?.selectedToolIds === 'function'
+          ? service.selectedToolIds()
+          : workflow.selectedToolIds({ strict: true });
       } catch (error) {
         throw mcpPrefetchError(error);
       }
-      if (unavailable) throw mcpPrefetchError();
+      if (!Array.isArray(allowedToolIds)) throw mcpPrefetchError();
+      allowedToolIds = [...new Set(allowedToolIds)];
+      if (!allowedToolIds.length) return disabled;
+      if (allowedToolIds.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{1,63}:[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id))) {
+        throw mcpPrefetchError();
+      }
     }
-    let allowedToolIds = [];
-    try {
-      allowedToolIds = typeof workflow.selectedToolIds === 'function'
-        ? workflow.selectedToolIds({ strict: true })
-        : [];
-    } catch (error) {
-      throw mcpPrefetchError(error);
-    }
-    if (!Array.isArray(allowedToolIds)
-      || allowedToolIds.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{1,63}:[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id))) {
-      throw mcpPrefetchError();
-    }
-    allowedToolIds = [...new Set(allowedToolIds)];
     let clientTokens = {};
-    if (allowedToolIds.length && typeof service?.clientTokens === 'function') {
+    if (typeof service?.clientTokens === 'function') {
       try {
         const browserLocalStorage = root?.window === root ? root.localStorage : null;
         const browserSessionStorage = root?.window === root ? root.sessionStorage : null;
@@ -931,12 +935,12 @@
       if (!isPlainObject(clientTokens)) throw mcpPrefetchError();
     }
     return {
-      enabled: allowedToolIds.length > 0,
+      enabled: explicit || needsMcp,
       allowedToolIds,
-      clientTokens: allowedToolIds.length ? clientTokens : {},
+      ...(explicit ? {} : { selectionMode: 'default' }),
+      clientTokens,
     };
   }
-
   async function buildAgentRequest(options = {}, deps = {}) {
     const config = typeof deps.getConfig === 'function' ? (deps.getConfig() || {}) : (options.config || {});
     const state = deps.state || options.state || {};
@@ -1587,11 +1591,11 @@
       if (!context) return;
       const normalized = normalizeTrace(trace);
       context.lastTrace = normalized;
+      if (context.liveItem) context.liveItem.agentTrace = normalized;
       const node = resolveNode(context);
       // Intermediate images may be visible while tools are still running.
       // Only committed answer text permanently ends the execution-card phase.
       const hasOutput = context.answerStarted === true
-        || context.outputStarted === true
         || Boolean(String(context.lastContent || '').trim());
       if (hasOutput) {
         removeInitialWaitingSurface(context);
@@ -1622,9 +1626,7 @@
       }
       removeLiveAgentTrace(context);
       if (context.processStarted
-        || context.visibleActivityStarted
-        || context.outputStarted === true
-        || context.reasoningStarted === true
+        || context.answerStarted === true
         || Boolean(String(context.lastContent || '').trim())) {
         removeInitialWaitingSurface(context);
         return;
@@ -1896,7 +1898,12 @@
         context.answerStarted = true;
         removeLiveAgentTrace(context);
       }
-      if (trace) context.lastTrace = trace;
+      if (trace) {
+        const traceChanged = traceSignature(trace) !== traceSignature(context.lastTrace || {});
+        context.lastTrace = trace;
+        if (context.liveItem) context.liveItem.agentTrace = trace;
+        if (traceChanged) saveAgentSnapshot(context);
+      }
       if (reasoning) {
         const reasoningDone = context.reasoningDone === true || hasText || job.status === 'done';
         updateLiveReasoning(reasoning, context, { done: reasoningDone });
@@ -2300,6 +2307,7 @@
         userMessageId: String(context.userMessageId || ''),
         turnId: String(context.turnId || ''),
         agentTextRevision: Math.max(0, Number(context.lastTextRevision) || 0),
+        agentTrace: normalizeTrace(context.lastTrace || createInitialTrace()),
         images: snapshotImages(context),
         artifacts: snapshotArtifacts(context),
       };
@@ -2513,9 +2521,13 @@
         liveItem.jobId = snapshot.id;
         if (responseIndex !== null) liveItem.responseIndex = String(responseIndex);
         liveItem.outputStarted = preservedOutput;
+        const restoredTrace = normalizeTrace(
+          preferNewerAgentTrace(snapshot.agentTrace, liveItem.agentTrace) || createInitialTrace(),
+        );
+        liveItem.agentTrace = restoredTrace;
         if (!preservedOutput) {
           liveItem.rawText = WAITING_TEXT;
-          liveItem.html = traceToHtml(createInitialTrace(), deps);
+          liveItem.html = traceToHtml(restoredTrace, deps);
         }
         run = deps.getActiveRun?.(id) || null;
         if (!run || run.stopped) run = deps.ensureActiveRun?.(id) || run;
@@ -2549,7 +2561,7 @@
           lastContent: preservedText ? liveRawValue : '',
           lastTextRevision: Math.max(0, Number(snapshot.agentTextRevision) || 0),
           lastReasoning: preservedReasoning ? String(liveItem.reasoningText || '') : '',
-          lastTrace: createInitialTrace(),
+          lastTrace: restoredTrace,
           userMessageId: snapshot.userMessageId || '',
           turnId: snapshot.turnId || '',
           resumed: true,

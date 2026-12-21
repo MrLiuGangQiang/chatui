@@ -360,6 +360,19 @@
     if (current?.outputStarted || next?.outputStarted) preferred.outputStarted = true;
     return preferred;
   }
+  function preferAgentTrace(current, next) {
+    if (!current || typeof current !== 'object') return next && typeof next === 'object' ? next : null;
+    if (!next || typeof next !== 'object') return current;
+    const currentUpdatedAt = Number(current.updatedAt) || 0;
+    const nextUpdatedAt = Number(next.updatedAt) || 0;
+    if (currentUpdatedAt !== nextUpdatedAt) return nextUpdatedAt > currentUpdatedAt ? next : current;
+    const currentSteps = Array.isArray(current.steps) ? current.steps.length : 0;
+    const nextSteps = Array.isArray(next.steps) ? next.steps.length : 0;
+    if (currentSteps !== nextSteps) return nextSteps > currentSteps ? next : current;
+    const currentProgress = String(current.progressText || '').length;
+    const nextProgress = String(next.progressText || '').length;
+    return nextProgress > currentProgress ? next : current;
+  }
   function preferDisplayItem(current, next) {
     const currentIsImageResult = isDurableImageDisplayItem(current);
     const nextIsImageResult = isDurableImageDisplayItem(next);
@@ -390,7 +403,10 @@
       const identity = displayItemIdentity(item);
       const existingIndex = identity ? byIdentity.get(identity) : undefined;
       if (existingIndex !== undefined) {
-        result[existingIndex] = preferDisplayItem(result[existingIndex], item);
+        const preferred = preferDisplayItem(result[existingIndex], item);
+        const agentTrace = preferAgentTrace(result[existingIndex]?.agentTrace, item.agentTrace);
+        if (agentTrace) preferred.agentTrace = agentTrace;
+        result[existingIndex] = preferred;
         continue;
       }
       const previous = result[result.length - 1];
@@ -400,6 +416,8 @@
         if (item.outputStarted && !previous.outputStarted) previous.outputStarted = true;
         if (item.metaText && !previous.metaText) previous.metaText = item.metaText;
         if (item.reasoningText && !previous.reasoningText) previous.reasoningText = item.reasoningText;
+        const agentTrace = preferAgentTrace(previous.agentTrace, item.agentTrace);
+        if (agentTrace) previous.agentTrace = agentTrace;
         if (item.keepReasoning && !previous.keepReasoning) previous.keepReasoning = item.keepReasoning;
         if (item.quoteContext && !previous.quoteContext) previous.quoteContext = item.quoteContext;
         if (item.imageContext && !previous.imageContext) previous.imageContext = item.imageContext;

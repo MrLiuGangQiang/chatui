@@ -3135,6 +3135,79 @@ async function testPluginDefaultSelectionRespectsAdminToolDefaults() {
   }
 }
 
+function testAgentDefaultMcpEligibilityDoesNotDependOnFrontendCatalog() {
+  const fixture = createPluginWorkflowFixture([], [], {
+    listPlugins: async () => [],
+  });
+  try {
+    assert.strictEqual(fixture.workflow.shouldPrefetchForAgent(), true,
+      'an empty or stale frontend catalog must not disable backend MCP discovery');
+  } finally {
+    fixture.dom.window.close();
+  }
+
+  const explicitEmpty = createPluginWorkflowFixture([], PANEL_PLUGINS, {
+    selectionStored: true,
+  });
+  try {
+    assert.strictEqual(explicitEmpty.workflow.shouldPrefetchForAgent(), false,
+      'an explicit empty tool selection must continue to disable MCP');
+  } finally {
+    explicitEmpty.dom.window.close();
+  }
+}
+
+async function testBackendDefaultMcpSelectionUsesSafeAuthorizedTools() {
+  const toolSchema = { type: 'object', properties: {}, additionalProperties: false };
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { protocolVersion: '2025-03-26', capabilities: {} },
+      });
+    }
+    if (body.method === 'tools/list') {
+      const tools = String(url).includes('/client')
+        ? [{ name: 'profile', description: 'Profile', inputSchema: toolSchema, annotations: { readOnlyHint: true, destructiveHint: false } }]
+        : [
+            { name: 'search', description: 'Search', inputSchema: toolSchema, annotations: { readOnlyHint: true, destructiveHint: false } },
+            { name: 'delete', description: 'Delete', inputSchema: toolSchema, annotations: { readOnlyHint: false, destructiveHint: true } },
+          ];
+      return jsonResponse({ jsonrpc: '2.0', id: body.id, result: { tools } });
+    }
+    return new Response('', { status: 202 });
+  };
+  const service = createPluginService({
+    initialConfig: {
+      mcpServers: {
+        server: {
+          type: 'http',
+          url: 'https://mcp.example.com/server',
+          headers: { Authorization: 'Bearer server-token' },
+          authMode: 'server',
+        },
+        client: {
+          type: 'http',
+          url: 'https://mcp.example.com/client',
+          headers: { Authorization: 'Bearer discovery-token' },
+          authMode: 'client',
+        },
+      },
+    },
+    assertUrl: async () => true,
+    discoveryTtlMs: 0,
+    fetchImpl,
+  });
+  await service.ensureTools();
+  const clientPlugin = service.publicPlugins().find(plugin => plugin.id === 'client');
+  assert.ok(clientPlugin?.connectionId);
+  assert.deepStrictEqual(service.defaultSelectedToolIds({}), ['server:search'],
+    'backend defaults must skip destructive tools and client-auth services without a user token');
+  assert.deepStrictEqual(service.defaultSelectedToolIds({ [clientPlugin.connectionId]: 'user-token' }), ['server:search', 'client:profile']);
+}
+
 module.exports = [
   testMcpServersConfigNormalizesAndRejectsLegacyShapes,
   testRichTextSanitizationAndMultilineNormalization,
@@ -3182,6 +3255,8 @@ module.exports = [
   testMcpAdminToolsDefaultEnabledPersistAndTestResults,
   testDisabledMcpServerIsHiddenAndUncallableWhileToolDefaultIsIndependent,
   testPluginDefaultSelectionRespectsAdminToolDefaults,
+  testAgentDefaultMcpEligibilityDoesNotDependOnFrontendCatalog,
+  testBackendDefaultMcpSelectionUsesSafeAuthorizedTools,
   testPluginDefaultSelectionWaitsForPreload,
   testPluginWorkflowRegistryExposesLoadedInstance,
   testCommonJsPluginWorkflowImportDoesNotRegisterBrowserInstance,

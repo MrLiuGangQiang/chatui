@@ -82,12 +82,12 @@ function failJobIfRunning(job, error) {
   return true;
 }
 
-function releaseJobIdempotency(job, idempotencyTable) {
+async function releaseJobIdempotency(job, idempotencyTable) {
   if (!job || !idempotencyTable || typeof idempotencyTable.release !== 'function') return false;
   const key = String(job.idempotencyKey || '').trim();
   const fingerprint = String(job.idempotencyFingerprint || '').trim();
   if (!key) return false;
-  return idempotencyTable.release({
+  return await idempotencyTable.release({
     key,
     fingerprint,
     scope: String(job.idempotencyScope || ''),

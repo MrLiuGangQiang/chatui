@@ -33,6 +33,10 @@ function bindJobOwner(job, principal) {
   if (!job || typeof job !== 'object') throw ownershipError('Job owner can only be bound to a job object', 'INVALID_JOB_OWNER_TARGET');
   const ownerKey = principalOwnerKey(principal);
   if (!ownerKey) throw ownershipError('Request principal is unavailable', 'REQUEST_PRINCIPAL_UNAVAILABLE');
+  return bindJobOwnerKey(job, ownerKey);
+}
+
+function bindJobOwnerKey(job, ownerKey) {
   const existing = job[JOB_OWNER_KEY];
   if (existing) {
     if (!sameKey(existing, ownerKey)) throw ownershipError('Job owner is immutable', 'JOB_OWNER_IMMUTABLE', 409);
@@ -45,6 +49,25 @@ function bindJobOwner(job, principal) {
     writable: false,
   });
   return job;
+}
+
+// Redis job snapshots must retain owner-scoped access without persisting the
+// principal cookie. The key is the existing HMAC-derived owner key, encoded in
+// a URL-safe form only for transport through the shared transient store.
+function jobOwnerScopeFromJob(job) {
+  const ownerKey = job?.[JOB_OWNER_KEY];
+  return Buffer.isBuffer(ownerKey) ? ownerKey.toString('base64url') : '';
+}
+
+function bindJobOwnerScope(job, ownerScope) {
+  if (!job || typeof job !== 'object') throw ownershipError('Job owner can only be bound to a job object', 'INVALID_JOB_OWNER_TARGET');
+  const encoded = String(ownerScope || '').trim();
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(encoded)) {
+    throw ownershipError('Job owner scope is invalid', 'INVALID_JOB_OWNER_SCOPE');
+  }
+  const ownerKey = Buffer.from(encoded, 'base64url');
+  if (ownerKey.length !== 32) throw ownershipError('Job owner scope is invalid', 'INVALID_JOB_OWNER_SCOPE');
+  return bindJobOwnerKey(job, ownerKey);
 }
 
 function jobOwnedBy(job, principal) {
@@ -75,8 +98,10 @@ module.exports = {
   assertJobOwnedBy,
   assertRequestPrincipal,
   bindJobOwner,
+  bindJobOwnerScope,
   findOwnedJob,
   jobIdConflictError,
   jobOwnedBy,
+  jobOwnerScopeFromJob,
   jobOwnerScope,
 };

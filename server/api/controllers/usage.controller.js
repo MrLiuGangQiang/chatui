@@ -50,7 +50,18 @@ function validateDepartmentAccess(body, res, sendJson) {
   return true;
 }
 
-function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usageAccessValidator, feedbackReviewer, feedbackSender, send }) {
+function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usageAccessValidator, feedbackReviewer, feedbackSender, send, rateLimiter = null }) {
+  async function checkRefreshLimit(req, name) {
+    if (rateLimiter && typeof rateLimiter.check === 'function') {
+      return rateLimiter.check({
+        scope: 'usage:' + name,
+        identity: usageValidator.getClientKey(req),
+        limit: usageValidator.USAGE_REFRESH_LIMIT,
+        windowMs: usageValidator.USAGE_REFRESH_WINDOW_MS,
+      });
+    }
+    return usageValidator.checkUsageRefreshLimit(req, name);
+  }
   async function validateUsageAccess(body, res) {
     const apiKey = usageValidator.normalizeApiKey(body);
     const model = String(body?.model || body?.chat_model || '').trim();
@@ -115,12 +126,7 @@ function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usa
     if (req.method !== 'POST') return sendMethodNotAllowed(res);
     const body = await readJsonBody(req, res, sendJson);
     if (!body) return;
-    const apiKey = usageValidator.normalizeApiKey(body);
-    if (!(await validateUsageAccess(body, res))) return;
-    const rankingRange = usageValidator.normalizePersonalRange(body?.ranking_range || body?.rankingRange || body?.range);
-    const personalRange = usageValidator.normalizePersonalRange(body?.personal_range || body?.personalRange || body?.range);
-    if (!rankingRange || !personalRange) return sendJson(res, 400, { error: { message: '不支持的统计范围' } }, { 'Access-Control-Allow-Origin': '*' });
-    const limitResult = usageValidator.checkUsageRefreshLimit(req, 'overview');
+    const limitResult = await checkRefreshLimit(req, 'overview');
     if (!limitResult.allowed) {
       return sendJson(res, 200, {
         available: true,
@@ -130,6 +136,11 @@ function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usa
         personal: null,
       }, usageValidator.usageRateLimitHeaders(limitResult));
     }
+    const apiKey = usageValidator.normalizeApiKey(body);
+    if (!(await validateUsageAccess(body, res))) return;
+    const rankingRange = usageValidator.normalizePersonalRange(body?.ranking_range || body?.rankingRange || body?.range);
+    const personalRange = usageValidator.normalizePersonalRange(body?.personal_range || body?.personalRange || body?.range);
+    if (!rankingRange || !personalRange) return sendJson(res, 400, { error: { message: '不支持的统计范围' } }, { 'Access-Control-Allow-Origin': '*' });
     if (!usageStats) return sendJson(res, 200, unavailablePayload(), { 'Access-Control-Allow-Origin': '*' });
     try {
       const overview = await usageService.getOverview(usageStats, apiKey, rankingRange, personalRange);
@@ -153,8 +164,8 @@ function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usa
   async function routeRankings(req, res) {
     if (req.method !== 'POST') return sendMethodNotAllowed(res);
     const body = await readJsonBody(req, res, sendJson);
-    if (!body || !(await validateUsageAccess(body, res))) return;
-    const limitResult = usageValidator.checkUsageRefreshLimit(req, 'rankings');
+    if (!body) return;
+    const limitResult = await checkRefreshLimit(req, 'rankings');
     if (!limitResult.allowed) {
       return sendJson(res, 200, {
         available: true,
@@ -163,6 +174,7 @@ function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usa
         ranking: [],
       }, usageValidator.usageRateLimitHeaders(limitResult));
     }
+    if (!(await validateUsageAccess(body, res))) return;
     if (!usageStats) return sendJson(res, 200, unavailablePayload(), { 'Access-Control-Allow-Origin': '*' });
     const range = usageValidator.normalizePersonalRange(body?.range);
     if (!range) return sendJson(res, 400, { error: { message: '不支持的排行范围' } }, { 'Access-Control-Allow-Origin': '*' });
@@ -179,11 +191,7 @@ function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usa
     if (req.method !== 'POST') return sendMethodNotAllowed(res);
     const body = await readJsonBody(req, res, sendJson);
     if (!body) return;
-    const apiKey = usageValidator.normalizeApiKey(body);
-    if (!(await validateUsageAccess(body, res))) return;
-    const range = usageValidator.normalizePersonalRange(body?.range);
-    if (!range) return sendJson(res, 400, { error: { message: '不支持的统计范围' } }, { 'Access-Control-Allow-Origin': '*' });
-    const limitResult = usageValidator.checkUsageRefreshLimit(req, 'personal');
+    const limitResult = await checkRefreshLimit(req, 'personal');
     if (!limitResult.allowed) {
       return sendJson(res, 200, {
         available: true,
@@ -192,6 +200,10 @@ function createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usa
         personal: null,
       }, usageValidator.usageRateLimitHeaders(limitResult));
     }
+    const apiKey = usageValidator.normalizeApiKey(body);
+    if (!(await validateUsageAccess(body, res))) return;
+    const range = usageValidator.normalizePersonalRange(body?.range);
+    if (!range) return sendJson(res, 400, { error: { message: '不支持的统计范围' } }, { 'Access-Control-Allow-Origin': '*' });
     if (!usageStats) return sendJson(res, 200, unavailablePayload(), { 'Access-Control-Allow-Origin': '*' });
     try {
       const personal = await usageService.getPersonalRange(usageStats, apiKey, range);

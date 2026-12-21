@@ -1,7 +1,24 @@
 const { getJobIdFromUrl, isAbortJobUrl, isJobEventsUrl } = require('../../jobs/job-url');
 const { JOB_RESPONSE_HEADERS, sendJobNotFound } = require('../../jobs/http-contract');
+const { jobOwnerScope } = require('../../security/job-ownership');
+const { rateLimitHeaders } = require('../../services/redis-rate-limit.service');
 
-function createJobRouteHandler({ basePath, store, sendJson, sendMethodNotAllowed, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob }) {
+const JOB_CREATE_RATE_LIMIT = Math.max(1, Number(process.env.CHATUI_JOB_RATE_LIMIT) || 30);
+const JOB_CREATE_RATE_WINDOW_MS = Math.max(1000, Number(process.env.CHATUI_JOB_RATE_WINDOW_MS) || 60 * 1000);
+
+async function checkJobCreateRateLimit(req, rateLimiter, scope) {
+  if (!rateLimiter || typeof rateLimiter.check !== 'function') {
+    return { allowed: true, limit: JOB_CREATE_RATE_LIMIT, remaining: JOB_CREATE_RATE_LIMIT, resetMs: JOB_CREATE_RATE_WINDOW_MS };
+  }
+  return rateLimiter.check({
+    scope: `job:create:${scope}`,
+    identity: jobOwnerScope(req.authPrincipal) || req.socket?.remoteAddress || 'unknown',
+    limit: JOB_CREATE_RATE_LIMIT,
+    windowMs: JOB_CREATE_RATE_WINDOW_MS,
+  });
+}
+
+function createJobRouteHandler({ basePath, store, sendJson, sendMethodNotAllowed, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob, rateLimiter = null, rateLimitScope = 'job' }) {
   function abortJobByUrl(req, res) {
     const id = getJobIdFromUrl(req);
     const job = abortJob(store, id, req.authPrincipal);
@@ -15,9 +32,15 @@ function createJobRouteHandler({ basePath, store, sendJson, sendMethodNotAllowed
     return sendJson(res, 200, { disposed: true, existed: !!job }, JOB_RESPONSE_HEADERS);
   }
 
-  return function routeJob(req, res) {
+  return async function routeJob(req, res) {
     if ((req.pathname || req.url) === basePath) {
       if (req.method !== 'POST') return sendMethodNotAllowed(res);
+      const limited = await checkJobCreateRateLimit(req, rateLimiter, rateLimitScope);
+      if (!limited.allowed) {
+        return sendJson(res, 429, {
+          error: { code: 'RATE_LIMITED', message: '任务创建过于频繁，请稍后重试' },
+        }, { ...JOB_RESPONSE_HEADERS, ...rateLimitHeaders(limited) });
+      }
       return startJob(req, res);
     }
     const pathname = String(req.pathname || req.url || '').split('?')[0];
@@ -31,7 +54,7 @@ function createJobRouteHandler({ basePath, store, sendJson, sendMethodNotAllowed
   };
 }
 
-function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob, getArtifact }) {
+function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob, getArtifact, rateLimiter = null }) {
   const genericRoute = createJobRouteHandler({
     basePath: '/api/agent-jobs',
     store,
@@ -43,6 +66,8 @@ function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abo
     subscribeJob,
     startJob,
     getJob,
+    rateLimiter,
+    rateLimitScope: 'agent',
   });
   return function routeAgentJob(req, res) {
     const segments = String(req.pathname || req.url || '').split('?')[0].split('/').filter(Boolean);
@@ -53,7 +78,7 @@ function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abo
   };
 }
 
-function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, agentJobs, abortJob, disposeJob, publicJob, subscribeJob, startImageJob, getImageJob, startChatJob, getChatJob, startAgentJob, getAgentJob, getAgentArtifact, imageBatchJobs, startImageBatchJob, getImageBatchJob, publicImageBatchJob, subscribeImageBatchJob, abortImageBatchJob, disposeImageBatchJob }) {
+function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, agentJobs, abortJob, disposeJob, publicJob, subscribeJob, startImageJob, getImageJob, startChatJob, getChatJob, startAgentJob, getAgentJob, getAgentArtifact, imageBatchJobs, startImageBatchJob, getImageBatchJob, publicImageBatchJob, subscribeImageBatchJob, abortImageBatchJob, disposeImageBatchJob, rateLimiter = null }) {
   const routeChatJobs = createJobRouteHandler({
     basePath: '/api/chat-jobs',
     store: chatJobs,
@@ -65,6 +90,8 @@ function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, 
     subscribeJob,
     startJob: startChatJob,
     getJob: getChatJob,
+    rateLimiter,
+    rateLimitScope: 'chat',
   });
 
   const routeImageJobs = createJobRouteHandler({
@@ -78,6 +105,8 @@ function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, 
     subscribeJob,
     startJob: startImageJob,
     getJob: getImageJob,
+    rateLimiter,
+    rateLimitScope: 'image',
   });
 
   const routeAgentJobs = agentJobs ? createAgentJobRouteHandler({
@@ -91,6 +120,7 @@ function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, 
     startJob: startAgentJob,
     getJob: getAgentJob,
     getArtifact: getAgentArtifact,
+    rateLimiter,
   }) : null;
 
   const routeImageBatches = createJobRouteHandler({
@@ -104,9 +134,11 @@ function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, 
     subscribeJob: subscribeImageBatchJob,
     startJob: startImageBatchJob,
     getJob: getImageBatchJob,
+    rateLimiter,
+    rateLimitScope: 'image_batch',
   });
 
   return { routeChatJobs, routeImageJobs, routeImageBatches, routeAgentJobs };
 }
 
-module.exports = { createJobRoutes, createJobRouteHandler, createAgentJobRouteHandler };
+module.exports = { JOB_CREATE_RATE_LIMIT, JOB_CREATE_RATE_WINDOW_MS, checkJobCreateRateLimit, createJobRoutes, createJobRouteHandler, createAgentJobRouteHandler };

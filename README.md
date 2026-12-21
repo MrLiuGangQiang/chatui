@@ -1021,7 +1021,8 @@ GET, POST
 | `CHATUI_PLUGINS_FILE` | `data/plugins.json` | HTTP/MCP 插件配置文件；该文件是部署数据，不提交、不打进镜像。生产可用只读挂载或 secret 路径覆盖 |
 | `CHATUI_AUTH_DB_FILE` | `data/chatui.sqlite` | 管理后台账户与会话的 SQLite 文件；该文件是部署数据，不提交、不打进镜像；删除后可重新引导首个管理员 |
 | `CHATUI_PLUGIN_TIMEOUT_MS` | `30000` | 单次 HTTP/MCP 插件工具调用超时，允许 1–120 秒 |
-| `CHATUI_PRINCIPAL_SECRET` | 每个服务进程随机生成 | 匿名 principal Cookie 的 HMAC 密钥；显式配置时至少 32 bytes。不要提交、记录或暴露该值。当前 JobStore 为进程内存，单实例无需持久化；多实例只有在共享同一密钥并配合粘性会话/一致 Job 存储时才有意义。 |
+| `CHATUI_PRINCIPAL_SECRET` | 自动生成并持久化到 `data/chatui-principal-secret` | 匿名 principal Cookie 和 Job owner 的 HMAC 密钥；默认首次启动自动生成，后续重启复用。显式配置时至少 32 bytes，并优先于自动文件。不要提交、记录或暴露该值；多实例应共享同一密钥文件或显式配置同一值。 |
+| `CHATUI_PRINCIPAL_SECRET_FILE` | `data/chatui-principal-secret` | 自动生成 principal 密钥的持久化路径；仅在未显式设置 `CHATUI_PRINCIPAL_SECRET` 时使用。部署时应放在持久化数据卷中。 |
 | `CHATUI_TENANT_ID` | `default` | 部署级 tenant 边界，会参与 Cookie 签名和 Job owner 派生；不是客户端可声明的用户/租户字段。不同安全域应使用不同值。 |
 | `CHATUI_PRINCIPAL_COOKIE_SECURE` | `auto` | `1` 始终添加 `Secure`，`0` 始终不添加，`auto` 仅在 Node 直连 TLS（或受信任代理报告 HTTPS）时添加。生产 HTTPS 反向代理部署建议显式设为 `1`。 |
 | `CHATUI_TRUST_PROXY` | 未设置 | 仅在请求必经受信任反向代理时设为 `1`；此时 Cookie 的 `auto` 模式才读取 `X-Forwarded-Proto`。不要在可直连应用端口时启用。 |

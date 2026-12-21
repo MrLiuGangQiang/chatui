@@ -119,6 +119,9 @@ function compactResumeSnapshot(job, req) {
 
 function createJobEvents({
   jobSubscribers,
+  syncJob = null,
+  loadJob = null,
+  removeJob = null,
   writerOptions = {},
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -392,9 +395,13 @@ function createJobEvents({
     return adopted;
   }
 
-  function notifyJob(job) {
-    if (job?.streamMode === 'agent') {
+  function notifyJob(job, options = {}) {
+    const remote = options?.remote === true;
+    if (!remote && job?.streamMode === 'agent') {
       job.agentStreamSeq = Math.max(0, Number.isSafeInteger(job.agentStreamSeq) ? job.agentStreamSeq : 0) + 1;
+    }
+    if (!remote && typeof syncJob === 'function') {
+      try { syncJob(job); } catch {}
     }
     const subscribers = jobSubscribers.get(job.id);
     if (!subscribers) return;
@@ -436,9 +443,13 @@ function createJobEvents({
     return createSubscriber(req, res);
   }
 
-  function subscribeJob(req, res, store) {
+  async function subscribeJob(req, res, store) {
     const id = getJobIdFromUrl(req);
-    const job = findOwnedJob(store, id, req.authPrincipal);
+    let job = findOwnedJob(store, id, req.authPrincipal);
+    if (!job && typeof loadJob === 'function') {
+      const loaded = await loadJob(String(store?.name || ''), id);
+      job = jobOwnedBy(loaded, req.authPrincipal) ? loaded : null;
+    }
     safeLog('[subscribeJob]', { id, found: !!job, path: redactUrl(req.url) });
     const subscriber = openSubscriber(req, res);
     if (job) {
@@ -476,10 +487,29 @@ function createJobEvents({
       }
     }
     if (store.get(id) === job) store.delete(id);
+    if (typeof removeJob === 'function') {
+      try { Promise.resolve(removeJob(String(store?.name || ''), id)).catch(() => {}); } catch {}
+    }
     return job;
   }
 
   return { notifyJob, subscribeJob, abortJob, disposeJob };
+}
+
+function closeJobSubscribersForId(jobSubscribers, id) {
+  if (!jobSubscribers || !id) return 0;
+  const subscribers = jobSubscribers.get(id);
+  if (!subscribers) return 0;
+  const unique = new Set(subscribers);
+  subscribers.clear();
+  jobSubscribers.delete(id);
+  for (const subscriber of unique) {
+    try {
+      if (typeof subscriber?.close === 'function') subscriber.close('job-disposed');
+      else subscriber?.res?.end?.();
+    } catch {}
+  }
+  return unique.size;
 }
 
 function closeJobSubscribers(jobSubscribers) {
@@ -500,4 +530,4 @@ function closeJobSubscribers(jobSubscribers) {
   return unique.size;
 }
 
-module.exports = { getJobIdFromUrl, publicJob, compactResumeSnapshot, createJobEvents, closeJobSubscribers };
+module.exports = { getJobIdFromUrl, publicJob, compactResumeSnapshot, createJobEvents, closeJobSubscribers, closeJobSubscribersForId };

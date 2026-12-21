@@ -1,4 +1,6 @@
 const { readBody, parseJson } = require('../../http/body');
+const { checkJobCreateRateLimit } = require('./jobs');
+const { rateLimitHeaders } = require('../../services/redis-rate-limit.service');
 
 const CLIENT_EXECUTION_TRACE_VERSION = 'client_execution_trace.v1';
 const CLIENT_EXECUTION_TRACE_MAX_BYTES = 64 * 1024;
@@ -11,7 +13,7 @@ function createReportedError(value = {}) {
   return error;
 }
 
-function createCoreRoutes({ appVersion, buildIdentity, readPublicConfig, readChangelog = () => [], readAnnouncements = () => [], subscribeAnnouncements = null, sendJson, sendMethodNotAllowed, proxyImage, registerChatStreamJob, requestTrace }) {
+function createCoreRoutes({ appVersion, buildIdentity, readPublicConfig, readChangelog = () => [], readAnnouncements = () => [], subscribeAnnouncements = null, sendJson, sendMethodNotAllowed, proxyImage, registerChatStreamJob, requestTrace, rateLimiter = null }) {
   async function recordClientExecutionTrace(req, res) {
     try {
       const body = parseJson(await readBody(req, { maxBytes: CLIENT_EXECUTION_TRACE_MAX_BYTES }));
@@ -90,7 +92,15 @@ function createCoreRoutes({ appVersion, buildIdentity, readPublicConfig, readCha
       path: '/api/chat-stream-jobs',
       method: 'POST',
       routeTag: 'chat-job',
-      handler: registerChatStreamJob,
+      handler: async (req, res) => {
+        const limited = await checkJobCreateRateLimit(req, rateLimiter, 'chat_stream');
+        if (!limited.allowed) {
+          return sendJson(res, 429, {
+            error: { code: 'RATE_LIMITED', message: '任务创建过于频繁，请稍后重试' },
+          }, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, no-store', ...rateLimitHeaders(limited) });
+        }
+        return registerChatStreamJob(req, res);
+      },
     },
     {
       path: '/api/client-execution-trace',

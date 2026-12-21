@@ -2,7 +2,7 @@ const { sendJson } = require('../http/response');
 const { performance } = require('perf_hooks');
 const { StringDecoder } = require('string_decoder');
 const { normalizeExtraHeaders } = require('../proxy/headers');
-const { makeJobId, getJobIdFromUrl, publicJob, extractProxyRequest, createUpstreamFetch, readUpstreamText, safeParseJson, respondJobError, normalizeUpstreamErrorMessage, findJobOr404, responsesInputFileDataParts } = require('./common');
+const { makeJobId, getJobIdFromUrl, publicJob, extractProxyRequest, createUpstreamFetch, readUpstreamText, safeParseJson, respondJobError, normalizeUpstreamErrorMessage, responsesInputFileDataParts } = require('./common');
 const { normalizeContentText, normalizeReasoningText } = require('./reasoning');
 const chatStreamParser = require('./chat-stream-parser');
 const { DEFAULT_CONTEXT_WINDOW_TOKENS, applyContextBudgetToOpenAiPayload } = require('../../shared/config/context-budget');
@@ -10,8 +10,8 @@ const { safeLog, redactUrl } = require('../logging/safe-log');
 const { limiter, withLimiter } = require('../concurrency');
 const { extractResponsesStreamDelta, extractResponsesSources, webSourcesMarkdown } = require('../proxy/responses-stream');
 const executionProtocolValidator = require('../validators/dispatch-contract.validator');
-const { assertJobOwnedBy, assertRequestPrincipal, bindJobOwner, jobOwnerScope } = require('../security/job-ownership');
-const { JOB_RESPONSE_HEADERS } = require('./http-contract');
+const { assertJobOwnedBy, assertRequestPrincipal, bindJobOwner, findOwnedJob, jobOwnedBy, jobOwnerScope } = require('../security/job-ownership');
+const { JOB_RESPONSE_HEADERS, sendJobNotFound } = require('./http-contract');
 const {
   executionConsumedError,
   executionIdempotencyConflictError,
@@ -49,6 +49,7 @@ function makeChatJob(jobId, baseUrl, apiKey, payload, { stream = true, extraHead
   const targetPath = normalizedApi === 'responses' ? '/responses' : '/chat/completions';
   return {
     id: jobId,
+    kind: 'chat',
     status: 'running',
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -136,7 +137,7 @@ function pluginUnsupportedTransportError() {
   return error;
 }
 
-function createChatJobHandlers({ chatJobs, notifyJob, upstreamTimeoutMs, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null, pluginService = null }) {
+function createChatJobHandlers({ chatJobs, notifyJob, syncJob = null, loadJob = null, upstreamTimeoutMs, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null, pluginService = null }) {
 function chatToolCalls(data = {}) {
   const message = data?.choices?.[0]?.message || {};
   const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
@@ -473,6 +474,7 @@ try {
     chatJobs.set(jobId, job);
     job.parentTraceId = req._traceId || '';
     job.rootTraceId = req._rootTraceId || '';
+    if (typeof syncJob === 'function') await syncJob(job, { flush: true });
   }
   if (body.start === true && !job.streamStarted && job.status === 'running') withLimiter(
     limiter,
@@ -497,6 +499,8 @@ let payload = body.payload || {};
 let jobId = String(body?.jobId || '');
 let validationStage = 'prepare_payload';
 let pluginClientTokens = {};
+let claimedIdempotency = null;
+let claimCommitted = false;
 const traceExecution = (event, extra = {}) => requestTrace?.[event]?.({
   traceId: req._traceId || '',
   rootTraceId: req._rootTraceId || '',
@@ -564,10 +568,11 @@ try {
     const key = deriveIdempotencyKey(plan);
     const fingerprint = contentFingerprint(plan);
     const scope = executionIdempotencyScope(jobOwnerScope(principal), body.submissionId, jobId);
-    const idem = idempotencyTable.check({ key, fingerprint, scope });
+    const idem = await idempotencyTable.claim({ key, fingerprint, scope, result: jobId });
     if (idem.status === 'conflict') throw executionIdempotencyConflictError(idem.result);
-    if (idem.status === 'consumed') throw executionConsumedError(idem.result);
+    if (idem.status === 'consumed' || idem.status === 'pending') throw executionConsumedError(idem.result);
     idempotencyEntry = { key, fingerprint, scope };
+    claimedIdempotency = idempotencyEntry;
   }
   // Design doc v2.7 7.1: provider capability gate before Job creation.
   // Unconfigured provider (null) keeps baseline behavior (allow).
@@ -585,6 +590,7 @@ try {
   traceExecution('executionAccepted');
   const job = {
     id: jobId,
+    kind: 'chat',
     status: 'running',
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -610,8 +616,10 @@ try {
   };
   bindJobOwner(job, principal);
   chatJobs.set(job.id, job);
+  if (typeof syncJob === 'function') await syncJob(job, { flush: true });
   if (idempotencyEntry && idempotencyTable) {
-    idempotencyTable.consume({ ...idempotencyEntry, result: job.id });
+    await idempotencyTable.consume({ ...idempotencyEntry, result: job.id });
+    claimCommitted = true;
   }
   job.parentTraceId = req._traceId || '';
   job.rootTraceId = req._rootTraceId || '';
@@ -621,22 +629,34 @@ try {
     { signal: jobCancellationSignal(job) },
   ).catch(err => {
     if (failJobIfRunning(job, err)) notifyJob(job);
-  }).finally(() => {
-    if (job.status === 'error') releaseJobIdempotency(job, idempotencyTable);
+  }).finally(async () => {
+    if (job.status === 'error') await releaseJobIdempotency(job, idempotencyTable);
   });
   sendJson(res, 202, publicJob(job), JOB_RESPONSE_HEADERS);
 } catch (err) {
+  if (claimedIdempotency && !claimCommitted) {
+    await releaseJobIdempotency({
+      id: jobId,
+      idempotencyKey: claimedIdempotency.key,
+      idempotencyFingerprint: claimedIdempotency.fingerprint,
+      idempotencyScope: claimedIdempotency.scope,
+    }, idempotencyTable).catch(() => {});
+  }
   traceExecution('executionRejected', { error: err });
   respondJobError(res, err);
 }
 }
 
-function getChatJob(req, res) {
-safeLog('[getChatJob]', { path: redactUrl(req.url) });
-const id = getJobIdFromUrl(req);
-const job = findJobOr404(chatJobs, id, res, req.authPrincipal);
-if (!job) return;
-sendJson(res, 200, publicJob(job, { resumeUrl: req.url }), JOB_RESPONSE_HEADERS);
+async function getChatJob(req, res) {
+  safeLog('[getChatJob]', { path: redactUrl(req.url) });
+  const id = getJobIdFromUrl(req);
+  let job = findOwnedJob(chatJobs, id, req.authPrincipal);
+  if (!job && typeof loadJob === 'function') {
+    const loaded = await loadJob('chat', id);
+    job = jobOwnedBy(loaded, req.authPrincipal) ? loaded : null;
+  }
+  if (!job) return sendJobNotFound(res);
+  sendJson(res, 200, publicJob(job, { resumeUrl: req.url }), JOB_RESPONSE_HEADERS);
 }
 
 

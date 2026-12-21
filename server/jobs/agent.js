@@ -7,7 +7,7 @@ const { readBody, parseJson } = require('../http/body');
 const { normalizeBaseUrl } = require('../security/url-policy');
 const { DEFAULT_UPSTREAM_BASE_URL } = require('../config');
 const { normalizeExtraHeaders } = require('../proxy/headers');
-const { publicJob, findJobOr404, respondJobError } = require('./common');
+const { publicJob, respondJobError } = require('./common');
 const { JOB_RESPONSE_HEADERS, sendJobNotFound } = require('./http-contract');
 const { pathSegments, getJobIdFromUrl } = require('./job-url');
 const {
@@ -15,6 +15,7 @@ const {
   bindJobOwner,
   assertJobOwnedBy,
   findOwnedJob,
+  jobOwnedBy,
 } = require('../security/job-ownership');
 const {
   preserveJobCancellation,
@@ -489,6 +490,8 @@ function createAgentJobHandlers({
   agentJobs,
   pluginService = null,
   notifyJob = () => {},
+  syncJob = null,
+  loadJob = null,
   upstreamTimeoutMs,
   agentRunTimeoutMs,
   contextWindowTokens,
@@ -546,6 +549,7 @@ function createAgentJobHandlers({
       agentJobs.set(job.id, job);
       job.parentTraceId = req._traceId || '';
       job.rootTraceId = req._rootTraceId || '';
+      if (typeof syncJob === 'function') await syncJob(job, { flush: true });
 
       withLimiter(
         limiter,
@@ -576,10 +580,14 @@ function createAgentJobHandlers({
     }
   }
 
-  function getAgentJob(req, res) {
+  async function getAgentJob(req, res) {
     const id = getJobIdFromUrl(req);
-    const job = findJobOr404(agentJobs, id, res, req.authPrincipal);
-    if (!job) return;
+    let job = findOwnedJob(agentJobs, id, req.authPrincipal);
+    if (!job && typeof loadJob === 'function') {
+      const loaded = await loadJob('agent', id);
+      job = jobOwnedBy(loaded, req.authPrincipal) ? loaded : null;
+    }
+    if (!job) return sendJobNotFound(res);
     return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
   }
 

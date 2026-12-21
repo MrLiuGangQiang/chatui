@@ -5,10 +5,10 @@ const { resolvePidDir, resolvePidFiles, writePidFiles, removeOwnPidFiles } = req
 
 loadLocalEnv({ root: __dirname });
 
-const { HOST, PORT } = require('./server/config');
+const { HOST, PORT, PRINCIPAL_SECRET_FILE } = require('./server/config');
 const { createApp } = require('./server/app');
 
-const { server, requestTrace } = createApp();
+const { server, requestTrace } = createApp({ principalSecretFile: PRINCIPAL_SECRET_FILE });
 
 // HTTP server tuning: prevent socket exhaustion under high traffic
 server.keepAliveTimeout = 65000;

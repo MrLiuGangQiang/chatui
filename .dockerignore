@@ -36,3 +36,4 @@ data/announcements/*
 data/plugins.json
 data/chatui.sqlite
 data/chatui.sqlite-*
+data/chatui-principal-secret*

@@ -94,6 +94,9 @@ function createImageBatchJobHandlers({
   idempotencyTable = null,
   providerCapabilities = null,
   notifyJob = () => {},
+  syncJob = null,
+  loadJob = null,
+  removeJob = null,
   runImageJobImpl = runImageJob,
 }) {
   function parentTerminal(parent) {
@@ -107,20 +110,29 @@ function createImageBatchJobHandlers({
         ? '多图任务全部失败'
         : `多图任务完成，但 ${failed.length}/${tasks.length} 个子任务失败`;
       if (firstError) parent.error += `：${firstError}`;
-      releaseJobIdempotency(parent, idempotencyTable);
+      releaseBatchIdempotency(parent);
     } else {
       parent.status = 'done';
       parent.error = '';
     }
   }
 
-  function notifyImageBatchJob(parent) {
+  function releaseBatchIdempotency(parent) {
+    if (!parent) return;
+    Promise.resolve(releaseJobIdempotency(parent, idempotencyTable)).catch(() => {});
+  }
+
+  function notifyImageBatchJob(parent, options = {}) {
+    if (options?.remote !== true && typeof syncJob === 'function') {
+      try { syncJob(parent); } catch {}
+    }
     const subscribers = jobSubscribers.get(parent.id);
     if (!subscribers) return;
     const data = `event: update\ndata: ${JSON.stringify(publicImageBatchJob(parent))}\n\n`;
     const terminal = parent.status === 'done' || parent.status === 'error';
     for (const subscriber of [...subscribers]) {
-      if (subscriber?.job !== parent) continue;
+      if (subscriber?.job?.id !== parent.id) continue;
+      subscriber.job = parent;
       const res = subscriber.res;
       if (!res || !jobOwnedBy(parent, subscriber.principal)) {
         subscribers.delete(subscriber);
@@ -163,7 +175,7 @@ function createImageBatchJobHandlers({
     }
     parent.status = 'error';
     parent.error = '任务运行超时，已自动清理';
-    releaseJobIdempotency(parent, idempotencyTable);
+    releaseBatchIdempotency(parent);
     parent.updatedAt = Date.now();
     notifyImageBatchJob(parent);
   }
@@ -181,9 +193,13 @@ function createImageBatchJobHandlers({
     notifyImageBatchJob(parent);
   }
 
-  function subscribeImageBatchJob(req, res) {
+  async function subscribeImageBatchJob(req, res) {
     const id = getJobIdFromUrl(req);
-    const parent = findOwnedJob(imageBatchJobs, id, req.authPrincipal);
+    let parent = findOwnedJob(imageBatchJobs, id, req.authPrincipal);
+    if (!parent && typeof loadJob === 'function') {
+      const loaded = await loadJob('image_batch', id);
+      parent = jobOwnedBy(loaded, req.authPrincipal) ? loaded : null;
+    }
     if (!parent) {
       res.writeHead(200, JOB_SSE_HEADERS);
       res.write(`event: update\ndata: ${JSON.stringify({ status: 'error', error: { message: JOB_NOT_FOUND_MESSAGE } })}\n\n`);
@@ -229,7 +245,7 @@ function createImageBatchJobHandlers({
       notifyJob(child);
     }
     notifyImageBatchJob(parent);
-    releaseJobIdempotency(parent, idempotencyTable);
+    releaseBatchIdempotency(parent);
     return parent;
   }
 
@@ -251,8 +267,14 @@ function createImageBatchJobHandlers({
     }
     for (const childId of parent.childIds || []) {
       imageJobs.delete(childId);
+      if (typeof removeJob === 'function') {
+        try { Promise.resolve(removeJob('image', childId)).catch(() => {}); } catch {}
+      }
     }
     store.delete(id);
+    if (typeof removeJob === 'function') {
+      try { Promise.resolve(removeJob('image_batch', id)).catch(() => {}); } catch {}
+    }
     return parent;
   }
 
@@ -287,6 +309,8 @@ function createImageBatchJobHandlers({
     const extracted = await extractProxyRequest(req, res);
     if (!extracted) return;
     const { body, baseUrl, apiKey, extraHeaders } = extracted;
+    let claimedIdempotency = null;
+    let claimCommitted = false;
     try {
       const contract = {
         schema_version: body.schema_version,
@@ -312,13 +336,16 @@ function createImageBatchJobHandlers({
       const fingerprint = contentFingerprint(plan);
       const idempotencyScope = executionIdempotencyScope(jobOwnerScope(principal), contract.submissionId, batchId);
       if (idempotencyTable) {
-        const idempotency = idempotencyTable.check({
-          key: deriveIdempotencyKey(plan),
+        const idempotencyKey = deriveIdempotencyKey(plan);
+        const idempotency = await idempotencyTable.claim({
+          key: idempotencyKey,
           fingerprint,
           scope: idempotencyScope,
+          result: batchId,
         });
         if (idempotency.status === 'conflict') throw executionIdempotencyConflictError(idempotency.result);
-        if (idempotency.status === 'consumed') throw executionConsumedError(idempotency.result);
+        if (idempotency.status === 'consumed' || idempotency.status === 'pending') throw executionConsumedError(idempotency.result);
+        claimedIdempotency = { key: idempotencyKey, fingerprint, scope: idempotencyScope };
       }
 
       const parent = {
@@ -370,8 +397,13 @@ function createImageBatchJobHandlers({
         bindJobOwner(child, principal);
         imageJobs.set(child.id, child);
       });
+      if (typeof syncJob === 'function') {
+        await syncJob(parent, { flush: true });
+        await Promise.all(children.map(child => syncJob(child, { flush: true })));
+      }
       if (idempotencyTable) {
-        idempotencyTable.consume({ key: deriveIdempotencyKey(plan), fingerprint, scope: idempotencyScope, result: parent.id });
+        await idempotencyTable.consume({ key: deriveIdempotencyKey(plan), fingerprint, scope: idempotencyScope, result: parent.id });
+        claimCommitted = true;
       }
 
       for (const child of children) {
@@ -390,19 +422,31 @@ function createImageBatchJobHandlers({
           if (failJobIfRunning(child, error)) childNotify(child);
         }).finally(() => {
           if (!childReported && child.status === 'error') childNotify(child);
-          if (parent.status === 'error') releaseJobIdempotency(parent, idempotencyTable);
+          if (parent.status === 'error') releaseBatchIdempotency(parent);
         });
       }
 
       sendJson(res, 202, publicImageBatchJob(parent), JOB_RESPONSE_HEADERS);
     } catch (error) {
+      if (claimedIdempotency && !claimCommitted) {
+        await releaseJobIdempotency({
+          id: batchId,
+          idempotencyKey: claimedIdempotency.key,
+          idempotencyFingerprint: claimedIdempotency.fingerprint,
+          idempotencyScope: claimedIdempotency.scope,
+        }, idempotencyTable).catch(() => {});
+      }
       respondJobError(res, error);
     }
   }
 
-  function getImageBatchJob(req, res) {
+  async function getImageBatchJob(req, res) {
     const id = getJobIdFromUrl(req);
-    const parent = findOwnedJob(imageBatchJobs, id, req.authPrincipal);
+    let parent = findOwnedJob(imageBatchJobs, id, req.authPrincipal);
+    if (!parent && typeof loadJob === 'function') {
+      const loaded = await loadJob('image_batch', id);
+      parent = jobOwnedBy(loaded, req.authPrincipal) ? loaded : null;
+    }
     if (!parent) {
       return sendJson(res, 404, { error: { message: JOB_NOT_FOUND_MESSAGE } }, JOB_RESPONSE_HEADERS);
     }
@@ -417,6 +461,7 @@ function createImageBatchJobHandlers({
     disposeImageBatchJob,
     publicImageBatchJob,
     makeBatchJobId,
+    notifyImageBatchJob,
   };
 }
 

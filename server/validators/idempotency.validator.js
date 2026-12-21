@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const dispatchContract = require('../../shared/dispatch-contract');
 
 const IDEMPOTENCY_TTL_MS = Number(process.env.IDEMPOTENCY_TTL_MS || 24 * 60 * 60 * 1000);
+const IDEMPOTENCY_PENDING_TTL_MS = Number(process.env.IDEMPOTENCY_PENDING_TTL_MS || 60 * 1000);
 const MAX_IDEMPOTENCY_ENTRIES = Number(process.env.MAX_IDEMPOTENCY_ENTRIES || 20000);
 
 function planWithoutIdempotency(plan = {}) {
@@ -48,8 +49,9 @@ function scopedKey(scope = '', value = '') {
 
 function createIdempotencyTable(options = {}) {
   const ttlMs = Number(options.ttlMs || IDEMPOTENCY_TTL_MS);
+  const pendingTtlMs = Number(options.pendingTtlMs || IDEMPOTENCY_PENDING_TTL_MS);
   const maxEntries = Number(options.maxEntries || MAX_IDEMPOTENCY_ENTRIES);
-  const table = new Map(); // physical key -> { logicalKey, scope, fingerprint, result, consumedAt }
+  const table = new Map(); // physical key -> { logicalKey, scope, fingerprint, result, state, consumedAt, pendingUntil }
   const keyIndex = new Map(); // scoped logical idempotency key -> physical key
   // Secondary index keeps content-fingerprint dedup O(1). Without it every
   // execution check linearly scans up to maxEntries rows. The index maps a
@@ -91,11 +93,15 @@ function createIdempotencyTable(options = {}) {
   }
 
   function isExpired(entry, now) {
-    return !entry || now - entry.consumedAt > ttlMs;
+    if (!entry) return true;
+    if (entry.state === 'pending') return Number(entry.pendingUntil || 0) <= now;
+    return now - Number(entry.consumedAt || 0) > ttlMs;
   }
 
   // Returns { status: 'consumed', result } when the key OR the canonical
   // content fingerprint is already consumed, otherwise { status: 'new' }.
+  // Pending claims are treated as consumed by read-only checks so callers that
+  // do not use claim() never start a second execution during the same window.
   // Reads are O(1): TTL expiry is evaluated lazily for just the matched
   // entry, and the full-table sweep only runs on writes (consume) and size(),
   // which is also where the max-entries bound is enforced.
@@ -130,6 +136,34 @@ function createIdempotencyTable(options = {}) {
     return Object.freeze({ status: 'new' });
   }
 
+  function claim({ key = '', fingerprint = '', scope = '', result = null, now = Date.now() } = {}) {
+    const checked = check({ key, fingerprint, scope, now });
+    if (checked.status !== 'new') return checked;
+    sweep(now);
+    const normalizedKey = String(key || '');
+    if (!normalizedKey) return Object.freeze({ status: 'new' });
+    const normalizedScope = String(scope || '');
+    const normalizedFingerprint = String(fingerprint || '');
+    const logicalKey = scopedKey(normalizedScope, normalizedKey);
+    const physicalKey = scopedKey(normalizedScope, `${normalizedKey}\0${normalizedFingerprint}`);
+    table.set(physicalKey, {
+      logicalKey,
+      scope: normalizedScope,
+      fingerprint: normalizedFingerprint,
+      result: result === undefined ? null : result,
+      state: 'pending',
+      consumedAt: now,
+      pendingUntil: now + pendingTtlMs,
+    });
+    keyIndex.set(logicalKey, physicalKey);
+    const fingerprintKey = scopedKey(normalizedScope, normalizedFingerprint);
+    if (normalizedFingerprint && !fingerprintIndex.has(fingerprintKey)) {
+      fingerprintIndex.set(fingerprintKey, physicalKey);
+    }
+    sweep(now);
+    return Object.freeze({ status: 'new' });
+  }
+
   function consume({ key = '', fingerprint = '', scope = '', result = null, now = Date.now() } = {}) {
     sweep(now);
     const normalizedKey = String(key || '');
@@ -145,13 +179,16 @@ function createIdempotencyTable(options = {}) {
       scope: normalizedScope,
       fingerprint: normalizedFingerprint,
       result: result === undefined ? null : result,
+      state: 'consumed',
       consumedAt: now,
+      pendingUntil: 0,
     });
     keyIndex.set(logicalKey, physicalKey);
     const fingerprintKey = scopedKey(normalizedScope, normalizedFingerprint);
     if (normalizedFingerprint && !fingerprintIndex.has(fingerprintKey)) {
       fingerprintIndex.set(fingerprintKey, physicalKey);
     }
+    sweep(now);
     return true;
   }
 
@@ -172,6 +209,7 @@ function createIdempotencyTable(options = {}) {
 
   return Object.freeze({
     check,
+    claim,
     consume,
     size,
     sweep,
@@ -197,6 +235,7 @@ function executionIdempotencyConflictError(result = null) {
 
 module.exports = {
   IDEMPOTENCY_TTL_MS,
+  IDEMPOTENCY_PENDING_TTL_MS,
   MAX_IDEMPOTENCY_ENTRIES,
   planWithoutIdempotency,
   contentFingerprint,

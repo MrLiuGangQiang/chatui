@@ -1,5 +1,5 @@
 const { sendJson } = require('../http/response');
-const { makeJobId, getJobIdFromUrl, publicJob, extractProxyRequest, createUpstreamFetch, readUpstreamText, safeParseJson, respondJobError, normalizeUpstreamErrorMessage, findJobOr404 } = require('./common');
+const { makeJobId, getJobIdFromUrl, publicJob, extractProxyRequest, createUpstreamFetch, readUpstreamText, safeParseJson, respondJobError, normalizeUpstreamErrorMessage } = require('./common');
 const { safeLog } = require('../logging/safe-log');
 const { limiter, withLimiter } = require('../concurrency');
 const executionProtocolValidator = require('../validators/dispatch-contract.validator');
@@ -11,8 +11,8 @@ const {
   contentFingerprint,
 } = require('../validators/idempotency.validator');
 const { assertProviderCapability } = require('../validators/provider-capability.validator');
-const { assertJobOwnedBy, assertRequestPrincipal, bindJobOwner, jobOwnerScope } = require('../security/job-ownership');
-const { JOB_RESPONSE_HEADERS } = require('./http-contract');
+const { assertJobOwnedBy, assertRequestPrincipal, bindJobOwner, findOwnedJob, jobOwnedBy, jobOwnerScope } = require('../security/job-ownership');
+const { JOB_RESPONSE_HEADERS, sendJobNotFound } = require('./http-contract');
 const { IMAGE_EDIT_TRANSPORT } = require('../config');
 const {
   failJobIfRunning,
@@ -236,6 +236,7 @@ function createImageJobFromRequestBody(jobId, body = {}, { baseUrl, apiKey, extr
   const transport = resolveImageJobTransport(mode, body.transport || body.payload?.transport);
   return {
     id: jobId,
+    kind: 'image',
     status: 'running',
     mode,
     transport,
@@ -403,7 +404,7 @@ async function runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, er
   return job;
 }
 
-function createImageJobHandlers({ imageJobs, notifyJob, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null }) {
+function createImageJobHandlers({ imageJobs, notifyJob, syncJob = null, loadJob = null, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null }) {
   async function startImageJob(req, res) {
     const extracted = await extractProxyRequest(req, res);
     if (!extracted) return;
@@ -411,6 +412,8 @@ function createImageJobHandlers({ imageJobs, notifyJob, upstreamTimeoutMs, reque
     let prepared = null;
     let jobId = String(body?.jobId || '');
     let validationStage = 'prepare_request';
+    let claimedIdempotency = null;
+    let claimCommitted = false;
     const traceExecution = (event, extra = {}) => requestTrace?.[event]?.({
       traceId: req._traceId || '',
       rootTraceId: req._rootTraceId || '',
@@ -463,9 +466,11 @@ function createImageJobHandlers({ imageJobs, notifyJob, upstreamTimeoutMs, reque
         const key = deriveIdempotencyKey(plan);
         const fingerprint = contentFingerprint(plan);
         const scope = executionIdempotencyScope(jobOwnerScope(principal), body.submissionId, jobId);
-        const idem = idempotencyTable.check({ key, fingerprint, scope });
-        if (idem.status === 'consumed') throw executionConsumedError(idem.result);
+        const idem = await idempotencyTable.claim({ key, fingerprint, scope, result: jobId });
+        if (idem.status === 'conflict') throw executionIdempotencyConflictError(idem.result);
+        if (idem.status === 'consumed' || idem.status === 'pending') throw executionConsumedError(idem.result);
         idempotencyEntry = { key, fingerprint, scope };
+        claimedIdempotency = idempotencyEntry;
       }
       // Design doc v2.7 7.1: provider capability gate before Job creation.
       if (providerCapabilities && executionContract.dispatchContract) {
@@ -493,8 +498,10 @@ function createImageJobHandlers({ imageJobs, notifyJob, upstreamTimeoutMs, reque
       }
       bindJobOwner(job, principal);
       imageJobs.set(job.id, job);
+      if (typeof syncJob === 'function') await syncJob(job, { flush: true });
       if (idempotencyEntry && idempotencyTable) {
-        idempotencyTable.consume({ ...idempotencyEntry, result: job.id });
+        await idempotencyTable.consume({ ...idempotencyEntry, result: job.id });
+        claimCommitted = true;
       }
       job.parentTraceId = req._traceId || '';
       job.rootTraceId = req._rootTraceId || '';
@@ -504,11 +511,19 @@ function createImageJobHandlers({ imageJobs, notifyJob, upstreamTimeoutMs, reque
         { signal: jobCancellationSignal(job) },
       ).catch(err => {
         if (failJobIfRunning(job, err)) notifyJob?.(job);
-      }).finally(() => {
-        if (job.status === 'error') releaseJobIdempotency(job, idempotencyTable);
+      }).finally(async () => {
+        if (job.status === 'error') await releaseJobIdempotency(job, idempotencyTable);
       });
       sendJson(res, 202, publicJob(job), JOB_RESPONSE_HEADERS);
     } catch (err) {
+      if (claimedIdempotency && !claimCommitted) {
+        await releaseJobIdempotency({
+          id: jobId,
+          idempotencyKey: claimedIdempotency.key,
+          idempotencyFingerprint: claimedIdempotency.fingerprint,
+          idempotencyScope: claimedIdempotency.scope,
+        }, idempotencyTable).catch(() => {});
+      }
       traceExecution('executionRejected', { error: err });
       errorLog?.log?.(err, {
         source: 'image_job_rejected',
@@ -519,10 +534,14 @@ function createImageJobHandlers({ imageJobs, notifyJob, upstreamTimeoutMs, reque
     }
   }
 
-  function getImageJob(req, res) {
+  async function getImageJob(req, res) {
     const id = getJobIdFromUrl(req);
-    const job = findJobOr404(imageJobs, id, res, req.authPrincipal);
-    if (!job) return;
+    let job = findOwnedJob(imageJobs, id, req.authPrincipal);
+    if (!job && typeof loadJob === 'function') {
+      const loaded = await loadJob('image', id);
+      job = jobOwnedBy(loaded, req.authPrincipal) ? loaded : null;
+    }
+    if (!job) return sendJobNotFound(res);
     sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
   }
 

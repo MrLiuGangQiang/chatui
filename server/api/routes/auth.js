@@ -2,6 +2,7 @@
 
 const { readBody, parseJson } = require('../../http/body');
 const { sendJson, sendError } = require('../../http/response');
+const { rateLimitHeaders } = require('../../services/redis-rate-limit.service');
 const {
   readSessionToken,
   serializeSessionCookie,
@@ -14,6 +15,8 @@ const AUTH_HEADERS = Object.freeze({
   'Pragma': 'no-cache',
 });
 const MAX_AUTH_BODY_BYTES = 16 * 1024;
+const AUTH_RATE_LIMIT = Math.max(1, Number(process.env.CHATUI_AUTH_RATE_LIMIT) || 20);
+const AUTH_RATE_WINDOW_MS = Math.max(1000, Number(process.env.CHATUI_AUTH_RATE_WINDOW_MS) || 5 * 60 * 1000);
 const PUBLIC_SERVER_ERROR_CODES = new Set(['AUTH_STORAGE_WRITE_FAILED', 'AUTH_DB_CORRUPT']);
 
 function authRouteError(message, code, statusCode) {
@@ -50,7 +53,7 @@ function cookieMaxAgeSeconds(expiresAt) {
   return Number.isFinite(remaining) && remaining > 0 ? remaining : 30 * 24 * 60 * 60;
 }
 
-function createAuthRoutes({ accountService, errorLog } = {}) {
+function createAuthRoutes({ accountService, errorLog, rateLimiter = null } = {}) {
   async function requireAccountService() {
     if (!accountService || typeof accountService.getSessionInfo !== 'function') {
       throw authRouteError('账户服务暂不可用，请稍后重试', 'AUTH_UNAVAILABLE', 503);
@@ -72,8 +75,21 @@ function createAuthRoutes({ accountService, errorLog } = {}) {
       if (pathname === '/api/auth/register' || pathname === '/api/auth/login') {
         if (req.method !== 'POST') return methodNotAllowed(res);
         requireJson(req);
-        const body = parseJson(await readBody(req, { maxBytes: MAX_AUTH_BODY_BYTES }));
         const registering = pathname === '/api/auth/register';
+        const limited = rateLimiter && typeof rateLimiter.check === 'function'
+          ? await rateLimiter.check({
+              scope: `auth:${registering ? 'register' : 'login'}`,
+              identity: req.socket?.remoteAddress || 'unknown',
+              limit: AUTH_RATE_LIMIT,
+              windowMs: AUTH_RATE_WINDOW_MS,
+            })
+          : { allowed: true, limit: AUTH_RATE_LIMIT, remaining: AUTH_RATE_LIMIT, resetMs: AUTH_RATE_WINDOW_MS };
+        if (!limited.allowed) {
+          return sendJson(res, 429, {
+            error: { code: 'RATE_LIMITED', message: '操作过于频繁，请稍后重试' },
+          }, { ...AUTH_HEADERS, ...rateLimitHeaders(limited) });
+        }
+        const body = parseJson(await readBody(req, { maxBytes: MAX_AUTH_BODY_BYTES }));
         const result = registering ? await service.register(body) : await service.login(body);
         const cookie = serializeSessionCookie(result.token, req, {
           maxAgeSeconds: cookieMaxAgeSeconds(result.expiresAt),

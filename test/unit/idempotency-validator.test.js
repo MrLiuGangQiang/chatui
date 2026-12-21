@@ -96,6 +96,24 @@ function testBoundedTableEvictsOldestEntry() {
   assert.deepStrictEqual(table.check({ key: 'ep1-key-1', fingerprint: '', now: base + 5 }), { status: 'new' });
 }
 
+function testClaimReservesPendingThenConsumePublishesResult() {
+  const table = idempotency.createIdempotencyTable({ ttlMs: 60_000, pendingTtlMs: 1000, maxEntries: 10 });
+  const request = { key: 'ep1-claim', fingerprint: 'fp-claim', scope: 'owner:submission', result: 'job-1' };
+  assert.deepStrictEqual(table.claim(request), { status: 'new' });
+  assert.strictEqual(table.claim({ ...request, result: 'job-2' }).status, 'consumed');
+  assert.strictEqual(table.consume({ ...request, result: 'job-1' }), true);
+  const consumed = table.check(request);
+  assert.strictEqual(consumed.status, 'consumed');
+  assert.strictEqual(consumed.result, 'job-1');
+}
+
+function testPendingClaimExpiresAndAllowsRetry() {
+  const table = idempotency.createIdempotencyTable({ ttlMs: 60_000, pendingTtlMs: 1000, maxEntries: 10 });
+  assert.strictEqual(table.claim({ key: 'ep1-pending', fingerprint: 'fp', scope: 'owner', result: 'job-1', now: 1000 }).status, 'new');
+  assert.strictEqual(table.claim({ key: 'ep1-pending', fingerprint: 'fp', scope: 'owner', result: 'job-1', now: 1500 }).status, 'consumed');
+  assert.strictEqual(table.claim({ key: 'ep1-pending', fingerprint: 'fp', scope: 'owner', result: 'job-1', now: 2001 }).status, 'new');
+}
+
 function testExecutionConsumedErrorShape() {
   const error = idempotency.executionConsumedError({ jobId: 'job-1' });
   assert.strictEqual(error.code, 'execution.consumed');
@@ -189,6 +207,8 @@ module.exports = [
   testConsumedByContentHitsEvenWithDifferentKey,
   testTtlExpiryAllowsResubmission,
   testBoundedTableEvictsOldestEntry,
+  testClaimReservesPendingThenConsumePublishesResult,
+  testPendingClaimExpiresAndAllowsRetry,
   testExecutionConsumedErrorShape,
   testFingerprintIndexExpiresWithTtl,
   testFingerprintIndexRehomesAfterDuplicateKeyExpiry,

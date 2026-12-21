@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { readOrCreatePrincipalSecret } = require('./principal-secret');
 
 const PRINCIPAL_COOKIE_NAME = 'chatui_principal';
 const PRINCIPAL_VERSION = 'v1';
@@ -173,6 +174,7 @@ function principalOwnerKey(principal) {
 function createRequestPrincipalService({
   env = process.env,
   secret = env.CHATUI_PRINCIPAL_SECRET,
+  secretFile = '',
   tenantId = env.CHATUI_TENANT_ID || DEFAULT_TENANT_ID,
   cookieName = PRINCIPAL_COOKIE_NAME,
   cookieSecure = env.CHATUI_PRINCIPAL_COOKIE_SECURE,
@@ -181,7 +183,12 @@ function createRequestPrincipalService({
   randomBytes = crypto.randomBytes,
   now = Date.now,
 } = {}) {
-  const normalizedSecret = normalizeSecret(secret, randomBytes);
+  const resolvedSecret = secret === undefined || secret === null || secret === ''
+    ? secretFile
+      ? readOrCreatePrincipalSecret(secretFile)
+      : secret
+    : secret;
+  const normalizedSecret = normalizeSecret(resolvedSecret, randomBytes);
   const normalizedTenantId = normalizeTenantId(tenantId);
   const secureMode = normalizeCookieSecureMode(cookieSecure);
   const maxAgeSeconds = normalizeCookieMaxAge(cookieMaxAgeSeconds);

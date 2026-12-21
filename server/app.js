@@ -1,11 +1,11 @@
 const http = require('http');
+const Redis = require('ioredis');
 const { APP_VERSION, BUILD_IDENTITY, ROOT, ROOT_WITH_SEP, ANNOUNCEMENTS_DIR, MODEL_RECOMMENDATION_FILE, PLUGINS_FILE, AUTH_DB_FILE, PLUGIN_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, AGENT_RUN_TIMEOUT_MS, CONTEXT_WINDOW_TOKENS, PROVIDER_CAPABILITIES, ALLOWED_PROXY_METHODS, ALLOWED_PROXY_PATHS, REDIS_URL, readPublicConfig } = require('./config');
 const { createJobStores, startJobSweeper } = require('./jobs/store');
-const { createIdempotencyTable } = require('./validators/idempotency.validator');
 const { serveStatic } = require('./http/static');
 const { send, sendJson, sendMethodNotAllowed } = require('./http/response');
 const { createJobHandlers } = require('./jobs/chat-image');
-const { closeJobSubscribers } = require('./jobs/events');
+const { closeJobSubscribers, closeJobSubscribersForId } = require('./jobs/events');
 const { createImageBatchJobHandlers } = require('./jobs/image-batch');
 const { createOpenAiProxy } = require('./proxy/openai');
 const { createRouter } = require('./api/router');
@@ -23,14 +23,40 @@ const { readModelRecommendation } = require('./services/model-recommendation.ser
 const { createPluginService } = require('./services/plugin.service');
 const { createAccountService } = require('./services/account.service');
 const { createRedisCacheService } = require('./services/redis-cache.service');
+const { createRedisIdempotencyService } = require('./services/redis-idempotency.service');
+const { createRedisRateLimitService } = require('./services/redis-rate-limit.service');
+const { createRedisJobStateService } = require('./jobs/redis-state');
 const { createLoggers } = require('./logging');
 const { createRequestPrincipalService } = require('./security/request-principal');
 
-function createApp() {
+function createApp({ principalSecretFile = '' } = {}) {
   const loggers = createLoggers({ root: ROOT });
   const { accessLog, errorLog, serverLog, requestTrace, newTrace } = loggers;
-  const requestPrincipal = createRequestPrincipalService();
+  const requestPrincipal = createRequestPrincipalService({ secretFile: principalSecretFile });
   const redisCache = createRedisCacheService({ url: REDIS_URL, errorLog });
+  let redisCoordinationClient = null;
+  let redisJobReader = null;
+  if (REDIS_URL) {
+    redisCoordinationClient = new Redis(REDIS_URL, {
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
+      connectTimeout: 3000,
+      retryStrategy: times => Math.min(1000 * Math.max(1, Number(times) || 1), 15000),
+    });
+    redisJobReader = new Redis(REDIS_URL, {
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: null,
+      connectTimeout: 3000,
+      retryStrategy: times => Math.min(1000 * Math.max(1, Number(times) || 1), 15000),
+    });
+    for (const client of [redisCoordinationClient, redisJobReader]) {
+      client.on('error', error => {
+        try { errorLog.log(error, { source: 'redis-coordination' }); } catch {}
+      });
+    }
+  }
+  const idempotencyTable = createRedisIdempotencyService({ client: redisCoordinationClient, errorLog });
+  const rateLimiter = createRedisRateLimitService({ client: redisCoordinationClient, errorLog });
   const accountService = createAccountService({ filePath: AUTH_DB_FILE, cache: redisCache, errorLog });
   const announcementEvents = createAnnouncementEvents({ runtimeDir: ANNOUNCEMENTS_DIR });
   const pluginService = createPluginService({ configPath: PLUGINS_FILE, timeoutMs: PLUGIN_TIMEOUT_MS, cache: redisCache });
@@ -45,7 +71,6 @@ function createApp() {
   let presenceRedisSubscriber = null;
   let presence = createPresenceService();
   if (REDIS_URL) {
-    const Redis = require('ioredis');
     presenceRedis = new Redis(REDIS_URL, { enableOfflineQueue: false, maxRetriesPerRequest: 2, connectTimeout: 5000 });
     presenceRedisSubscriber = new Redis(REDIS_URL, { enableOfflineQueue: true });
     presence = createRedisPresenceService({ redis: presenceRedis, subscriber: presenceRedisSubscriber });
@@ -60,6 +85,20 @@ function createApp() {
   }
   const presenceSweeper = startPresenceSweeper(presence);
   const jobSubscribers = new Map();
+  let applyRemoteJobUpdate = () => {};
+  const redisJobState = createRedisJobStateService({
+    client: redisCoordinationClient,
+    reader: redisJobReader,
+    errorLog,
+    onUpdate: (kind, job) => applyRemoteJobUpdate(kind, job),
+    onDelete: (kind, id) => closeJobSubscribersForId(jobSubscribers, id),
+  });
+  const syncJob = (job, { flush = false } = {}) => {
+    if (!job?.kind) return false;
+    return flush ? redisJobState.saveNow(job, { kind: job.kind }) : redisJobState.schedule(job, { kind: job.kind });
+  };
+  const loadJob = (kind, id) => redisJobState.load(kind, id);
+  const removeJob = (kind, id) => redisJobState.remove(kind, id);
   // Late-bound so the job stores can be created before the job handlers that
   // own notifyJob. A store evicting a still-running job (TTL timeout or the
   // max-jobs bound) must surface a terminal state to its SSE subscribers;
@@ -74,8 +113,23 @@ function createApp() {
   };
   const { imageJobs, chatJobs, imageBatchJobs, agentJobs } = createJobStores({ onEvict: handleJobEvicted });
   const sweeper = startJobSweeper([imageJobs, chatJobs, imageBatchJobs, agentJobs]);
-  const idempotencyTable = createIdempotencyTable();
-  const jobHandlers = createJobHandlers({ imageJobs, chatJobs, agentJobs, pluginService, jobSubscribers, upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS, agentRunTimeoutMs: AGENT_RUN_TIMEOUT_MS, contextWindowTokens: CONTEXT_WINDOW_TOKENS, requestTrace, errorLog, idempotencyTable, providerCapabilities: PROVIDER_CAPABILITIES });
+  const jobHandlers = createJobHandlers({
+    imageJobs,
+    chatJobs,
+    agentJobs,
+    pluginService,
+    jobSubscribers,
+    syncJob,
+    loadJob,
+    removeJob,
+    upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
+    agentRunTimeoutMs: AGENT_RUN_TIMEOUT_MS,
+    contextWindowTokens: CONTEXT_WINDOW_TOKENS,
+    requestTrace,
+    errorLog,
+    idempotencyTable,
+    providerCapabilities: PROVIDER_CAPABILITIES,
+  });
   const {
     makeChatJob,
     abortJob,
@@ -104,6 +158,9 @@ function createApp() {
     idempotencyTable,
     providerCapabilities: PROVIDER_CAPABILITIES,
     notifyJob,
+    syncJob,
+    loadJob,
+    removeJob,
   });
   const {
     startImageBatchJob,
@@ -112,7 +169,13 @@ function createApp() {
     abortImageBatchJob,
     disposeImageBatchJob,
     publicImageBatchJob,
+    notifyImageBatchJob,
   } = imageBatchHandlers;
+  applyRemoteJobUpdate = (kind, job) => {
+    if (kind === 'image_batch') notifyImageBatchJob(job, { remote: true });
+    else notifyJob(job, { remote: true });
+  };
+  redisJobState.start();
   const { proxy, proxyImage } = createOpenAiProxy({
     chatJobs,
     makeChatJob,
@@ -172,6 +235,7 @@ function createApp() {
     disposeImageBatchJob,
     usageStats,
     usageAccessValidator,
+    rateLimiter,
     feedbackReviewer,
     feedbackSender,
     presence,
@@ -195,6 +259,7 @@ function createApp() {
     return Promise.resolve()
       .then(() => Promise.allSettled([
         Promise.resolve(presence.closeAll()),
+        Promise.resolve(redisJobState.stop()),
         Promise.resolve(redisCache.close()),
         Promise.resolve(accountService.close()),
       ]))
@@ -220,6 +285,8 @@ function createApp() {
     clearInterval(presenceSweeper);
     if (presenceRedisSubscriber) { try { Promise.resolve(presenceRedisSubscriber.disconnect()).catch(() => {}); } catch {} }
     if (presenceRedis) { try { Promise.resolve(presenceRedis.disconnect()).catch(() => {}); } catch {} }
+    if (redisJobReader) { try { Promise.resolve(redisJobReader.disconnect()).catch(() => {}); } catch {} }
+    if (redisCoordinationClient) { try { Promise.resolve(redisCoordinationClient.disconnect()).catch(() => {}); } catch {} }
     postgresPool?.end?.().catch(err => {
       console.error('[postgres] failed to close pool:', err);
       errorLog.log(err, { source: 'postgres' });

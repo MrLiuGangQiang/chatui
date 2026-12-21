@@ -52,6 +52,7 @@ function createRouter(deps) {
     disposeImageBatchJob,
     usageStats,
     usageAccessValidator,
+    rateLimiter,
     feedbackReviewer,
     feedbackSender,
     presence,
@@ -82,6 +83,7 @@ function createRouter(deps) {
     proxyImage,
     registerChatStreamJob,
     requestTrace,
+    rateLimiter,
   });
 
   const { routeChatJobs, routeImageJobs, routeImageBatches, routeAgentJobs } = createJobRoutes({
@@ -108,6 +110,7 @@ function createRouter(deps) {
     subscribeImageBatchJob,
     abortImageBatchJob,
     disposeImageBatchJob,
+    rateLimiter,
   });
 
   const { routeUsage } = createUsageRoutes({
@@ -116,12 +119,13 @@ function createRouter(deps) {
     sendMethodNotAllowed,
     usageStats,
     usageAccessValidator,
+    rateLimiter,
     feedbackReviewer,
     feedbackSender,
   });
 
   const { routePlugins } = createPluginRoutes({ pluginService, requestTrace });
-  const { routeAuth } = createAuthRoutes({ accountService, errorLog });
+  const { routeAuth } = createAuthRoutes({ accountService, errorLog, rateLimiter });
   const { routeAdmin } = createAdminRoutes({ accountService, pluginService, errorLog });
 
   const { routeMcp } = createMcpRoutes({

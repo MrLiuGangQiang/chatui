@@ -106,7 +106,7 @@ function checkUsageRefreshLimit(req, name, options = {}) {
 function usageRateLimitHeaders(result = {}) {
   return {
     'Access-Control-Allow-Origin': '*',
-    'X-RateLimit-Limit': String(USAGE_REFRESH_LIMIT),
+    'X-RateLimit-Limit': String(result.limit || USAGE_REFRESH_LIMIT),
     'X-RateLimit-Remaining': String(result.remaining || 0),
     'Retry-After': String(Math.max(1, Math.ceil(Number(result.resetMs || 0) / 1000))),
   };

@@ -1,7 +1,7 @@
 const { createUsageController, isDepartmentPasswordValid } = require('../controllers/usage.controller');
 
-function createUsageRoutes({ sendJson, sendMethodNotAllowed, usageStats, usageAccessValidator, feedbackReviewer, feedbackSender, send }) {
-  const controller = createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usageAccessValidator, feedbackReviewer, feedbackSender, send });
+function createUsageRoutes({ sendJson, sendMethodNotAllowed, usageStats, usageAccessValidator, feedbackReviewer, feedbackSender, send, rateLimiter = null }) {
+  const controller = createUsageController({ sendJson, sendMethodNotAllowed, usageStats, usageAccessValidator, feedbackReviewer, feedbackSender, send, rateLimiter });
 
   function routeUsage(req, res) {
     const pathname = String(req.url || '').split('?')[0];

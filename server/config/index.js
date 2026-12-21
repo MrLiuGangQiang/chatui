@@ -15,6 +15,10 @@ const ANNOUNCEMENTS_DIR = path.resolve(ROOT, String(process.env.CHATUI_ANNOUNCEM
 const MODEL_RECOMMENDATION_FILE = path.join(ANNOUNCEMENTS_DIR, 'model-recommendation.json');
 const PLUGINS_FILE = path.resolve(ROOT, String(process.env.CHATUI_PLUGINS_FILE || '').trim() || 'data/plugins.json');
 const AUTH_DB_FILE = path.resolve(ROOT, String(process.env.CHATUI_AUTH_DB_FILE || '').trim() || 'data/chatui.sqlite');
+const PRINCIPAL_SECRET_FILE = path.resolve(
+  ROOT,
+  String(process.env.CHATUI_PRINCIPAL_SECRET_FILE || '').trim() || 'data/chatui-principal-secret',
+);
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10 * 60 * 1000;
 const UPSTREAM_TIMEOUT_MS = Number(process.env.UPSTREAM_TIMEOUT_MS || DEFAULT_UPSTREAM_TIMEOUT_MS);
 const DEFAULT_AGENT_RUN_TIMEOUT_MS = agentContract.AGENT_RUN_TIMEOUT_DEFAULT_MS;
@@ -75,6 +79,7 @@ module.exports = {
   MODEL_RECOMMENDATION_FILE,
   PLUGINS_FILE,
   AUTH_DB_FILE,
+  PRINCIPAL_SECRET_FILE,
   PLUGIN_TIMEOUT_MS,
   UPSTREAM_TIMEOUT_MS,
   AGENT_RUN_TIMEOUT_MS,

@@ -46,6 +46,7 @@ function getAgentWorkflow(){
     updateLiveDisplay,
     updateMessage,
     updateMessageContentLight,
+    hydrateMessageMedia,
     findMessageNodeByDisplayItem,
     persistSessionDisplay,
     forceRenderCanonicalMessages,

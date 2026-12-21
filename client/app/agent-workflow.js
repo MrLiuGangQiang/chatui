@@ -1328,6 +1328,11 @@
       if (template.content && host.replaceChildren) host.replaceChildren(template.content);
       else host.innerHTML = normalizedHtml;
       if (content.lastChild !== host) content.appendChild(host);
+      try {
+        deps.hydrateMessageMedia?.(node);
+      } catch (error) {
+        console.warn('[agent] live image hydration failed', error?.message || error);
+      }
       return true;
     }
 

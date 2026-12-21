@@ -1115,6 +1115,11 @@ async function testAgentLiveImageHostSurvivesTextStreamingAndCompletion() {
   const node = dom.window.document.querySelector('.message');
   const contentNode = node.querySelector('.content');
   const fixture = makeFixture({ node });
+  const hydratedLiveImages = [];
+  fixture.deps.hydrateMessageMedia = target => {
+    const image = target?.querySelector?.('img.generated-thumb');
+    if (image) hydratedLiveImages.push(image);
+  };
   let resolveLiveRendered;
   const liveRendered = new Promise(resolve => { resolveLiveRendered = resolve; });
   let artifactFetches = 0;
@@ -1205,6 +1210,10 @@ async function testAgentLiveImageHostSurvivesTextStreamingAndCompletion() {
     await liveRendered;
     observed.imageAfterDelivery = contentNode.querySelector('img.generated-thumb');
     assert.ok(observed.imageAfterDelivery, 'the delivered image must render immediately');
+    assert.ok(
+      hydratedLiveImages.includes(observed.imageAfterDelivery),
+      'the delivered image must be hydrated for preview immediately instead of waiting for a page refresh',
+    );
     observed.progressAfterDelivery = node.querySelector('.agent-live-trace');
     assert.ok(
       observed.progressAfterDelivery,

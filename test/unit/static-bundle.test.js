@@ -311,6 +311,10 @@ function testAgentWorkflowReceivesArtifactServiceDependencies() {
     wiring.includes('restoreUserAttachmentsFromContext'),
     'Agent workflow must receive the attachment restore dependency for historical file turns',
   );
+  assert.ok(
+    wiring.includes('hydrateMessageMedia'),
+    'Agent workflow must hydrate live image DOM so previews work before the page is refreshed',
+  );
 }
 
 

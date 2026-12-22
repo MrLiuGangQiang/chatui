@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const assert = require('assert');
 const fs = require('fs');
@@ -32,21 +32,20 @@ function ruleBody(css, selector, from = 0) {
 function testSnowTypographyUsesReadableBodyAndPlayfulDisplayStacks() {
   const css = read(SNOW_CSS);
   const tokenRule = ruleBody(css, ':root[data-skin="snow"] {');
-  assert.ok(/--snow-font-body:\s*[^;]*"Segoe UI Variable Text"/.test(tokenRule.body),
-    'snow body stack must start from a clear UI face');
-  assert.ok(/--snow-font-body:\s*[^;]*"Nunito"/.test(tokenRule.body),
-    'snow body stack must offer a rounded playful fallback');
-  assert.ok(/--snow-font-display:\s*[^;]*"Trebuchet MS"/.test(tokenRule.body),
+  assert.match(tokenRule.body, /--snow-font-body:\s*"Segoe UI Variable Text"/,
+    'snow body stack must start from a clear platform UI face');
+  assert.match(tokenRule.body, /--snow-font-body:\s*[^;]*"Segoe UI"[^;]*"PingFang SC"/,
+    'snow body stack must use the shared system-first stack');
+  assert.match(tokenRule.body, /--snow-font-display:\s*"Trebuchet MS"/,
     'snow display stack must keep a friendly rounded face for short labels');
-  assert.ok(/--snow-font-display:\s*[^;]*"YouYuan"/.test(tokenRule.body),
-    'snow display stack must offer a playful CJK fallback');
-  const bodyStack = tokenRule.body.match(/--snow-font-body:\s*([^;]+);/)?.[1] || '';
-  assert.ok(!bodyStack.includes('"YouYuan"'), 'long-form copy must stay on the calm UI stack');
-  const displayStack = tokenRule.body.match(/--snow-font-display:\s*([^;]+);/)?.[1] || '';
-  assert.ok(displayStack.indexOf('"YouYuan"') < displayStack.indexOf('"HarmonyOS Sans SC"'),
-    'the playful CJK display face must be preferred when available');
+  assert.match(tokenRule.body, /--snow-font-display:\s*"Trebuchet MS"[^;]*"Segoe UI Variable Display"/,
+    'snow display stack must fall back to the platform display face');
+  assert.match(tokenRule.body, /--snow-font-mono:\s*ui-monospace/,
+    'snow must keep a dedicated monospace code face');
+  for (const absent of ['Nunito', 'YouYuan', 'HarmonyOS', 'MiSans', 'Varela Round', 'Quicksand']) {
+    assert.ok(!css.includes(absent), `snow must not rely on unshipped font ${absent}`);
+  }
 
-  assert.ok(/--snow-font-mono:/.test(tokenRule.body), 'snow must keep a dedicated code face');
   assert.ok(/--snow-text-halo:\s*0 1px 2px/.test(tokenRule.body),
     'snow text halo must start tight so dark ink stays crisp on the photograph');
 
@@ -77,10 +76,18 @@ function testSnowTypographyUsesReadableBodyAndPlayfulDisplayStacks() {
 function testSnowTypographyDarkensTextTokensForContrast() {
   const css = read(SNOW_CSS);
   const tokenRule = ruleBody(css, ':root[data-skin="snow"] {');
-  for (const expected of ['--skin-text: #172433;', '--skin-muted: #52677b;', '--skin-muted-strong: #43576a;']) {
+  for (const expected of [
+    '--skin-text: #172433;',
+    '--skin-muted: #52677b;',
+    '--skin-muted-strong: #43576a;',
+    '--skin-faint: #586e82;',
+    '--skin-accent: #2870af;',
+  ]) {
     assert.ok(tokenRule.body.includes(expected), `snow contrast token missing: ${expected}`);
   }
-  assert.ok(!tokenRule.body.includes('--skin-text: #1e2a36;'), 'snow ink must not stay at the old low-contrast value');
+  for (const stale of ['--skin-text: #1e2a36;', '--skin-faint: #74899d;', '--skin-accent: #2f7fc4;']) {
+    assert.ok(!tokenRule.body.includes(stale), `snow ink must not stay at the old low-contrast value ${stale}`);
+  }
 }
 
 module.exports = [

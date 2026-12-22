@@ -14,17 +14,17 @@
   --skin-text: #172433;
   --skin-muted: #52677b;
   --skin-muted-strong: #43576a;
-  --skin-faint: #74899d;
+  --skin-faint: #586e82;
   --skin-border: #d8e4ef;
   --skin-border-strong: #bed2e3;
-  --skin-accent: #2f7fc4;
-  --skin-accent-hover: #2668a3;
+  --skin-accent: #2870af;
+  --skin-accent-hover: #1f5c91;
   --skin-accent-soft: #e5f1fb;
   --skin-accent-border: #c6ddf2;
   --skin-accent-contrast: #ffffff;
-  --skin-danger: #c0504a;
-  --skin-success: #3d8a67;
-  --skin-warning: #bd873c;
+  --skin-danger: #b4433d;
+  --skin-success: #2c7254;
+  --skin-warning: #7d5a1f;
   --skin-danger-soft: #f8eae8;
   --skin-user-bubble: #e8f2fb;
   --skin-user-bubble-border: #cfe1f1;
@@ -34,11 +34,17 @@
   --skin-shadow-lg: 0 18px 46px rgba(31, 63, 96, .14);
   --skin-radius: 16px;
 
-  /* Snow typography: rounded display faces for short labels, calm UI faces
-     for long-form copy, and a tight halo that keeps ink crisp on the photo. */
-  --snow-font-body: "Segoe UI Variable Text", "Nunito", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
-  --snow-font-display: "Trebuchet MS", "Nunito", "Varela Round", "Quicksand", "Segoe UI Variable Display", "YouYuan", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
-  --snow-font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --skin-launcher-a: #7cc4ef;
+  --skin-launcher-b: #2870af;
+  --skin-launcher-c: #1b4f7a;
+  --skin-launcher-pulse: #d8f1ff;
+
+  /* Snow typography: friendly Latin display accents over the shared
+     system-first UI stack. Keep only faces that ship with supported desktops
+     so the skin does not collapse into a different identity per platform. */
+  --snow-font-body: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --snow-font-display: "Trebuchet MS", "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --snow-font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
   --snow-text-halo: 0 1px 2px rgba(255, 255, 255, .98), 0 2px 8px rgba(255, 255, 255, .88), 0 0 18px rgba(255, 255, 255, .62);
 
   --snow-frost: linear-gradient(180deg, rgba(255, 255, 255, .96), rgba(243, 249, 253, .90));
@@ -47,42 +53,42 @@
   --snow-shadow: 0 10px 28px rgba(31, 63, 96, .08);
   --snow-shadow-raised: 0 18px 44px rgba(31, 63, 96, .13);
 
-  /* ── snow domain tokens ──
-     Coarse palette propagated into every domain. Direct rules below still
-     provide per-selector fine-tuning; these tokens are the bulk knobs. */
+  /* Shared domain tokens in the default sheet derive from --skin-*; this skin
+     only publishes its authoritative palette and aliases the coarse domains. */
   --snow-domain-tokens: 1;
-  --base-accent: #2f7fc4;
-  --base-accent-hover: #256a9e;
-  --base-text-strong: #172433;
-  --base-text-muted: #52677b;
-  --base-surface: #ffffff;
-  --base-surface-subtle: #f0f6fa;
-  --base-line: #d6e4ee;
-  --msg-accent: #2f7fc4;
-  --msg-accent-hover: #256a9e;
-  --msg-text-strong: #172433;
-  --msg-text-muted: #52677b;
-  --msg-surface: #ffffff;
-  --msg-surface-subtle: #f0f6fa;
-  --msg-line: #d6e4ee;
-  --composer-accent: #2f7fc4;
-  --composer-text-strong: #172433;
-  --composer-text-muted: #52677b;
-  --composer-surface: #ffffff;
-  --composer-surface-subtle: #f0f6fa;
-  --composer-line: #d6e4ee;
-  --ann-accent: #2f7fc4;
-  --ann-text: #172433;
-  --ann-text-muted: #52677b;
-  --ann-surface: #ffffff;
-  --ann-surface-subtle: #f0f6fa;
-  --ann-line: #d6e4ee;
-  --usage-accent: #2f7fc4;
-  --usage-text: #172433;
-  --usage-text-muted: #52677b;
-  --usage-surface: #ffffff;
-  --usage-surface-subtle: #f0f6fa;
-  --usage-line: #d6e4ee;}
+  --base-accent: var(--skin-accent);
+  --base-accent-hover: var(--skin-accent-hover);
+  --base-text-strong: var(--skin-text);
+  --base-text-muted: var(--skin-muted);
+  --base-surface: var(--skin-surface);
+  --base-surface-subtle: var(--skin-surface-subtle);
+  --base-line: var(--skin-border);
+  --msg-accent: var(--skin-accent);
+  --msg-accent-hover: var(--skin-accent-hover);
+  --msg-text-strong: var(--skin-text);
+  --msg-text-muted: var(--skin-muted);
+  --msg-surface: var(--skin-surface);
+  --msg-surface-subtle: var(--skin-surface-subtle);
+  --msg-line: var(--skin-border);
+  --composer-accent: var(--skin-accent);
+  --composer-text-strong: var(--skin-text);
+  --composer-text-muted: var(--skin-muted);
+  --composer-surface: var(--skin-surface);
+  --composer-surface-subtle: var(--skin-surface-subtle);
+  --composer-line: var(--skin-border);
+  --ann-accent: var(--skin-accent);
+  --ann-text: var(--skin-text);
+  --ann-text-muted: var(--skin-muted);
+  --ann-surface: var(--skin-surface);
+  --ann-surface-subtle: var(--skin-surface-subtle);
+  --ann-line: var(--skin-border);
+  --usage-accent: var(--skin-accent);
+  --usage-text: var(--skin-text);
+  --usage-text-muted: var(--skin-muted);
+  --usage-surface: var(--skin-surface);
+  --usage-surface-subtle: var(--skin-surface-subtle);
+  --usage-line: var(--skin-border);
+}
 
 /* Alpine photograph, softened by a frost veil so ink stays legible. */
 html[data-skin="snow"] body {
@@ -237,8 +243,8 @@ html[data-skin="snow"] .message.error .bubble {
 /* Selected session reads at a glance: accent wash, bold title, no colour bar. */
 html[data-skin="snow"] .session-tab.active,
 html[data-skin="snow"] .session-tab.active:hover {
-  background: linear-gradient(90deg, rgba(47, 127, 196, .22), rgba(47, 127, 196, .10)) !important;
-  border-color: rgba(47, 127, 196, .50) !important;
+  background: linear-gradient(90deg, rgba(40, 112, 175, .18), rgba(40, 112, 175, .08)) !important;
+  border-color: rgba(40, 112, 175, .48) !important;
   box-shadow: 0 3px 12px rgba(31, 63, 96, .10) !important;
   color: var(--skin-text) !important;
 }
@@ -246,7 +252,7 @@ html[data-skin="snow"] .session-tab.active .session-title {
   font-weight: 700 !important;
 }
 html[data-skin="snow"] .session-tab.active small {
-  color: var(--skin-accent) !important;
+  color: var(--skin-accent-hover) !important;
   font-weight: 600 !important;
 }
 
@@ -257,7 +263,7 @@ html[data-skin="snow"] .input-stack:focus-within {
 html[data-skin="snow"] .messages,
 html[data-skin="snow"] .session-list,
 html[data-skin="snow"] .changelog-content {
-  scrollbar-color: rgba(47, 127, 196, .30) transparent;
+  scrollbar-color: rgba(40, 112, 175, .30) transparent;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -494,13 +500,13 @@ html[data-skin="snow"] .announcement-acknowledge-btn {
   background-color: var(--skin-accent) !important;
   background-image: none !important;
   color: var(--skin-accent-contrast) !important;
-  box-shadow: 0 8px 18px rgba(47, 127, 196, .22) !important;
+  box-shadow: 0 8px 18px rgba(40, 112, 175, .22) !important;
 }
 
 html[data-skin="snow"] .announcement-acknowledge-btn:hover:not(:disabled),
 html[data-skin="snow"] .announcement-acknowledge-btn:focus-visible {
   background-color: var(--skin-accent-hover) !important;
-  box-shadow: 0 10px 22px rgba(47, 127, 196, .26) !important;
+  box-shadow: 0 10px 22px rgba(40, 112, 175, .26) !important;
 }
 
 html[data-skin="snow"] .announcement-loading-mark {
@@ -599,7 +605,7 @@ html[data-skin="snow"] .usage-token-badge strong {
 
 html[data-skin="snow"] .usage-personal-total {
   background-color: var(--skin-accent) !important;
-  background-image: linear-gradient(135deg, #3f93d7 0%, var(--skin-accent) 55%, var(--skin-accent-hover) 100%) !important;
+  background-image: linear-gradient(135deg, #5aa5d6 0%, var(--skin-accent) 55%, var(--skin-accent-hover) 100%) !important;
 }
 
 html[data-skin="snow"] .usage-token-badge {
@@ -721,7 +727,7 @@ html[data-skin="snow"] .usage-department-row:focus {
 }
 
 html[data-skin="snow"] .usage-department-row:focus {
-  outline-color: rgba(47, 127, 196, .45) !important;
+  outline-color: rgba(40, 112, 175, .45) !important;
 }
 
 html[data-skin="snow"] .usage-ranking-user {
@@ -762,7 +768,7 @@ html[data-skin="snow"] .usage-feedback-body textarea::placeholder {
 html[data-skin="snow"] .usage-feedback-field:focus-within {
   border-color: var(--skin-accent-border) !important;
   background-color: rgba(252, 253, 255, .97) !important;
-  box-shadow: 0 0 0 3px rgba(47, 127, 196, .13) !important;
+  box-shadow: 0 0 0 3px rgba(40, 112, 175, .13) !important;
 }
 
 html[data-skin="snow"] .usage-feedback-step {
@@ -832,7 +838,7 @@ html[data-skin="snow"] .usage-feedback-foot #usageFeedbackSubmit {
   background-color: var(--skin-accent) !important;
   border-color: var(--skin-accent) !important;
   color: var(--skin-accent-contrast) !important;
-  box-shadow: 0 1px 2px rgba(47, 127, 196, .22) !important;
+  box-shadow: 0 1px 2px rgba(40, 112, 175, .22) !important;
 }
 
 html[data-skin="snow"] .usage-feedback-foot #usageFeedbackSubmit:hover {

@@ -131,7 +131,7 @@ a {
 .admin-brand-copy span {
   color: var(--admin-muted);
   font-size: 11px;
-  font-weight: 560;
+  font-weight: 600;
 }
 
 .admin-nav {
@@ -175,7 +175,7 @@ a {
 .admin-nav-item.is-active {
   background: var(--admin-accent-soft);
   color: var(--admin-accent-strong);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .admin-nav-icon {
@@ -248,7 +248,7 @@ a {
   overflow: hidden;
   color: var(--admin-text);
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -327,7 +327,7 @@ a {
 .admin-topbar-root {
   color: var(--admin-muted);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -340,7 +340,7 @@ a {
   overflow: hidden;
   color: var(--admin-text);
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -618,7 +618,7 @@ a {
   display: block;
   color: var(--admin-accent);
   font-size: 11px;
-  font-weight: 680;
+  font-weight: 700;
   letter-spacing: .04em;
   line-height: 1.3;
 }
@@ -627,7 +627,7 @@ a {
   margin: 0;
   color: var(--admin-text);
   font-size: 26px;
-  font-weight: 720;
+  font-weight: 700;
   line-height: 1.3;
   letter-spacing: -.025em;
 }
@@ -661,7 +661,7 @@ a {
 .admin-auth-eyebrow {
   color: var(--admin-accent);
   font-size: 10.5px;
-  font-weight: 760;
+  font-weight: 800;
   letter-spacing: .1em;
   line-height: 1.2;
 }
@@ -670,7 +670,7 @@ a {
   margin: 6px 0 0;
   color: var(--admin-text);
   font-size: 21px;
-  font-weight: 720;
+  font-weight: 700;
   line-height: 1.3;
   letter-spacing: -.02em;
 }
@@ -714,7 +714,7 @@ a {
 .admin-account-card strong {
   color: var(--admin-text);
   font-size: 13px;
-  font-weight: 680;
+  font-weight: 700;
   overflow-wrap: anywhere;
 }
 
@@ -729,7 +729,7 @@ a {
   background: var(--admin-accent-soft);
   color: var(--admin-accent-strong);
   font-size: 14px;
-  font-weight: 720;
+  font-weight: 700;
 }
 
 .admin-info-banner {
@@ -748,7 +748,7 @@ a {
 .admin-info-banner strong {
   color: var(--admin-text);
   font-size: 12.5px;
-  font-weight: 680;
+  font-weight: 700;
 }
 
 /* Forms */
@@ -895,7 +895,7 @@ a {
   background: transparent;
   color: #344054;
   font-size: 12.5px;
-  font-weight: 620;
+  font-weight: 600;
   cursor: pointer;
   user-select: none;
 }
@@ -918,7 +918,7 @@ a {
 .admin-editor-switch .admin-switch-text {
   color: #1f2937;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .admin-switch-input {
@@ -1001,7 +1001,7 @@ a {
 .admin-editor-test-status-copy > div strong {
   color: var(--admin-text);
   font-size: 12.5px;
-  font-weight: 660;
+  font-weight: 600;
   line-height: 1.35;
 }
 
@@ -1036,7 +1036,7 @@ a {
   background: #ffffff;
   color: var(--admin-success);
   font-size: 13px;
-  font-weight: 750;
+  font-weight: 700;
   box-shadow: 0 1px 3px rgba(16, 24, 40, .08);
 }
 
@@ -1168,7 +1168,7 @@ a {
   min-width: 0;
   color: #1f2937;
   font-size: 13px;
-  font-weight: 640;
+  font-weight: 600;
   line-height: 1.4;
 }
 
@@ -1189,7 +1189,7 @@ a {
   color: #667085;
   font-size: 10.5px;
   font-style: normal;
-  font-weight: 580;
+  font-weight: 600;
   line-height: 1;
 }
 
@@ -1338,7 +1338,7 @@ a {
   background: transparent;
   color: #475467;
   font-size: 12.5px;
-  font-weight: 620;
+  font-weight: 600;
   line-height: 1;
   cursor: pointer;
   transition: background .15s, border-color .15s, color .15s;
@@ -1358,7 +1358,7 @@ a {
 
 .admin-rich-tool-text {
   padding: 0 9px;
-  font-weight: 580;
+  font-weight: 600;
 }
 
 .admin-rich-toolbar-sep {
@@ -1450,7 +1450,7 @@ a {
   background: transparent;
   color: var(--admin-accent);
   font-size: 12px;
-  font-weight: 640;
+  font-weight: 600;
   cursor: pointer;
   transition: background .15s, color .15s;
 }
@@ -1486,7 +1486,7 @@ a {
   background: var(--admin-accent);
   color: #ffffff;
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   box-shadow: 0 1px 2px rgba(16, 24, 40, .08), 0 2px 6px rgba(37, 99, 235, .18);
@@ -1639,7 +1639,7 @@ button:disabled {
   background: transparent;
   color: var(--admin-accent);
   font-size: 12px;
-  font-weight: 620;
+  font-weight: 600;
 }
 
 .admin-back-btn {
@@ -1654,7 +1654,7 @@ button:disabled {
   background: var(--admin-surface);
   color: #475467;
   font-size: 12px;
-  font-weight: 620;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
@@ -1792,7 +1792,7 @@ button:disabled {
 .admin-stat-label {
   color: #344054;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.4;
 }
 
@@ -1808,7 +1808,7 @@ button:disabled {
   padding-left: 10px;
   color: var(--admin-text);
   font-size: 30px;
-  font-weight: 720;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   letter-spacing: -.04em;
@@ -1836,7 +1836,7 @@ button:disabled {
   margin: 0;
   color: var(--admin-text);
   font-size: 15.5px;
-  font-weight: 680;
+  font-weight: 700;
   line-height: 1.35;
   letter-spacing: -.01em;
 }
@@ -1873,7 +1873,7 @@ button:disabled {
   background: #fafbfc;
   color: var(--admin-muted);
   font-size: 11px;
-  font-weight: 620;
+  font-weight: 600;
   text-align: left;
   white-space: nowrap;
 }
@@ -1969,7 +1969,7 @@ button:disabled {
   background: var(--admin-accent-soft);
   color: var(--admin-accent-strong);
   font-size: 8px;
-  font-weight: 760;
+  font-weight: 800;
   letter-spacing: .02em;
   box-shadow: inset 0 0 0 1px var(--admin-accent-border);
 }
@@ -1980,7 +1980,7 @@ button:disabled {
   overflow: hidden;
   color: var(--admin-text);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2074,7 +2074,7 @@ button:disabled {
   background: var(--admin-surface-subtle);
   color: var(--admin-faint);
   font-size: 10px;
-  font-weight: 620;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
 }
@@ -2108,7 +2108,7 @@ button:disabled {
   background: var(--admin-surface-subtle);
   color: var(--admin-muted);
   font-size: 11px;
-  font-weight: 620;
+  font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -2295,7 +2295,7 @@ body.admin-drawer-open {
   background: var(--drawer-surface-soft);
   color: var(--drawer-muted);
   font-size: 11px;
-  font-weight: 620;
+  font-weight: 600;
   line-height: 1.35;
 }
 
@@ -2448,7 +2448,7 @@ body.admin-drawer-open {
 .admin-drawer-loading-copy strong {
   color: var(--drawer-text);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .admin-drawer-loading-copy span:not(.admin-spinner) {
@@ -2532,7 +2532,7 @@ body.admin-drawer-open {
   border: 1px solid transparent;
   border-radius: 999px;
   font-size: 10px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1;
   white-space: nowrap;
 }
@@ -2674,7 +2674,7 @@ body.admin-drawer-open {
   margin: 0;
   color: var(--drawer-text);
   font-size: 15px;
-  font-weight: 680;
+  font-weight: 700;
 }
 
 .admin-drawer-state p {
@@ -2780,7 +2780,7 @@ body.admin-drawer-open {
 .admin-empty strong {
   color: var(--admin-text);
   font-size: 14px;
-  font-weight: 680;
+  font-weight: 700;
 }
 
 .admin-empty small {
@@ -3150,7 +3150,7 @@ body.admin-drawer-open {
     flex: 0 0 auto;
     color: var(--admin-faint);
     font-size: 11px;
-    font-weight: 620;
+    font-weight: 600;
   }
 
   .admin-table-auth {
@@ -3171,7 +3171,7 @@ body.admin-drawer-open {
     content: attr(data-label);
     color: var(--admin-faint);
     font-size: 11px;
-    font-weight: 620;
+    font-weight: 600;
   }
 
   .admin-mcp-card > .admin-table-default {

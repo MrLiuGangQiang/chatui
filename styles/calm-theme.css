@@ -736,7 +736,7 @@ body,
   background: var(--intent-reasoning-success);
   color: #fff;
   font-size: 11px;
-  font-weight: 850;
+  font-weight: 800;
   line-height: 1;
 }
 .intent-reasoning-marker.is-failed {
@@ -826,7 +826,7 @@ body,
   min-width: 0;
   color: var(--intent-reasoning-text);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.45;
   white-space: normal;
   overflow: visible;

@@ -82,7 +82,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   background: var(--ann-surface);
   box-shadow: none;
   outline: none;
-  font-family: "Inter", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif !important;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", Arial, sans-serif !important;
   transform-origin: center;
   animation: announcement-dialog-in .34s cubic-bezier(.2,.85,.25,1) both;
 }
@@ -94,7 +94,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: clamp(26px, 3vw, 40px) clamp(24px, 2.6vw, 44px) 28px;
+  padding: clamp(26px, 3vw, 40px) clamp(18px, 1.8vw, 34px) 28px;
   color: var(--ann-text-field);
   border-right: 1px solid rgba(15,23,42,.06);
   background: var(--ann-surface-subtle);
@@ -110,12 +110,13 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
 .announcement-brand {
   display: inline-flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   width: max-content;
+  max-width: 100%;
   color: var(--ann-accent-strong);
   font-size: 12px;
-  font-weight: 760;
-  letter-spacing: .1em;
+  font-weight: 800;
+  letter-spacing: .06em;
 }
 
 .announcement-brand-mark {
@@ -154,8 +155,8 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   border-radius: 8px;
   background: var(--ann-surface-accent);
   color: var(--ann-accent-strong);
-  font-size: 10.5px;
-  font-weight: 750;
+  font-size: 12px;
+  font-weight: 700;
   letter-spacing: .14em;
 }
 
@@ -202,7 +203,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   margin: 0 0 10px;
   color: var(--ann-text-field);
   font-size: 12.5px;
-  font-weight: 760;
+  font-weight: 800;
   letter-spacing: .04em;
   text-transform: none;
 }
@@ -238,7 +239,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
 .announcement-tip-role {
   flex: 0 0 7.1em;
   color: var(--ann-text-faint);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: .02em;
   text-align: right;
   white-space: nowrap;
@@ -252,7 +253,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   min-width: 0;
   overflow-wrap: anywhere;
   text-align: left;
-  font-family: "Cascadia Code", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font-family: ui-monospace, "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
   font-size: 12.5px;
   font-weight: 700;
   color: var(--ann-text);
@@ -263,7 +264,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   padding-top: 8px;
   border-top: 1px solid var(--ann-line-divider);
   color: var(--ann-text-faint);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
 }
 .announcement-tip-note + .announcement-tip-note {
@@ -285,7 +286,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   background: var(--ann-surface-subtle);
   box-shadow: none;
   color: var(--ann-text-heading);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.65;
 }
 
@@ -295,8 +296,8 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   gap: 6px;
   margin-bottom: 6px;
   color: var(--ann-accent-strong);
-  font-size: 11px;
-  font-weight: 760;
+  font-size: 12px;
+  font-weight: 800;
   letter-spacing: .04em;
 }
 
@@ -373,7 +374,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   min-height: 26px;
   padding: 0 9px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -421,7 +422,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   color: var(--ann-text-heading);
   box-shadow: 0 10px 26px var(--ann-shadow-rest), inset 0 1px 0 var(--ann-sheen);
   font-size: 12px;
-  font-weight: 720;
+  font-weight: 700;
   letter-spacing: .01em;
   backdrop-filter: blur(14px) saturate(1.15);
   -webkit-backdrop-filter: blur(14px) saturate(1.15);
@@ -617,7 +618,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   overflow: hidden;
   color: var(--ann-text-body);
   font-size: 14px;
-  font-weight: 670;
+  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -668,7 +669,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   border-radius: 12px;
   background: var(--ann-surface-accent);
   color: var(--ann-accent-strong);
-  font-weight: 720;
+  font-weight: 700;
 }
 
 .announcement-footer {
@@ -865,7 +866,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   .announcement-hero {
     display: none;
   }
-  .announcement-brand { margin-bottom: 16px; font-size: 11px; }
+  .announcement-brand { margin-bottom: 16px; font-size: 12px; }
   .announcement-brand-mark { width: 36px; height: 36px; border-radius: 12px; }
   .announcement-hero-kicker { display: inline-flex; }
   .announcement-hero h2 { font-size: 23px; }
@@ -878,7 +879,7 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   .announcement-meta { margin-bottom: 8px; }
   .announcement-badge,
   .announcement-version,
-  .announcement-published-at { min-height: 24px; padding: 0 8px; font-size: 10.5px; }
+  .announcement-published-at { min-height: 24px; padding: 0 8px; font-size: 12px; }
   .announcement-title { font-size: 22px; }
   .announcement-summary { margin-top: 7px; font-size: 13px; line-height: 1.6; }
   .announcement-scroll { padding: 0 14px 14px; }

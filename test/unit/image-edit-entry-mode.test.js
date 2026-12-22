@@ -157,8 +157,9 @@ function testEditEntryUsesColorfulPencilAndWavyLine() {
     assert.strictEqual(squiggle.getAttribute('fill'), 'none');
     assert.ok(gradientStrokes.some(path => String(path.getAttribute('fill') || '').startsWith('url(')),
       'the pencil must be filled with the colorful gradient');
-    const stops = [...svg.querySelectorAll('stop')].map(stop => stop.getAttribute('stop-color'));
-    assert.ok(new Set(stops).size >= 3, 'the pencil must combine at least three colors');
+    const stops = [...svg.querySelectorAll('stop')].map(stop => stop.getAttribute('class'));
+    assert.deepStrictEqual(stops, ['skin-launcher-stop-a', 'skin-launcher-stop-b', 'skin-launcher-stop-c', 'skin-launcher-stop-c'],
+      'the pencil gradient must paint through the active skin launcher classes');
   } finally {
     fixture.dom.window.close();
   }

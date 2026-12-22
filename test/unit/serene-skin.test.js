@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const assert = require('assert');
 const fs = require('fs');
@@ -52,7 +52,9 @@ function testSereneSkinKeepsLakeMorningPaletteAndReadableSurfaces() {
     '--skin-canvas: #eaf2ef;',
     '--skin-surface: #fffdf8;',
     '--skin-text: #102220;',
-    '--skin-accent: #3f827b;',
+    '--skin-accent: #38756e;',
+    '--skin-muted: #405a55;',
+    '--skin-faint: #566d68;',
     '--skin-user-bubble: #f7eee0;',
     '--skin-code: #eef4f1;',
   ]) {
@@ -74,8 +76,13 @@ function testSereneSkinKeepsLakeMorningPaletteAndReadableSurfaces() {
   assert.ok(/background:\s*transparent\s*!important/.test(messageBubble.body), 'serene message text must not sit on a bubble background');
   assert.ok(/border-color:\s*transparent\s*!important/.test(messageBubble.body), 'serene message text must not keep a bubble border');
   assert.ok(/box-shadow:\s*none\s*!important/.test(messageBubble.body), 'serene message text must not keep a card shadow');
-  const welcome = lastRuleBody(css, 'html[data-skin="serene"] .welcome-hero,');
+  const welcome = lastRuleBody(css, 'html[data-skin="serene"] .welcome-hero {');
   assert.ok(/background:\s*transparent\s*!important/.test(welcome.body), 'serene welcome text must read directly on the photograph');
+  const welcomeCards = lastRuleBody(css, 'html[data-skin="serene"] .welcome-feature-card,');
+  const veilAlpha = welcomeCards.body.match(/background-color:\s*rgba\([^)]*,\s*(0?\.\d+)\)/);
+  assert.ok(veilAlpha && Number(veilAlpha[1]) >= 0.75, 'serene welcome cards need a warm readable veil over the lake');
+  assert.ok(/backdrop-filter:\s*blur\(/.test(welcomeCards.body), 'serene welcome veil must softly blur the photograph');
+  assert.ok(!/background(?:-color)?:\s*transparent/.test(welcomeCards.body), 'serene welcome cards must not leave copy directly on the photograph');
   const activeButtons = lastRuleBody(css, 'html[data-skin="serene"] .session-tab.active .session-rename-btn,');
   assert.ok(!/opacity:\s*1/.test(activeButtons.body), 'serene must not override the shared title-hover visibility contract');
 
@@ -90,7 +97,8 @@ function testSereneSkinUsesQuietReadableTypography() {
   const css = read(CSS_PATH);
   const tokenRule = ruleBody(css, ':root[data-skin="serene"] {');
   assert.ok(/--serene-font-body:\s*[^;]*"Segoe UI Variable Text"/.test(tokenRule.body), 'serene body must prefer a clear UI face');
-  assert.ok(/--serene-font-display:\s*[^;]*"Noto Serif SC"/.test(tokenRule.body), 'serene headings must use a soft serif display face');
+  assert.match(tokenRule.body, /--serene-font-display:\s*"Noto Serif SC"/, 'serene headings must use a soft serif display face');
+  assert.doesNotMatch(tokenRule.body, /--serene-font-display:[^;]*"Microsoft YaHei UI"/, 'serene display stack must not put a sans face before generic serif');
   assert.ok(/--serene-font-mono:/.test(tokenRule.body), 'serene must keep a dedicated code face');
   assert.ok(/--serene-text-halo:\s*0 1px 2px/.test(tokenRule.body), 'serene body text needs a tight halo for photograph contrast');
 

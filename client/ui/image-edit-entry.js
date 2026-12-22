@@ -27,10 +27,10 @@
   function colorfulEditIcon() {
     const gradientId = `chatui-edit-entry-gradient-${gradientSeq += 1}`;
     return [
-      '<svg viewBox="0 0 24 24" aria-hidden="true">',
+      '<svg class="image-edit-colorful-icon" viewBox="0 0 24 24" aria-hidden="true">',
       `<defs><linearGradient id="${gradientId}" x1="0" y1="0" x2="1" y2="1">`,
-      '<stop offset="0" stop-color="#22d3ee"/><stop offset=".34" stop-color="#3b82f6"/>',
-      '<stop offset=".68" stop-color="#8b5cf6"/><stop offset="1" stop-color="#ec4899"/>',
+      '<stop class="skin-launcher-stop-a" offset="0"/><stop class="skin-launcher-stop-b" offset=".34"/>',
+      '<stop class="skin-launcher-stop-c" offset=".68"/><stop class="skin-launcher-stop-c" offset="1"/>',
       '</linearGradient></defs>',
       `<path d="${WAVE_PATH}" fill="none" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round" opacity=".85"/>`,
       `<path d="${PENCIL_PATH}" fill="#ffffff" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round" opacity=".85"/>`,

@@ -23,7 +23,7 @@
   margin:0!important;
   padding:0 2px!important;
   color:var(--msg-text-faint, #94a3b8)!important;
-  font-size:11px!important;
+  font-size:12px!important;
   line-height:1!important;
   font-weight:500!important;
   white-space:nowrap!important;
@@ -55,7 +55,7 @@
   .message.error.has-meta .message-meta,
   .message.user.has-meta .message-meta{
     top:-17px!important;
-    font-size:10px!important;
+    font-size:12px!important;
   }
   .message.has-meta .bubble-wrap,
   .bubble-wrap:has(.message-meta){padding-bottom:0!important;}
@@ -216,14 +216,14 @@
 .route-execution-preview-placeholder{
   padding:4px!important;
   color:var(--msg-text-muted, #64748b)!important;
-  font-size:10px!important;
+  font-size:12px!important;
   line-height:1.25!important;
   text-align:center!important;
 }
 .route-execution-preview-copy{display:grid!important;min-width:0!important;gap:1px!important;}
 .route-execution-preview-copy strong{color:var(--msg-text-heading, #475569)!important;font-size:12px!important;font-weight:600!important;line-height:1.35!important;}
 .route-execution-preview-copy>span{overflow:hidden!important;color:var(--msg-text-muted, #64748b)!important;font-size:12px!important;line-height:1.35!important;text-overflow:ellipsis!important;white-space:nowrap!important;}
-.route-execution-preview-detail{margin:0!important;color:var(--msg-text-faint, #94a3b8)!important;font-size:11px!important;line-height:1.35!important;}
+.route-execution-preview-detail{margin:0!important;color:var(--msg-text-faint, #94a3b8)!important;font-size:12px!important;line-height:1.35!important;}
 
 /* Image grids: user uploads and assistant image results share row-first wrapping layout. */
 .user-attachment-preview-grid,

@@ -30,7 +30,7 @@
   border-radius: 14px;
   padding: 0;
   background: var(--chatui-surface, #ffffff);
-  color: var(--chatui-muted-strong, #68717f);
+  color: var(--chatui-muted-strong, #4b5464);
   box-shadow: 0 8px 22px rgba(31, 35, 41, .14), inset 0 1px 0 rgba(255, 255, 255, .72);
   cursor: pointer;
   transition: transform .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease, background-color .16s ease;
@@ -40,12 +40,19 @@
 .skin-switcher-trigger:focus-visible,
 .skin-switcher-trigger[aria-expanded="true"] {
   border-color: var(--chatui-accent-border, #d9dffe);
-  color: var(--chatui-accent, #4d6bfe);
+  color: var(--chatui-accent, #445de8);
   background: var(--chatui-accent-soft, #edf1ff);
-  box-shadow: 0 10px 24px rgba(77, 107, 254, .16), inset 0 1px 0 rgba(255, 255, 255, .7);
+  box-shadow: 0 10px 24px rgba(68, 93, 232, .16), inset 0 1px 0 rgba(255, 255, 255, .7);
   transform: translateY(-1px);
   outline: none;
 }
+
+/* Shared launcher gradients. Topbar and entry icons paint their SVG stops and
+ * pulse marks through these classes so every utility follows the active skin. */
+.skin-launcher-stop-a { stop-color: var(--skin-launcher-a); }
+.skin-launcher-stop-b { stop-color: var(--skin-launcher-b); }
+.skin-launcher-stop-c { stop-color: var(--skin-launcher-c); }
+.skin-launcher-pulse { fill: var(--skin-launcher-pulse); }
 
 /* The palette icon carries its own paint colours; never recolour it with
  * currentColor or the palette flattens back into a single-colour glyph. */
@@ -93,14 +100,14 @@
 .skin-switcher-option:focus-visible {
   border-color: var(--chatui-accent-border, #d9dffe);
   background: var(--chatui-accent-soft, #edf1ff);
-  color: var(--chatui-accent, #4d6bfe);
+  color: var(--chatui-accent, #445de8);
   outline: none;
 }
 
 .skin-switcher-option.is-active {
   border-color: var(--chatui-accent-border, #d9dffe);
   background: var(--chatui-accent-soft, #edf1ff);
-  color: var(--chatui-accent, #4d6bfe);
+  color: var(--chatui-accent, #445de8);
 }
 
 .skin-swatch {
@@ -113,25 +120,25 @@
 }
 
 .skin-swatch-default {
-  background: linear-gradient(135deg, #f7f8fb 50%, #4d6bfe 50%);
+  background: linear-gradient(135deg, #f7f8fb 50%, #445de8 50%);
 }
 
 .skin-swatch-ink {
   background:
-    radial-gradient(circle at 68% 30%, rgba(166, 63, 42, .92), transparent 38%),
-    linear-gradient(135deg, #f6f1e6 52%, #a63f2a 52%);
+    radial-gradient(circle at 68% 30%, #a8452c 0 16%, transparent 40%),
+    linear-gradient(135deg, #f0f2ed 52%, #526f66 52%);
 }
 
 .skin-swatch-snow {
   background:
     radial-gradient(circle at 70% 26%, rgba(255, 255, 255, .96), transparent 42%),
-    linear-gradient(135deg, #eaf2f9 52%, #2f7fc4 52%);
+    linear-gradient(135deg, #eaf2f9 52%, #2870af 52%);
 }
 
 .skin-swatch-serene {
   background:
     radial-gradient(circle at 72% 26%, rgba(240, 194, 122, .96), transparent 40%),
-    linear-gradient(135deg, #eaf2ef 52%, #3f827b 52%);
+    linear-gradient(135deg, #eaf2ef 52%, #38756e 52%);
 }
 
 .skin-option-copy {
@@ -145,7 +152,7 @@
   overflow: hidden;
   color: inherit;
   font-size: 13px;
-  font-weight: 750;
+  font-weight: 700;
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -153,8 +160,8 @@
 
 .skin-option-copy small {
   overflow: hidden;
-  color: var(--chatui-muted, #7b8190);
-  font-size: 11px;
+  color: var(--chatui-muted, #606a79);
+  font-size: 12px;
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -41,17 +41,17 @@
   const FEEDBACK_USER_MAX_LENGTH = 3700;
   const FEEDBACK_DRAFT_KEY = 'chatui-problem-feedback-draft-v1';
   const USAGE_STATS_ICON_SVG = `<svg class="neon-entry-icon usage-stats-entry-icon" viewBox="0 0 24 24" aria-hidden="true">
-    <defs><linearGradient id="usageStatsIconGradient" x1="3" y1="4" x2="21" y2="20" gradientUnits="userSpaceOnUse"><stop stop-color="#60a5fa"/><stop offset=".5" stop-color="#22d3ee"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs>
+    <defs><linearGradient id="usageStatsIconGradient" x1="3" y1="4" x2="21" y2="20" gradientUnits="userSpaceOnUse"><stop class="skin-launcher-stop-a"/><stop class="skin-launcher-stop-b" offset=".5"/><stop class="skin-launcher-stop-c" offset="1"/></linearGradient></defs>
     <path class="usage-stats-orbit" d="M4.1 13.4a8.2 8.2 0 0 1 13.8-6M19.9 10.6a8.2 8.2 0 0 1-13.8 6" stroke="url(#usageStatsIconGradient)" opacity=".48"/>
     <path class="usage-stats-grid" d="M5 19h14M6.7 16.5V13h3v3.5M10.6 16.5V9.8h3v6.7M14.5 16.5V6.6h3v9.9" stroke="url(#usageStatsIconGradient)"/>
     <path class="usage-stats-trend" d="m6.7 11.1 4-3 2.8 1.5 4.1-4" stroke="url(#usageStatsIconGradient)"/>
-    <circle class="usage-stats-pulse" cx="17.6" cy="5.6" r="1.25" fill="#67e8f9" stroke="none"/>
+    <circle class="usage-stats-pulse skin-launcher-pulse" cx="17.6" cy="5.6" r="1.25" stroke="none"/>
   </svg>`;
   const USAGE_FEEDBACK_ICON_SVG = `<svg class="neon-entry-icon usage-feedback-entry-icon" viewBox="0 0 24 24" aria-hidden="true">
-    <defs><linearGradient id="usageFeedbackIconGradient" x1="3" y1="4" x2="21" y2="20" gradientUnits="userSpaceOnUse"><stop stop-color="#22d3ee"/><stop offset=".5" stop-color="#6366f1"/><stop offset="1" stop-color="#ec4899"/></linearGradient></defs>
+    <defs><linearGradient id="usageFeedbackIconGradient" x1="3" y1="4" x2="21" y2="20" gradientUnits="userSpaceOnUse"><stop class="skin-launcher-stop-a"/><stop class="skin-launcher-stop-b" offset=".5"/><stop class="skin-launcher-stop-c" offset="1"/></linearGradient></defs>
     <path class="usage-feedback-back" d="M5.2 6.1h11.6a3.2 3.2 0 0 1 3.2 3.2v5.2a3.2 3.2 0 0 1-3.2 3.2h-5.7l-4.4 2.8v-2.8H5.2A3.2 3.2 0 0 1 2 14.5V9.3a3.2 3.2 0 0 1 3.2-3.2Z" fill="url(#usageFeedbackIconGradient)" fill-opacity=".09" stroke="url(#usageFeedbackIconGradient)"/>
     <path class="usage-feedback-wave" d="M6 12h2l1.2-2.2 2.1 4.4 1.6-3 1 1.8H18" stroke="url(#usageFeedbackIconGradient)"/>
-    <path class="usage-feedback-spark" d="m18.7 2 .5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" fill="#f0abfc" stroke="none"/>
+    <path class="usage-feedback-spark skin-launcher-pulse" d="m18.7 2 .5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5z" stroke="none"/>
   </svg>`;
 
   function feedbackUserContent(content = '') {

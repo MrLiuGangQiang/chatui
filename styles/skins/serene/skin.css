@@ -1,4 +1,4 @@
-﻿/* 宁静 skin — scoped entirely under html[data-skin="serene"].
+/* 宁静 skin — scoped entirely under html[data-skin="serene"].
  *
  * ① 令牌段：覆盖 --skin-*、域控制点、--serene-* 材质与字体令牌。
  * ② 直接规则段：湖泊晨光材质、消息纸面、选中会话与功能表面细调。
@@ -15,19 +15,19 @@
   --skin-surface-subtle: #e7f0ec;
   --skin-surface-hover: #ddeae5;
   --skin-text: #102220;
-  --skin-muted: #344b47;
-  --skin-muted-strong: #263b37;
-  --skin-faint: #4f6560;
+  --skin-muted: #405a55;
+  --skin-muted-strong: #2f4944;
+  --skin-faint: #566d68;
   --skin-border: #d4e3de;
   --skin-border-strong: #b8d0c9;
-  --skin-accent: #3f827b;
-  --skin-accent-hover: #326b65;
+  --skin-accent: #38756e;
+  --skin-accent-hover: #2d605b;
   --skin-accent-soft: #e1f0ec;
   --skin-accent-border: #bcd8d2;
   --skin-accent-contrast: #ffffff;
-  --skin-danger: #b9564e;
-  --skin-success: #4c8465;
-  --skin-warning: #b8843f;
+  --skin-danger: #a64740;
+  --skin-success: #39705a;
+  --skin-warning: #7c5a20;
   --skin-danger-soft: #f7e7e3;
   --skin-user-bubble: #f7eee0;
   --skin-user-bubble-border: #e8d6b9;
@@ -37,15 +37,20 @@
   --skin-shadow-lg: 0 20px 50px rgba(37, 59, 55, .14);
   --skin-radius: 18px;
 
+  --skin-launcher-a: #8bb1a8;
+  --skin-launcher-b: #38756e;
+  --skin-launcher-c: #b8843f;
+  --skin-launcher-pulse: #f2d49b;
+
   --serene-frost: linear-gradient(180deg, rgba(255, 253, 248, .96), rgba(243, 248, 245, .90));
   --serene-chrome: linear-gradient(180deg, rgba(255, 253, 248, .86), rgba(238, 246, 242, .74));
   --serene-hairline: rgba(158, 190, 182, .60);
   --serene-shadow: 0 10px 28px rgba(37, 59, 55, .09);
   --serene-shadow-raised: 0 18px 44px rgba(37, 59, 55, .14);
   --serene-text-halo: 0 1px 2px rgba(255, 253, 248, .98), 0 2px 8px rgba(255, 253, 248, .88), 0 0 18px rgba(255, 253, 248, .62);
-  --serene-font-body: "Segoe UI Variable Text", "Noto Sans SC", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
-  --serene-font-display: "Noto Serif SC", "Songti SC", "STSong", "Source Han Serif SC", Georgia, "Microsoft YaHei UI", serif;
-  --serene-font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --serene-font-body: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --serene-font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, Georgia, SimSun, serif;
+  --serene-font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
 
   /* Sidebar control points are consumed by styles/surfaces/session-sidebar.css. */
   --sidebar-fill: rgba(255, 253, 248, .20);
@@ -54,39 +59,41 @@
   --sidebar-blur: 14px;
   --sidebar-saturate: 1.05;
 
-  /* Coarse domain palette propagated into shared surfaces. */
-  --base-accent: #3f827b;
-  --base-accent-hover: #326b65;
-  --base-text-strong: #102220;
-  --base-text-muted: #344b47;
-  --base-surface: #fffdf8;
-  --base-surface-subtle: #f4f8f5;
-  --base-line: #d4e3de;
-  --msg-accent: #3f827b;
-  --msg-accent-hover: #326b65;
-  --msg-text-strong: #102220;
-  --msg-text-muted: #344b47;
-  --msg-surface: #fffdf8;
-  --msg-surface-subtle: #f4f8f5;
-  --msg-line: #d4e3de;
-  --composer-accent: #3f827b;
-  --composer-text-strong: #102220;
-  --composer-text-muted: #344b47;
-  --composer-surface: #fffdf8;
-  --composer-surface-subtle: #f4f8f5;
-  --composer-line: #d4e3de;
-  --ann-accent: #3f827b;
-  --ann-text: #102220;
-  --ann-text-muted: #344b47;
-  --ann-surface: #fffdf8;
-  --ann-surface-subtle: #f4f8f5;
-  --ann-line: #d4e3de;
-  --usage-accent: #3f827b;
-  --usage-text: #102220;
-  --usage-text-muted: #344b47;
-  --usage-surface: #fffdf8;
-  --usage-surface-subtle: #f4f8f5;
-  --usage-line: #d4e3de;
+  /* Shared domain tokens in the default sheet derive from --skin-*; this skin
+     only publishes its authoritative palette and aliases the coarse domains. */
+  --serene-domain-tokens: 1;
+  --base-accent: var(--skin-accent);
+  --base-accent-hover: var(--skin-accent-hover);
+  --base-text-strong: var(--skin-text);
+  --base-text-muted: var(--skin-muted);
+  --base-surface: var(--skin-surface);
+  --base-surface-subtle: var(--skin-surface-subtle);
+  --base-line: var(--skin-border);
+  --msg-accent: var(--skin-accent);
+  --msg-accent-hover: var(--skin-accent-hover);
+  --msg-text-strong: var(--skin-text);
+  --msg-text-muted: var(--skin-muted);
+  --msg-surface: var(--skin-surface);
+  --msg-surface-subtle: var(--skin-surface-subtle);
+  --msg-line: var(--skin-border);
+  --composer-accent: var(--skin-accent);
+  --composer-text-strong: var(--skin-text);
+  --composer-text-muted: var(--skin-muted);
+  --composer-surface: var(--skin-surface);
+  --composer-surface-subtle: var(--skin-surface-subtle);
+  --composer-line: var(--skin-border);
+  --ann-accent: var(--skin-accent);
+  --ann-text: var(--skin-text);
+  --ann-text-muted: var(--skin-muted);
+  --ann-surface: var(--skin-surface);
+  --ann-surface-subtle: var(--skin-surface-subtle);
+  --ann-line: var(--skin-border);
+  --usage-accent: var(--skin-accent);
+  --usage-text: var(--skin-text);
+  --usage-text-muted: var(--skin-muted);
+  --usage-surface: var(--skin-surface);
+  --usage-surface-subtle: var(--skin-surface-subtle);
+  --usage-line: var(--skin-border);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -246,9 +253,7 @@ html[data-skin="serene"] .message.error .bubble {
   color: var(--skin-text) !important;
 }
 
-html[data-skin="serene"] .welcome-hero,
-html[data-skin="serene"] .welcome-feature-card,
-html[data-skin="serene"] .welcome-guidelines {
+html[data-skin="serene"] .welcome-hero {
   background: transparent !important;
   background-color: transparent !important;
   background-image: none !important;
@@ -259,27 +264,50 @@ html[data-skin="serene"] .welcome-guidelines {
   text-shadow: var(--serene-text-halo) !important;
 }
 
+/* Keep the lake visible through the cards without letting leaves and water
+   compete with 12px copy. The translucent paper veil preserves the scene while
+   giving small text a stable light surface in every viewport. */
+html[data-skin="serene"] .welcome-feature-card,
+html[data-skin="serene"] .welcome-guidelines {
+  background-color: rgba(255, 253, 248, .84) !important;
+  background-image: linear-gradient(180deg, rgba(255, 253, 248, .92), rgba(244, 249, 246, .80)) !important;
+  border-color: rgba(184, 208, 201, .62) !important;
+  box-shadow: 0 10px 28px rgba(37, 59, 55, .08), inset 0 1px 0 rgba(255, 255, 255, .88) !important;
+  backdrop-filter: blur(10px) saturate(1.03) !important;
+  -webkit-backdrop-filter: blur(10px) saturate(1.03) !important;
+  text-shadow: none !important;
+}
+
 html[data-skin="serene"] .welcome-hero::before,
 html[data-skin="serene"] .welcome-hero::after {
   content: none !important;
   background-image: none !important;
 }
 
-html[data-skin="serene"] .welcome-feature-icon,
 html[data-skin="serene"] .welcome-section-head,
 html[data-skin="serene"] .welcome-guidelines-head,
-html[data-skin="serene"] .welcome-guideline,
-html[data-skin="serene"] .welcome-guideline.is-critical,
-html[data-skin="serene"] .welcome-guideline > span {
+html[data-skin="serene"] .welcome-guideline {
   background: transparent !important;
   background-color: transparent !important;
   background-image: none !important;
   box-shadow: none !important;
 }
 
+html[data-skin="serene"] .welcome-section-head {
+  text-shadow: var(--serene-text-halo) !important;
+}
+
 html[data-skin="serene"] .welcome-feature-icon,
 html[data-skin="serene"] .welcome-guideline > span {
-  border-color: rgba(255, 253, 248, .42) !important;
+  background-color: rgba(225, 240, 236, .86) !important;
+  background-image: none !important;
+  border-color: var(--skin-accent-border) !important;
+  box-shadow: none !important;
+}
+
+html[data-skin="serene"] .welcome-guideline.is-critical > span {
+  background-color: color-mix(in srgb, var(--skin-warning) 12%, var(--skin-surface)) !important;
+  border-color: color-mix(in srgb, var(--skin-warning) 28%, var(--skin-border)) !important;
 }
 
 
@@ -289,8 +317,8 @@ html[data-skin="serene"] .input-stack:focus-within {
 
 html[data-skin="serene"] .session-tab.active,
 html[data-skin="serene"] .session-tab.active:hover {
-  background: linear-gradient(90deg, rgba(63, 130, 123, .24), rgba(63, 130, 123, .10)) !important;
-  border-color: rgba(63, 130, 123, .56) !important;
+  background: linear-gradient(90deg, rgba(56, 117, 110, .18), rgba(56, 117, 110, .08)) !important;
+  border-color: rgba(56, 117, 110, .50) !important;
   box-shadow: 0 3px 12px rgba(37, 59, 55, .10) !important;
   color: var(--skin-text) !important;
 }
@@ -317,7 +345,7 @@ html[data-skin="serene"] .session-tab.active .session-delete-btn:hover {
 }
 
 html[data-skin="serene"] .session-tab.active small {
-  color: var(--skin-accent) !important;
+  color: var(--skin-accent-hover) !important;
   font-weight: 600 !important;
 }
 
@@ -462,13 +490,13 @@ html[data-skin="serene"] .usage-token-badge-4 strong {
 }
 
 html[data-skin="serene"] .usage-token-badge-0 {
-  background-color: #e1f0ec !important;
-  border-color: #bcd8d2 !important;
+  background-color: var(--skin-accent-soft) !important;
+  border-color: var(--skin-accent-border) !important;
 }
 
 html[data-skin="serene"] .usage-token-badge-0 em,
 html[data-skin="serene"] .usage-token-badge-0 strong {
-  color: #326b65 !important;
+  color: var(--skin-accent-hover) !important;
 }
 
 html[data-skin="serene"] .usage-feedback-foot #usageFeedbackSubmit {

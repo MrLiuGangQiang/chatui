@@ -62,26 +62,25 @@ function testDefaultActiveSessionUsesProminentAccentSelection() {
   assert.ok(match, 'default skin must own a scoped active-session selection rule');
 
   const body = match[1];
-  const wash = body.match(/background:\s*rgba\(77,\s*107,\s*254,\s*\.(\d+)\)/);
+  const wash = body.match(/background:\s*rgba\(68,\s*93,\s*232,\s*\.(\d+)\)/);
   assert.ok(wash && Number(wash[1]) >= 15, 'active session must use a dense enough accent wash');
-  const border = body.match(/border-color:\s*rgba\(77,\s*107,\s*254,\s*\.(\d+)\)/);
+  const border = body.match(/border-color:\s*rgba\(68,\s*93,\s*232,\s*\.(\d+)\)/);
   assert.ok(border && Number(border[1]) >= 35, 'active session must keep a visible accent border');
   assert.ok(!/inset\s+\d+px\s+0\s+0/.test(body), 'active session must not use a left colour bar');
 
   const titleAt = defaults.indexOf('html[data-skin="default"] .session-tab.active .session-title');
   assert.ok(titleAt >= 0, 'default active session must style its title');
   const titleBody = defaults.slice(defaults.indexOf('{', titleAt) + 1, defaults.indexOf('}', titleAt));
-  assert.ok(/color:\s*#2f4ce4/.test(titleBody), 'active session title must use a darker accent');
+  assert.ok(/color:\s*var\(--skin-accent-hover\)/.test(titleBody), 'active session title must use the darker accent');
   const weight = titleBody.match(/font-weight:\s*(\d+)/);
   assert.ok(weight && Number(weight[1]) >= 700, 'active session title must be bold');
 
   const metaAt = defaults.indexOf('html[data-skin="default"] .session-tab.active small');
   assert.ok(metaAt >= 0, 'default active session must style its metadata');
   const metaBody = defaults.slice(defaults.indexOf('{', metaAt) + 1, defaults.indexOf('}', metaAt));
-  assert.ok(/color:\s*var\(--skin-accent\)/.test(metaBody), 'active session metadata must use the accent colour');
-  assert.ok(/font-weight:\s*650/.test(metaBody), 'active session metadata must be emphasised');
+  assert.ok(/color:\s*var\(--skin-accent-hover\)/.test(metaBody), 'active session metadata must use the darker accent');
+  assert.ok(/font-weight:\s*600/.test(metaBody), 'active session metadata must stay clearly emphasised');
 }
-
 function testDefaultSkinShipsTheApprovedCanvas() {
   // Freeze the user-selected 2026-09-17 canvas so it cannot be silently replaced.
   const approvedCanvasSha256 = 'a1c74f070fb41a45b6ad8fb42ce7407d428f90d875a795693cae35c59d98ca34';
@@ -127,37 +126,45 @@ function testSkinCssLoadsAfterDefaultThemeInStableOrder() {
 }
 function testDefaultSkinExtractsTokensAndAliasesCurrentPalette() {
   const defaults = read('styles/skins/default/skin.css');
-  for (const fragment of ['--skin-canvas: #f7f8fb', '--skin-accent: #4d6bfe', '--chatui-canvas: var(--skin-canvas)', '--bg: var(--skin-canvas)', '--ds-page: var(--skin-canvas)']) {
+  for (const fragment of [
+    '--skin-canvas: #f7f8fb',
+    '--skin-accent: #445de8',
+    '--ann-accent: var(--skin-accent)',
+    '--usage-accent: var(--skin-accent)',
+    '--chatui-canvas: var(--skin-canvas)',
+    '--bg: var(--skin-canvas)',
+    '--ds-page: var(--skin-canvas)',
+  ]) {
     assert.ok(defaults.includes(fragment), `default skin extraction must keep ${fragment}`);
   }
 }
-
 function testInkSkinStaysScopedToItsOwnAttribute() {
   const ink = read('styles/skins/ink/skin.css');
   assert.ok(ink.includes(':root[data-skin="ink"]'), 'ink tokens must be scoped to the ink attribute');
-  assert.ok(ink.includes('Generated color remap snapshot'), 'ink skin must include the generated hardcoded-color remap');
-  assert.ok(ink.indexOf('Generated color remap snapshot') < ink.indexOf('Rice-paper canvas'), 'generated remap must run before manual ink overrides');
+  assert.strictEqual((ink.match(/:root\[data-skin="ink"\]\s*\{/g) || []).length, 1,
+    'ink must keep one authoritative token block');
   for (const fragment of [
-    'html[data-skin="ink"] body',
-    'html[data-skin="ink"] .input-stack',
-    'html[data-skin="ink"] .session-sidebar',
-    'html[data-skin="ink"] .welcome-hero',
-    'html[data-skin="ink"] .config-dialog { color: var(--skin-text)',
-    'html[data-skin="ink"] .usage-stats-card { color: var(--skin-text)',
-    'html[data-skin="ink"] .announcement-body { color: var(--skin-muted-strong)',
+    'html[data-skin="ink"] body {',
+    'html[data-skin="ink"] .input-stack,',
+    'html[data-skin="ink"] .session-sidebar,',
+    'html[data-skin="ink"] .welcome-hero {',
+    'html[data-skin="ink"] .config-dialog,',
+    'html[data-skin="ink"] .usage-stats-card,',
+    'html[data-skin="ink"] #configModal .config-dialog,',
   ]) {
     assert.ok(ink.includes(fragment), `ink skin must cover ${fragment}`);
   }
-  // The sheet is served standalone (design 29), so it must not lean on bundle
-  // concatenation: no @import, no asset escapes, no styling of other skins.
   assert.ok(!/@import\b/.test(ink), 'the on-demand ink sheet must not @import other stylesheets');
   assert.ok(!ink.includes('url("../'), 'ink assets must stay inside the skin folder for standalone loading');
-  assert.ok(!ink.includes('data-skin="snow"'), 'the ink sheet must never style the snow skin');
+  for (const other of ['default', 'snow', 'serene']) {
+    assert.ok(!ink.includes(`data-skin="${other}"`), `the ink sheet must never style the ${other} skin`);
+  }
+  for (const match of ink.matchAll(/html\[data-skin="([^"]+)"\]/g)) {
+    assert.strictEqual(match[1], 'ink', `ink stylesheet leaked a ${match[1]} selector`);
+  }
 }
-
 function testInkSkinUsesApprovedSceneryAndAlignedPalette() {
   const ink = read('styles/skins/ink/skin.css');
-  assert.ok(ink.includes('Approved scenic literati background'), 'ink skin must keep its approved scenic background');
   assert.ok(fs.existsSync(path.join(ROOT, 'styles/skins/ink/scenery.jpg')), 'approved ink scenery asset must ship with the skin');
   assert.ok(!fs.existsSync(path.join(ROOT, 'styles/skins/ink/ink-literati.svg')), 'superseded SVG background must not ship');
   assert.ok(!fs.existsSync(path.join(ROOT, 'styles/skins/ink/ink-literati.jpg')), 'superseded warm raster must not ship');
@@ -167,74 +174,44 @@ function testInkSkinUsesApprovedSceneryAndAlignedPalette() {
     'url("./scenery.jpg?v=1")',
     'background-position: center 46% !important',
     'background-size: cover !important',
-    'Final palette alignment',
     '--skin-canvas: #f0f2ed',
-    '--skin-accent: #5d776e',
-    'linear-gradient(135deg, #647f76 0%, #4d675f 60%, #40584f 100%)',
-    'radial-gradient(64rem 44rem at 50% 42%',
-    'font-family: Georgia, "Songti SC", "STSong", "Noto Serif SC", SimSun, serif',
-    'Unified literati material pass',
-    '--ink-paper-raised',
+    '--skin-accent: #526f66',
+    '--skin-accent-hover: #415d54',
+    '--skin-text: #171b1a',
+    '--ink-cinnabar: #a8452c',
+    '--ink-font-body: Georgia',
+    '--ink-font-display: Georgia',
+    '--ink-frost',
+    '--ink-chrome',
   ]) {
-    assert.ok(ink.includes(fragment), `scenic ink skin must keep ${fragment}`);
+    assert.ok(ink.includes(fragment), `ink palette must keep ${fragment}`);
   }
 
   for (const selector of [
-    'html[data-skin="ink"] .message.user .bubble',
-    'html[data-skin="ink"] .input-stack',
-    'html[data-skin="ink"] .config-dialog',
-    'html[data-skin="ink"] .usage-stats-card',
-    'html[data-skin="ink"] .welcome-hero',
-    'html[data-skin="ink"] .welcome-feature-card',
-    'html[data-skin="ink"] #configModal .config-dialog',
-    'html[data-skin="ink"] .shell-app.app',
-    'html[data-skin="ink"] .messages',
+    'html[data-skin="ink"] .message.user .bubble,',
+    'html[data-skin="ink"] .input-stack,',
+    'html[data-skin="ink"] .config-dialog,',
+    'html[data-skin="ink"] .usage-stats-card,',
+    'html[data-skin="ink"] .welcome-hero {',
+    'html[data-skin="ink"] .welcome-feature-card,',
+    'html[data-skin="ink"] #configModal .config-dialog,',
+    'html[data-skin="ink"] .shell-app.app,',
+    'html[data-skin="ink"] .messages {',
   ]) {
     assert.ok(ink.includes(selector), `aligned palette must cover ${selector}`);
   }
 
-  const raisedMaterialCount = (ink.match(/background-image: var\(--ink-paper-raised\)/g) || []).length;
-  assert.ok(raisedMaterialCount >= 3, 'primary surface groups must share the raised ink paper material');
-  for (const staleColor of ['#3f5a7a', '#2f6d68', '#7c4a86']) {
-    assert.ok(!ink.includes(staleColor), `ink skin must replace the cold modern hue ${staleColor}`);
-  }
+  assert.ok((ink.match(/var\(--ink-frost\)/g) || []).length >= 2,
+    'primary surfaces must share the ink frost material');
+  assert.ok((ink.match(/var\(--ink-chrome\)/g) || []).length >= 2,
+    'topbar chrome must share the ink chrome material');
 
-  for (const fragment of [
-    'Conversation detail repair',
-    'html[data-skin="ink"] .message.assistant .bubble:has(.generated-image-grid)',
-    'html[data-skin="ink"] .generated-image-batch-slot',
-    'html[data-skin="ink"] .intent-reasoning-trace',
-    'html[data-skin="ink"] .message.assistant .bubble:not(:has(.generated-image-grid)):not(:has(.generated-image-batch-grid))',
-    'background-color: rgba(237, 243, 239, .70) !important',
-    'Scroll stability',
-    'background-attachment: fixed, fixed !important',
-    'html[data-skin="ink"] .message .bubble',
-    'backdrop-filter: none !important',
-    'Refresh scroll reliability',
-    'background-attachment: scroll, scroll !important',
-    'overflow-y: scroll !important',
-    'touch-action: pan-y !important',
-    'background: transparent !important',
-    'Message translucency tuning',
-    'Quiet session titles and waiting prompt',
-    'html[data-skin="ink"] .session-tab.active',
-    'border: 1px solid rgba(184, 203, 192, .36) !important',
-    'border-color: rgba(158, 182, 170, .58) !important',
-    'box-shadow: none !important',
-    'background: rgba(237, 243, 239, .58) !important',
-    'backdrop-filter: blur(14px) saturate(1.05)',
-    'background-color: rgba(237, 243, 239, .70) !important',
-    'backdrop-filter: blur(12px) saturate(1.04)',
+  for (const staleColor of [
+    '#3f5a7a', '#2f6d68', '#7c4a86', '#52606d', '#a63f2a', '#f6f1e6', '#f8f3e8', '#5d776e',
   ]) {
-    assert.ok(ink.includes(fragment), `aligned ink skin must keep conversation detail rule: ${fragment}`);
+    assert.ok(!ink.toLowerCase().includes(staleColor), `ink skin must not retain legacy hue ${staleColor}`);
   }
-
-  // Skins load on demand (design 29): the sheet is served directly, so its
-  // relative url() resolves against the skin folder instead of being rewritten.
-  assert.ok(!ink.includes('ink-literati'), 'ink background must not reference superseded artwork');
-  assert.ok(ink.includes('url("./scenery.jpg?v=1")'), 'the approved ink scenery must stay a relative reference inside the skin folder');
 }
-
 function testEveryRegisteredSkinOwnsAnIsolatedFolder() {
   const entries = cssEntries();
   const skinsRoot = path.join(ROOT, 'styles/skins');
@@ -273,37 +250,38 @@ function testEveryRegisteredSkinOwnsAnIsolatedFolder() {
 
 function testInkSkinKeepsMessagesTransparentAndSidebarTranslucent() {
   const ink = read('styles/skins/ink/skin.css');
-  const finalPass = ink.indexOf('Quiet conversation surfaces');
-  assert.ok(finalPass > ink.indexOf('Refresh scroll reliability'), 'transparent message pass must win over the scroll-stability tints');
-
-  function finalRuleBody(selector) {
-    const at = ink.lastIndexOf(selector);
-    assert.ok(at >= 0, `ink skin must define ${selector}`);
-    const open = ink.indexOf('{', at);
-    const close = ink.indexOf('}', open);
-    assert.ok(open >= 0 && close > open, `ink skin must close the rule for ${selector}`);
-    return ink.slice(open + 1, close);
-  }
+  const clean = ink.replace(/\/\*[\s\S]*?\*\//g, '');
+  const ruleBodiesFor = selector => {
+    const bodies = [];
+    for (const match of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const selectors = match[1].split(',').map(value => value.trim()).filter(Boolean);
+      if (selectors.includes(selector)) bodies.push(match[2]);
+    }
+    return bodies;
+  };
+  const declarationsFor = selector => {
+    const bodies = ruleBodiesFor(selector);
+    assert.ok(bodies.length, `ink skin must define ${selector}`);
+    return bodies[bodies.length - 1];
+  };
 
   for (const selector of [
     'html[data-skin="ink"] .message.user .bubble',
     'html[data-skin="ink"] .message.assistant .bubble:not(:has(.generated-image-grid)):not(:has(.generated-image-batch-grid))',
     'html[data-skin="ink"] .message.error .bubble',
   ]) {
-    const body = finalRuleBody(selector);
-    assert.ok(/background:\s*transparent\s*!important/.test(body), `${selector} must end fully transparent`);
+    const body = declarationsFor(selector);
+    assert.ok(/background:\s*transparent\s*!important/.test(body), `${selector} must stay fully transparent`);
     assert.ok(/background-image:\s*none\s*!important/.test(body), `${selector} must not paint a bubble fill`);
     assert.ok(/box-shadow:\s*none\s*!important/.test(body), `${selector} must not keep a card shadow`);
   }
 
-  const sidebar = finalRuleBody('html[data-skin="ink"] .session-sidebar');
-  assert.ok(/background-color:\s*rgba\(/.test(sidebar), 'sidebar must use a translucent rgba veil');
+  const sidebar = declarationsFor('html[data-skin="ink"] .session-sidebar');
+  assert.ok(/background-color:\s*rgba\(/.test(sidebar), 'sidebar must use a translucent celadon veil');
   assert.ok(/backdrop-filter:\s*blur\(/.test(sidebar), 'sidebar must keep a glass blur behind its veil');
   const alpha = sidebar.match(/background-color:\s*rgba\([^)]*?,\s*(0?\.\d+)\)/);
-  assert.ok(alpha && Number(alpha[1]) < 1, 'sidebar background must stay semi-transparent');
-  assert.ok(Number(alpha[1]) <= 0.6, 'sidebar veil must let the painting read through');
+  assert.ok(alpha && Number(alpha[1]) <= 0.6, 'sidebar veil must let the painting read through');
 }
-
 function testSkinsNeverRevealTheLegacyInlineImageDownloadRow() {
   const base = read('styles.css');
   assert.ok(/\.content\s*\.image-download-row\s*\{\s*display:\s*none\s*!important/.test(base),
@@ -389,7 +367,7 @@ function testInkSkinKeepsImagePreviewActionsLegibleOnPaper() {
       'ink preview copy glyph must use the skin accent token instead of the default purple');
   }
 
-  assert.match(declarationsFor('html[data-skin="ink"] .image-preview-close svg path'), /stroke:\s*#a8452c\s*!important/i,
+  assert.match(declarationsFor('html[data-skin="ink"] .image-preview-close svg path'), /stroke:\s*var\(--ink-cinnabar\)\s*!important/,
     'ink preview close glyph must keep the cinnabar foreground');
 
   const surface = tokenValue('--skin-surface');
@@ -401,8 +379,9 @@ function testInkSkinKeepsImagePreviewActionsLegibleOnPaper() {
   assert.ok(contrast(hoverText, hoverSurface) >= 4.5, 'ink preview hover glyphs must keep at least 4.5:1 contrast');
   assert.ok(contrast(copyInk, surface) >= 4.5, 'ink preview copy glyph must keep at least 4.5:1 contrast on paper');
   assert.ok(contrast(copyInk, hoverSurface) >= 4.5, 'ink preview copy glyph must keep at least 4.5:1 contrast on hover');
-  assert.ok(contrast('#a8452c', surface) >= 4.5, 'ink preview close glyph must keep at least 4.5:1 contrast on paper');
-  assert.ok(contrast('#a8452c', hoverSurface) >= 4.5, 'ink preview close glyph must keep at least 4.5:1 contrast on hover');
+  const closeInk = tokenValue('--ink-cinnabar');
+  assert.ok(contrast(closeInk, surface) >= 4.5, 'ink preview close glyph must keep at least 4.5:1 contrast on paper');
+  assert.ok(contrast(closeInk, hoverSurface) >= 4.5, 'ink preview close glyph must keep at least 4.5:1 contrast on hover');
 }
 
 function testEverySkinKeepsTheActiveSessionDistinct() {

@@ -75,9 +75,33 @@ function testTouchPointerUpSwitchesEvenAfterTheSessionListRerenders() {
   assert.deepStrictEqual(switched, ['second'], 'the stable list must finish the original touch exactly once on the replacement tab');
 }
 
+function testSessionActionsUseCenteredSvgIcons() {
+  const dom = new JSDOM('<nav id="sessionList"></nav>');
+  const state = {
+    sessions: [{ id: 'first', title: 'First' }],
+    activeSessionId: 'first',
+  };
+  const workflow = createSessionUiWorkflow({
+    getState: () => state,
+    getElement: id => dom.window.document.getElementById(id),
+    document: dom.window.document,
+    sessionTitleHtml: session => session.title,
+    getSessionReturnCount: () => 0,
+    isSessionBusy: () => false,
+  });
+
+  workflow.renderSessionList();
+  const renameButton = dom.window.document.querySelector('.session-rename-btn');
+  const deleteButton = dom.window.document.querySelector('.session-delete-btn');
+  assert.ok(renameButton?.querySelector('svg.session-action-icon-edit'), 'rename must use the shared edit icon');
+  assert.ok(deleteButton?.querySelector('svg.session-action-icon-delete'), 'delete must use a trash icon');
+  assert.strictEqual(renameButton.textContent.trim(), '', 'the edit button must not rely on an uncentered text glyph');
+  assert.strictEqual(deleteButton.textContent.trim(), '', 'the delete button must not rely on an uncentered text glyph');
+}
+
 function testMobileSessionTouchFixHasACacheVersion() {
   const index = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf8');
-  assert.ok(index.includes('session-ui-workflow.js?v=1.3.17-mode-isolation-mobile-touch-switch'));
+  assert.ok(index.includes('session-ui-workflow.js?v=1.3.18-session-action-icons'));
 }
 
 module.exports = [
@@ -85,5 +109,6 @@ module.exports = [
   testTouchSecondaryButtonsAndSessionActionsStayOnTheirOriginalPaths,
   testTouchTapSwitchesOnPointerUpButScrollMovementDoesNot,
   testTouchPointerUpSwitchesEvenAfterTheSessionListRerenders,
+  testSessionActionsUseCenteredSvgIcons,
   testMobileSessionTouchFixHasACacheVersion,
 ];

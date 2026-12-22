@@ -1,5 +1,52 @@
 (function(){
   const TRANSPARENT_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+  const ORPHAN_IMAGE_BLOB_GRACE_MS = 24 * 60 * 60 * 1000;
+  let persistentStorageRequested = false;
+
+  function createImageBlobKey(filename = 'image') {
+    const extension = /\.([a-z0-9]{1,10})$/i.exec(String(filename || ''))?.[1]?.toLowerCase();
+    const randomPart = Math.random().toString(36).slice(2, 10) || 'image';
+    return `img-${Date.now()}-${randomPart}${extension ? `.${extension}` : ''}`;
+  }
+
+  function imageBlobKeyCreatedAt(key = '') {
+    const match = /^img-(\d{10,})-[a-z0-9]/i.exec(String(key || ''));
+    const timestamp = match ? Number(match[1]) : 0;
+    return Number.isFinite(timestamp) && timestamp >= 946684800000 ? timestamp : 0;
+  }
+
+  function isOrphanImageBlobSweepCandidate(
+    key = '',
+    { now = Date.now(), graceMs = ORPHAN_IMAGE_BLOB_GRACE_MS } = {},
+  ) {
+    const createdAt = imageBlobKeyCreatedAt(key);
+    if (!createdAt) return false;
+    const current = Number(now);
+    const grace = Number(graceMs);
+    if (!Number.isFinite(current) || !Number.isFinite(grace) || grace < 0) return false;
+    return createdAt <= current - grace;
+  }
+
+  async function requestPersistentStorage(
+    navigatorRef = typeof navigator !== 'undefined' ? navigator : null,
+  ) {
+    if (persistentStorageRequested) return false;
+    persistentStorageRequested = true;
+    const storage = navigatorRef?.storage;
+    if (!storage || typeof storage.persist !== 'function') return false;
+    try {
+      if (typeof storage.persisted === 'function' && await storage.persisted()) return true;
+      return await storage.persist() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function closeImageDb(db) {
+    try {
+      db?.close?.();
+    } catch {}
+  }
 
   function createImageStore({
     dbName = 'openapi-chat-image-db-v1',
@@ -12,9 +59,17 @@
       }
       return new Promise((resolve, reject) => {
         const req = indexedDBImpl.open(dbName, 1);
-        req.onupgradeneeded = () => req.result.createObjectStore(storeName);
-        req.onsuccess = () => resolve(req.result);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames?.contains?.(storeName)) db.createObjectStore(storeName);
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => closeImageDb(db);
+          resolve(db);
+        };
         req.onerror = () => reject(req.error);
+        req.onblocked = () => reject(new Error('IndexedDB is blocked.'));
       });
     }
 
@@ -23,17 +78,22 @@
       return new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, 'readwrite');
         tx.objectStore(storeName).put(blob, key);
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error);
+        tx.oncomplete = () => { closeImageDb(db); resolve(); };
+        tx.onerror = () => { closeImageDb(db); reject(tx.error); };
+        tx.onabort = () => { closeImageDb(db); reject(tx.error || new Error('Image IndexedDB write aborted.')); };
       });
     }
 
     async function getImageBlob(key) {
       const db = await openImageDb();
       return new Promise((resolve, reject) => {
-        const req = db.transaction(storeName, 'readonly').objectStore(storeName).get(key);
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => reject(req.error);
+        tx.oncomplete = () => closeImageDb(db);
+        tx.onerror = () => { closeImageDb(db); reject(tx.error); };
+        tx.onabort = () => { closeImageDb(db); reject(tx.error || new Error('Image IndexedDB read aborted.')); };
       });
     }
 
@@ -43,8 +103,9 @@
         await new Promise((resolve, reject) => {
           const tx = db.transaction(storeName, 'readwrite');
           tx.objectStore(storeName).clear();
-          tx.oncomplete = resolve;
-          tx.onerror = () => reject(tx.error);
+          tx.oncomplete = () => { closeImageDb(db); resolve(); };
+          tx.onerror = () => { closeImageDb(db); reject(tx.error); };
+          tx.onabort = () => { closeImageDb(db); reject(tx.error || new Error('Image IndexedDB clear aborted.')); };
         });
       } catch (err) {
         console.warn('clear image db failed', err);
@@ -60,8 +121,9 @@
           const tx = db.transaction(storeName, 'readwrite');
           const store = tx.objectStore(storeName);
           uniqueKeys.forEach(key => store.delete(key));
-          tx.oncomplete = resolve;
-          tx.onerror = () => reject(tx.error);
+          tx.oncomplete = () => { closeImageDb(db); resolve(); };
+          tx.onerror = () => { closeImageDb(db); reject(tx.error); };
+          tx.onabort = () => { closeImageDb(db); reject(tx.error || new Error('Image IndexedDB delete aborted.')); };
         });
       } catch (err) {
         console.warn('delete image db keys failed', err);
@@ -72,9 +134,13 @@
       try {
         const db = await openImageDb();
         return await new Promise((resolve, reject) => {
-          const req = db.transaction(storeName, 'readonly').objectStore(storeName).getAllKeys();
+          const tx = db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).getAllKeys();
           req.onsuccess = () => resolve([...req.result]);
           req.onerror = () => reject(req.error);
+          tx.oncomplete = () => closeImageDb(db);
+          tx.onerror = () => { closeImageDb(db); reject(tx.error); };
+          tx.onabort = () => { closeImageDb(db); reject(tx.error || new Error('Image IndexedDB key scan aborted.')); };
         });
       } catch (err) {
         console.warn('list image db keys failed', err);
@@ -88,9 +154,28 @@
   function collectIndexedDbKeys(value, keys = new Set(), seen = new WeakSet()) {
     if (!value) return keys;
     if (typeof value === 'string') {
-      const re = /indexeddb:\/\/([^"'<>`\\\s]+)/g;
-      let match;
-      while ((match = re.exec(value))) keys.add(match[1]);
+      const marker = 'indexeddb://';
+      let offset = 0;
+      while ((offset = value.indexOf(marker, offset)) >= 0) {
+        const start = offset + marker.length;
+        let end = start;
+        while (end < value.length) {
+          const character = value[end];
+          if (character === '"' || character === "'" || character === '<' || character === '>'
+            || character === '`' || character === '\\' || character === '\r' || character === '\n') break;
+          if (/\s/.test(character)) {
+            let next = end;
+            while (next < value.length && /\s/.test(value[next])) next += 1;
+            if (value.startsWith(marker, next)) break;
+            end = next;
+            continue;
+          }
+          end += 1;
+        }
+        const key = value.slice(start, end).trim();
+        if (key) keys.add(key);
+        offset = end > start ? end : start + 1;
+      }
       return keys;
     }
     if (typeof value !== 'object') return keys;
@@ -141,7 +226,12 @@
     ...(window.ChatUIApp || {}),
     imageStore: Object.freeze({
       TRANSPARENT_PIXEL,
+      ORPHAN_IMAGE_BLOB_GRACE_MS,
       createImageStore,
+      createImageBlobKey,
+      imageBlobKeyCreatedAt,
+      isOrphanImageBlobSweepCandidate,
+      requestPersistentStorage,
       collectIndexedDbKeys,
       dataUrlToBlob,
       imageBlobSize,

@@ -1,6 +1,16 @@
 (function initChatUIAppSessionUiWorkflow(root) {
   'use strict';
 
+  const SESSION_ACTION_ICONS = Object.freeze({
+    edit: '<svg class="session-action-icon session-action-icon-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    delete: '<svg class="session-action-icon session-action-icon-delete" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>',
+    save: '<svg class="session-action-icon session-action-icon-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m20 6-11 11-5-5"/></svg>',
+  });
+
+  function sessionActionIcon(name = '') {
+    return SESSION_ACTION_ICONS[name] || '';
+  }
+
   function isSessionActionTarget(target) {
     return !!target?.closest?.('.session-delete-btn, .session-rename-btn, .session-title-input');
   }
@@ -134,7 +144,7 @@
         tab.classList.toggle('active', session.id === state.activeSessionId);
         tab.classList.toggle('busy', isSessionBusy(session.id));
         tab.dataset.sessionId = session.id;
-        tab.innerHTML = `<span class="session-title" title="${sessionTitleHtml(session)}">${sessionTitleHtml(session)}</span><small>${getSessionReturnCount(session)} 条</small><button class="session-rename-btn" type="button" title="重命名会话" aria-label="重命名会话">✎</button><button class="session-delete-btn" type="button" title="删除会话" aria-label="删除会话">×</button>`;
+        tab.innerHTML = `<span class="session-title" title="${sessionTitleHtml(session)}">${sessionTitleHtml(session)}</span><small>${getSessionReturnCount(session)} 条</small><button class="session-rename-btn" type="button" title="重命名会话" aria-label="重命名会话">${sessionActionIcon('edit')}</button><button class="session-delete-btn" type="button" title="删除会话" aria-label="删除会话">${sessionActionIcon('delete')}</button>`;
         // Switching is delegated to the stable list container above. A
         // running task may replace every tab between pointerdown and
         // pointerup, but the original touch gesture still completes there.
@@ -273,7 +283,7 @@
       input.maxLength = 40;
       input.setAttribute('aria-label', '会话名称');
       title.replaceWith(input);
-      if (renameButton) { renameButton.textContent = '✓'; renameButton.title = '保存会话名称'; renameButton.setAttribute('aria-label', '保存会话名称'); renameButton.classList.add('saving'); }
+      if (renameButton) { renameButton.innerHTML = sessionActionIcon('save'); renameButton.title = '保存会话名称'; renameButton.setAttribute('aria-label', '保存会话名称'); renameButton.classList.add('saving'); }
       let done = false;
       const save = () => { if (done) return; done = true; const next = String(input.value || '').replace(/\s+/g, ' ').trim(); if (next) { session.customTitle = next.slice(0, 40); session.title = session.customTitle; session.updatedAt = Date.now(); saveSessionsMeta(); renderSessionList(); } else { done = false; input.focus(); } };
       const cancel = () => { if (!done) { done = true; renderSessionList(); } };

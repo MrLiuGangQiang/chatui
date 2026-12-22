@@ -1235,6 +1235,318 @@ async function testResponsesDriverStripsDsmlMarkupFromNonStreamingJson() {
   assert.strictEqual(normalizeResponseObject(dsmlOnly, { allowEmptyText: true }).text, '');
 }
 
+function testResponsesDriverNormalizesDsmlToolCalls() {
+  const rawText = [
+    '<｜DSML｜function_calls>',
+    '<｜DSML｜invoke name="image_generate">',
+    '<｜DSML｜parameter name="prompt" string="true">画一头蓝鲸</｜DSML｜parameter>',
+    '<｜DSML｜parameter name="count" string="false">2</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '<｜DSML｜invoke name="mcp__orders__query">',
+    '<｜DSML｜parameter name="id" string="true">42</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜function_calls>',
+  ].join('\n');
+  const result = normalizeResponseObject({
+    status: 'completed',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: rawText }],
+    }],
+  }, { round: 3 });
+
+  assert.strictEqual(result.text, '', 'DSML markup must not remain in the visible answer');
+  assert.deepStrictEqual(
+    result.functionCalls.map(call => call.name),
+    ['image_generate', 'mcp__orders__query'],
+  );
+  assert.deepStrictEqual(JSON.parse(result.functionCalls[0].arguments), { prompt: '画一头蓝鲸', count: 2 });
+  assert.deepStrictEqual(JSON.parse(result.functionCalls[1].arguments), { id: '42' });
+  assert.strictEqual(new Set(result.functionCalls.map(call => call.callId)).size, 2);
+
+  const spacedVariant = [
+    '<｜DSML｜ calls>',
+    '<｜DSML｜ invoke name="mcp__orders__query">',
+    '<｜DSML｜parameter name="id" string="false">42</｜DSML｜parameter>',
+    '</｜DSML｜ invoke>',
+    '</｜DSML｜ calls>',
+  ].join('\n');
+  const variant = normalizeResponseObject({
+    status: 'completed',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: spacedVariant }],
+    }],
+  }, { round: 4 });
+  assert.deepStrictEqual(JSON.parse(variant.functionCalls[0].arguments), { id: 42 });
+}
+
+function testResponsesDriverRejectsMalformedDsmlToolCalls() {
+  const missingName = [
+    '画一头蓝鲸',
+    '<｜DSML｜function_calls>',
+    '<｜DSML｜invoke>',
+    '<｜DSML｜parameter name="prompt" string="true">画一头蓝鲸</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜function_calls>',
+  ].join('\n');
+  assert.throws(
+    () => normalizeResponseObject({
+      status: 'completed',
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: missingName }],
+      }],
+    }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+    'a DSML tool call without a tool name must fail instead of becoming plain text',
+  );
+
+  const unclosed = [
+    '画一头蓝鲸',
+    '<｜DSML｜function_calls>',
+    '<｜DSML｜invoke name="image_generate">',
+    '<｜DSML｜parameter name="prompt" string="true">画一头蓝鲸</｜DSML｜parameter>',
+  ].join('\n');
+  assert.throws(
+    () => normalizeResponseObject({
+      status: 'completed',
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: unclosed }],
+      }],
+    }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+    'an incomplete DSML image call must not be dropped as noise',
+  );
+}
+
+function testResponsesDriverDeduplicatesNativeAndDsmlToolCalls() {
+  const rawDsml = [
+    '<｜DSML｜tool_calls>',
+    '<｜DSML｜invoke name="image_generate">',
+    '<｜DSML｜parameter name="prompt" string="true">画一头蓝鲸</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜tool_calls>',
+  ].join('\n');
+  const equivalent = normalizeResponseObject({
+    status: 'completed',
+    output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: rawDsml }] },
+      {
+        type: 'function_call',
+        id: 'fc_native',
+        call_id: 'call_native_image',
+        name: 'image_generate',
+        arguments: '{"prompt":"画一头蓝鲸"}',
+      },
+    ],
+  });
+  assert.deepStrictEqual(equivalent.functionCalls, [{
+    callId: 'call_native_image',
+    name: 'image_generate',
+    arguments: '{"prompt":"画一头蓝鲸"}',
+  }]);
+
+  assert.throws(
+    () => normalizeResponseObject({
+      status: 'completed',
+      output: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: rawDsml }] },
+        {
+          type: 'function_call',
+          id: 'fc_native',
+          call_id: 'call_native_other',
+          name: 'image_generate',
+          arguments: '{"prompt":"另一头鲸"}',
+        },
+      ],
+    }),
+    error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
+    'conflicting native and DSML tool calls must fail instead of executing one silently',
+  );
+
+  const standalone = normalizeResponseObject({
+    status: 'completed',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{
+        type: 'output_text',
+        text: '<｜DSML｜invoke name="image_edit"><｜DSML｜parameter name="prompt" string="true">加一顶帽子</｜DSML｜parameter></｜DSML｜invoke>',
+      }],
+    }],
+  }, { round: 2 });
+  assert.strictEqual(standalone.functionCalls[0].name, 'image_edit');
+  assert.deepStrictEqual(JSON.parse(standalone.functionCalls[0].arguments), { prompt: '加一顶帽子' });
+}
+
+async function testResponsesDriverUsesStreamedDsmlCallWhenCompletedTextOmitsMarkup() {
+  const rawDsml = [
+    '<｜DSML｜function_calls>',
+    '<｜DSML｜invoke name="image_generate">',
+    '<｜DSML｜parameter name="prompt" string="true">画一头蓝鲸</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜function_calls>',
+  ].join('\n');
+  const stream = [
+    sseEvent({ type: 'response.output_text.delta', delta: `画一头蓝鲸\n${rawDsml}` }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '画一头蓝鲸' }] }],
+      },
+    }),
+  ].join('');
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], calls),
+  });
+  const result = await driver.createSession({ request: makeRequest() }).runTurn({ round: 1 });
+  assert.strictEqual(result.functionCalls[0].name, 'image_generate');
+  assert.deepStrictEqual(JSON.parse(result.functionCalls[0].arguments), { prompt: '画一头蓝鲸' });
+  assert.ok(!JSON.stringify(result).includes('DSML'));
+}
+
+async function testAgentKernelExecutesImageToolFromStreamedDsmlCall() {
+  const rawDsml = [
+    '<｜DSML｜function_calls>',
+    '<｜DSML｜invoke name="image_generate">',
+    '<｜DSML｜parameter name="prompt" string="true">画一头蓝鲸</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜function_calls>',
+  ].join('\n');
+  const rawText = `画一头蓝鲸\n${rawDsml}`;
+  const chunks = [
+    '画一头',
+    '蓝鲸\n<｜DS',
+    'ML｜function_calls>\n<｜DSML｜invoke name="image_generate">\n<｜DSML｜parameter name="prompt" string="true">画',
+    '一头蓝鲸</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>',
+  ];
+  assert.strictEqual(chunks.join(''), rawText);
+  const firstStream = [
+    ...chunks.map(delta => sseEvent({ type: 'response.output_text.delta', delta })),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: rawText }] }],
+      },
+    }),
+  ].join('');
+  const secondStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: '图片已经生成。' }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '图片已经生成。' }] }],
+      },
+    }),
+  ].join('');
+  const calls = [];
+  const events = [];
+  const executed = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(firstStream), streamResponse(secondStream)], calls),
+  });
+  const imageTool = {
+    name: 'image_generate',
+    title: '生成图片',
+    description: '生成图片',
+    inputSchema: {
+      type: 'object',
+      properties: { prompt: { type: 'string' } },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+    source: 'builtin',
+    capability: 'image',
+    stage: 'execute_capability',
+    risk: 'write',
+    effect: 'state_change',
+    cachePolicy: 'never',
+    timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
+    outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
+    toolName: 'image_generate',
+  };
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '画一头蓝鲸' }] }),
+    driver,
+    toolRuntime: {
+      listTools() { return [imageTool]; },
+      async execute({ name, args }) {
+        executed.push({ name, args });
+        return {
+          content: JSON.stringify({ images: 1 }),
+          artifacts: [{ id: 'art_whale_dsml', filename: 'blue-whale.png', mime: 'image/png', kind: 'image', width: 64, height: 64, byteLength: 3 }],
+          display: { capability: 'image', label: '生成图片', summary: '已生成图片' },
+        };
+      },
+    },
+    onEvent: event => events.push(event),
+  });
+
+  assert.deepStrictEqual(executed, [{ name: 'image_generate', args: { prompt: '画一头蓝鲸' } }]);
+  assert.strictEqual(result.artifacts.length, 1);
+  assert.strictEqual(result.text, '图片已经生成。');
+  assert.strictEqual(calls.length, 2);
+  const replayedCall = calls[1].body.input.find(item => item.type === 'function_call' && item.name === 'image_generate');
+  assert.ok(replayedCall?.call_id);
+  assert.ok(calls[1].body.input.some(item => (
+    item.type === 'function_call_output'
+    && item.call_id === replayedCall.call_id
+    && item.output.includes('images')
+  )));
+  const resetIndex = events.findIndex(event => event.type === 'text_reset');
+  const toolIndex = events.findIndex(event => event.type === 'tool_started');
+  assert.ok(resetIndex >= 0 && toolIndex > resetIndex, 'provisional echoed text must be retracted before the image tool runs');
+  assert.ok(!JSON.stringify({ events, result }).includes('DSML'), 'DSML markup must never leak to the user');
+}
+
+async function testAgentKernelRejectsUnofferedDsmlToolCall() {
+  const rawDsml = [
+    '<｜DSML｜function_calls>',
+    '<｜DSML｜invoke name="image_generate">',
+    '<｜DSML｜parameter name="prompt" string="true">画一头蓝鲸</｜DSML｜parameter>',
+    '</｜DSML｜invoke>',
+    '</｜DSML｜function_calls>',
+  ].join('\n');
+  const stream = [
+    sseEvent({ type: 'response.output_text.delta', delta: `画一头蓝鲸\n${rawDsml}` }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `画一头蓝鲸\n${rawDsml}` }] }],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], []),
+  });
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest({ messages: [{ role: 'user', content: '画一头蓝鲸' }] }),
+      driver,
+      toolRuntime: {
+        listTools() { return []; },
+        async execute() { throw new Error('no tool should execute'); },
+      },
+    }),
+    error => error.code === 'AGENT_TOOL_NOT_FOUND',
+    'an unoffered DSML tool call must fail closed instead of being returned as plain text',
+  );
+}
+
 async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped() {
   const calls = [];
   const events = [];
@@ -1411,6 +1723,12 @@ async function testResponsesDriverReservesContextForToolDefinitions() {
 module.exports = [
   testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks,
   testResponsesDriverStripsDsmlMarkupFromNonStreamingJson,
+  testResponsesDriverNormalizesDsmlToolCalls,
+  testResponsesDriverRejectsMalformedDsmlToolCalls,
+  testResponsesDriverDeduplicatesNativeAndDsmlToolCalls,
+  testResponsesDriverUsesStreamedDsmlCallWhenCompletedTextOmitsMarkup,
+  testAgentKernelExecutesImageToolFromStreamedDsmlCall,
+  testAgentKernelRejectsUnofferedDsmlToolCall,
   testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped,
   testResponsesPayloadBuildsMultimodalInputAndTools,
   testResponsesPayloadPrefersDedicatedAgentModel,

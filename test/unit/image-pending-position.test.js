@@ -310,7 +310,7 @@ function testCanonicalWaitingPositionBundleIsCacheBusted() {
     'client/app/chat-workflow.js?v=1.6.4-full-context-history',
     'client/app/image-workflow.js?v=1.6.7-stable-turn-identity',
     'client/app/message-workflow.js?v=1.3.46-action-lifecycle',
-    'app.js?v=2.4.2-ghost-job-cleanup',
+    'app.js?v=2.4.3-image-blob-lifecycle',
   ]) {
     assert.ok(index.includes(asset), `the browser must load the cache-busted ${asset} implementation`);
   }

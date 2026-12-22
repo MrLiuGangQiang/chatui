@@ -658,8 +658,18 @@ body {
   border-radius: 6px !important;
   background: transparent !important;
   border: none !important;
+  padding: 0 !important;
+  line-height: 0 !important;
+  place-items: center !important;
   opacity: 0 !important;
   transition: opacity .12s, background .12s, color .12s !important;
+}
+.session-tab .session-action-icon {
+  display: block !important;
+  width: 15px !important;
+  height: 15px !important;
+  flex: none !important;
+  pointer-events: none !important;
 }
 .session-tab .session-title:hover ~ .session-rename-btn,
 .session-tab .session-title:hover ~ .session-delete-btn,

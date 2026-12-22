@@ -740,8 +740,18 @@ const DSML_BLOCK_TAGS = new Set([
   'arguments',
   'function',
   'function_call',
+  'functioncalls',
   'tool',
   'tool_call',
+  'toolcalls',
+]);
+const DSML_CALL_CONTAINER_TAGS = new Set([
+  'calls',
+  'function_calls',
+  'functioncalls',
+  'tool_calls',
+  'toolcalls',
+  'tool',
 ]);
 
 function isDsmlBar(value = '') {
@@ -751,6 +761,50 @@ function isDsmlBar(value = '') {
 function isDsmlBlockTag(name = '') {
   const value = String(name || '').toLowerCase();
   return DSML_BLOCK_TAGS.has(value) || value.endsWith('_calls') || value.endsWith('-calls');
+}
+
+function isDsmlCallContainerTag(name = '') {
+  return DSML_CALL_CONTAINER_TAGS.has(String(name || '').toLowerCase());
+}
+
+function isDsmlCallRoot(tag) {
+  if (!tag || tag.closing) return false;
+  return tag.name === 'invoke' || isDsmlCallContainerTag(tag.name);
+}
+
+function parseDsmlAttributes(raw = '') {
+  const input = String(raw || '');
+  const attributes = Object.create(null);
+  let index = 0;
+  while (index < input.length) {
+    while (index < input.length && /\s/.test(input[index])) index += 1;
+    if (index >= input.length) break;
+    const nameStart = index;
+    while (index < input.length && /[A-Za-z0-9_-]/.test(input[index])) index += 1;
+    if (index === nameStart) return null;
+    const name = input.slice(nameStart, index).toLowerCase();
+    while (index < input.length && /\s/.test(input[index])) index += 1;
+    if (input[index] !== '=') return null;
+    index += 1;
+    while (index < input.length && /\s/.test(input[index])) index += 1;
+    let value = '';
+    if (input[index] === '"' || input[index] === "'") {
+      const quote = input[index];
+      index += 1;
+      const valueStart = index;
+      while (index < input.length && input[index] !== quote) index += 1;
+      if (index >= input.length) return null;
+      value = input.slice(valueStart, index);
+      index += 1;
+    } else {
+      const valueStart = index;
+      while (index < input.length && !/[\s"'=<>`]/.test(input[index])) index += 1;
+      if (index === valueStart) return null;
+      value = input.slice(valueStart, index);
+    }
+    attributes[name] = value;
+  }
+  return attributes;
 }
 
 function parseDsmlTagAt(source = '', start = 0) {
@@ -804,12 +858,13 @@ function parseDsmlTagAt(source = '', start = 0) {
     return {
       status: 'complete',
       end: index + 1,
-      tag: { closing, selfClosing: true, name: '' },
+      tag: { closing, selfClosing: true, name: '', attributes: {} },
     };
   }
   const nameStart = index;
   while (index < input.length && /[A-Za-z0-9_-]/.test(input[index])) index += 1;
   if (index === nameStart) return null;
+  const nameEnd = index;
   const name = input.slice(nameStart, index).toLowerCase();
   if (index >= input.length) return { status: 'partial', matchedDsml: true };
   if (!/[\s/>]/.test(input[index])) return null;
@@ -825,39 +880,243 @@ function parseDsmlTagAt(source = '', start = 0) {
       continue;
     }
     if (char !== '>') continue;
-    const beforeClose = input.slice(nameStart, index).trimEnd();
+    const beforeClose = input.slice(nameEnd, index).trimEnd();
+    const selfClosing = !closing && beforeClose.endsWith('/');
+    const rawAttributes = (selfClosing ? beforeClose.slice(0, -1) : beforeClose).trim();
     return {
       status: 'complete',
       end: index + 1,
-      tag: { closing, selfClosing: !closing && beforeClose.endsWith('/'), name },
+      tag: {
+        closing,
+        selfClosing,
+        name,
+        attributes: rawAttributes ? parseDsmlAttributes(rawAttributes) : {},
+      },
     };
   }
   return { status: 'partial', matchedDsml: true };
 }
 
-function createDsmlStreamFilter() {
+function parseDsmlParameterValue(raw = '', stringAttr = '') {
+  const value = String(raw ?? '');
+  if (String(stringAttr || '').trim().toLowerCase() === 'true') return value;
+  const trimmed = value.trim();
+  if (!trimmed) return value;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
+// DeepSeek-compatible gateways can serialize function calls inside output_text as DSML.
+// Parse that representation as a tool-call protocol; stripping it would discard the action.
+function parseDsmlCallBlock(raw = '') {
+  const input = String(raw || '');
+  const calls = [];
+  let index = 0;
+  let currentInvoke = null;
+  let currentParam = null;
+
+  const finishParam = end => {
+    if (!currentParam) return;
+    const rawValue = input.slice(currentParam.valueStart, end);
+    currentInvoke.args[currentParam.name] = parseDsmlParameterValue(rawValue, currentParam.stringAttr);
+    currentParam = null;
+  };
+  const finishInvoke = () => {
+    if (!currentInvoke) return;
+    if (currentParam) throw invalidModelOutput();
+    const name = stringValue(currentInvoke.name).trim();
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw invalidModelOutput();
+    calls.push({ name, arguments: JSON.stringify(currentInvoke.args) });
+    currentInvoke = null;
+  };
+
+  while (index < input.length) {
+    const next = input.indexOf('<', index);
+    if (next < 0) break;
+    const parsed = parseDsmlTagAt(input, next);
+    if (!parsed) {
+      index = next + 1;
+      continue;
+    }
+    if (parsed.status === 'partial') throw invalidModelOutput();
+    const tag = parsed.tag;
+
+    if (currentParam) {
+      if (tag.closing && tag.name === 'parameter') {
+        finishParam(next);
+        index = parsed.end;
+        continue;
+      }
+      if (!tag.closing && tag.name === 'parameter') {
+        finishParam(next);
+      } else if (tag.closing && (tag.name === 'invoke' || isDsmlCallContainerTag(tag.name))) {
+        finishParam(next);
+      } else {
+        index = parsed.end;
+        continue;
+      }
+    }
+
+    if (tag.closing) {
+      if (tag.name === 'parameter') throw invalidModelOutput();
+      if (tag.name === 'invoke' || isDsmlCallContainerTag(tag.name)) {
+        if (currentInvoke) finishInvoke();
+      }
+      index = parsed.end;
+      continue;
+    }
+
+    if (tag.name === 'invoke') {
+      if (currentInvoke || !tag.attributes) throw invalidModelOutput();
+      const name = stringValue(tag.attributes.name).trim();
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw invalidModelOutput();
+      currentInvoke = { name, args: Object.create(null) };
+      if (tag.selfClosing) finishInvoke();
+      index = parsed.end;
+      continue;
+    }
+
+    if (tag.name === 'parameter') {
+      if (!currentInvoke || !tag.attributes) throw invalidModelOutput();
+      const name = stringValue(tag.attributes.name);
+      if (!name || name.length > 256 || /[\u0000-\u001f]/.test(name)) throw invalidModelOutput();
+      const stringAttr = stringValue(tag.attributes.string);
+      if (tag.selfClosing) {
+        currentInvoke.args[name] = parseDsmlParameterValue('', stringAttr);
+      } else {
+        currentParam = { name, stringAttr, valueStart: parsed.end };
+      }
+      index = parsed.end;
+      continue;
+    }
+
+    index = parsed.end;
+  }
+
+  if (currentParam) throw invalidModelOutput();
+  if (currentInvoke) throw invalidModelOutput();
+  return calls;
+}
+
+function dsmlInvokeNames(raw = '') {
+  const input = String(raw || '');
+  const names = [];
+  let sawInvoke = false;
+  let index = 0;
+  while (index < input.length) {
+    const next = input.indexOf('<', index);
+    if (next < 0) break;
+    const parsed = parseDsmlTagAt(input, next);
+    if (!parsed) {
+      index = next + 1;
+      continue;
+    }
+    if (parsed.status === 'partial') break;
+    if (!parsed.tag.closing && parsed.tag.name === 'invoke') {
+      sawInvoke = true;
+      names.push(stringValue(parsed.tag.attributes?.name).trim());
+    }
+    index = parsed.end;
+  }
+  return { sawInvoke, names };
+}
+
+function createDsmlStreamFilter({ onCalls = null } = {}) {
   let buffer = '';
   let removed = false;
-  const stack = [];
+  const stripStack = [];
+  let callBlock = null;
 
-  const consumeTag = tag => {
+  const finishCallBlock = () => {
+    if (!callBlock) return;
+    const raw = callBlock.raw;
+    callBlock = null;
+    const calls = parseDsmlCallBlock(raw);
+    if (calls.length && typeof onCalls === 'function') onCalls(calls);
+  };
+
+  const abandonIncompleteCallBlock = () => {
+    if (!callBlock) return;
+    const pendingInvoke = callBlock.stack.includes('invoke');
+    const raw = callBlock.raw + buffer;
+    buffer = '';
+    callBlock = null;
+    const { sawInvoke, names } = dsmlInvokeNames(raw);
+    if (!sawInvoke && !pendingInvoke) return;
+    if (!names.length || names.some(name => !name || name !== contract.AGENT_READY_TOOL_NAME)) {
+      throw invalidModelOutput();
+    }
+  };
+
+  const consumeLegacyTag = tag => {
     if (tag.closing) {
-      if (!stack.length) return;
-      const match = stack.lastIndexOf(tag.name);
-      if (match >= 0) stack.splice(match);
+      if (!stripStack.length) return;
+      const match = stripStack.lastIndexOf(tag.name);
+      if (match >= 0) stripStack.splice(match);
       return;
     }
-    if (stack.length) {
-      if (!tag.selfClosing) stack.push(tag.name);
+    if (stripStack.length) {
+      if (!tag.selfClosing) stripStack.push(tag.name);
       return;
     }
-    if (!tag.selfClosing && isDsmlBlockTag(tag.name)) stack.push(tag.name);
+    if (!tag.selfClosing && isDsmlBlockTag(tag.name)) stripStack.push(tag.name);
+  };
+
+  const consumeCallBlockTag = tag => {
+    if (!callBlock) return;
+    if (tag.closing) {
+      let match = callBlock.stack.lastIndexOf(tag.name);
+      if (match < 0 && isDsmlCallContainerTag(tag.name)) {
+        for (let index = callBlock.stack.length - 1; index >= 0; index -= 1) {
+          if (isDsmlCallContainerTag(callBlock.stack[index])) {
+            match = index;
+            break;
+          }
+        }
+      }
+      if (match >= 0) callBlock.stack.splice(match);
+      return;
+    }
+    if (!tag.selfClosing) callBlock.stack.push(tag.name);
   };
 
   const drain = final => {
     let output = '';
     while (buffer) {
-      if (stack.length) {
+      if (callBlock) {
+        const next = buffer.indexOf('<');
+        if (next < 0) {
+          callBlock.raw += buffer;
+          buffer = '';
+          break;
+        }
+        if (next > 0) {
+          callBlock.raw += buffer.slice(0, next);
+          buffer = buffer.slice(next);
+          continue;
+        }
+        const parsed = parseDsmlTagAt(buffer, 0);
+        if (!parsed) {
+          callBlock.raw += '<';
+          buffer = buffer.slice(1);
+          continue;
+        }
+        if (parsed.status === 'partial') {
+          if (final) abandonIncompleteCallBlock();
+          break;
+        }
+        callBlock.raw += buffer.slice(0, parsed.end);
+        const tag = parsed.tag;
+        buffer = buffer.slice(parsed.end);
+        consumeCallBlockTag(tag);
+        if (!callBlock.stack.length) finishCallBlock();
+        continue;
+      }
+
+      if (stripStack.length) {
         const next = buffer.indexOf('<');
         if (next < 0) {
           buffer = '';
@@ -873,10 +1132,11 @@ function createDsmlStreamFilter() {
           if (final) buffer = '';
           break;
         }
-        consumeTag(parsed.tag);
         buffer = buffer.slice(parsed.end);
+        consumeLegacyTag(parsed.tag);
         continue;
       }
+
       const next = buffer.indexOf('<');
       if (next < 0) {
         output += buffer;
@@ -906,9 +1166,22 @@ function createDsmlStreamFilter() {
       }
       removed = true;
       const tag = parsed.tag;
+      const rawTag = buffer.slice(0, parsed.end);
       buffer = buffer.slice(parsed.end);
-      if (!tag.closing && !tag.selfClosing && isDsmlBlockTag(tag.name)) stack.push(tag.name);
+      if (isDsmlCallRoot(tag)) {
+        if (tag.selfClosing) {
+          const calls = parseDsmlCallBlock(rawTag);
+          if (calls.length && typeof onCalls === 'function') onCalls(calls);
+        } else {
+          callBlock = { stack: [tag.name], raw: rawTag };
+        }
+        continue;
+      }
+      consumeLegacyTag(tag);
     }
+
+    if (final && callBlock) abandonIncompleteCallBlock();
+    if (final) stripStack.length = 0;
     return output;
   };
 
@@ -926,10 +1199,82 @@ function createDsmlStreamFilter() {
   };
 }
 
-function stripDsmlInternalText(value = '') {
-  const filter = createDsmlStreamFilter();
+function parseDsmlText(value = '') {
+  const calls = [];
+  const filter = createDsmlStreamFilter({ onCalls: parsed => calls.push(...parsed) });
   const output = filter.push(String(value ?? '')) + filter.flush();
-  return filter.hadDsml() && !output.trim() ? '' : output;
+  return {
+    text: filter.hadDsml() && !output.trim() ? '' : output,
+    calls,
+  };
+}
+
+function canonicalJsonValue(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJsonValue).join(',')}]`;
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJsonValue(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function functionCallSignature(call = {}) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(call.arguments || ''));
+  } catch {
+    throw invalidModelOutput();
+  }
+  if (!isPlainObject(parsed)) throw invalidModelOutput();
+  return `${String(call.name || '')}\u0000${canonicalJsonValue(parsed)}`;
+}
+
+// SSE deltas and completed output describe the same turn. Keep streamed calls when
+// completed text omits DSML, and reject inconsistent representations.
+function combineDsmlCallRepresentations(streamedCalls = [], completedCalls = []) {
+  const streamed = (Array.isArray(streamedCalls) ? streamedCalls : [])
+    .filter(call => call?.name !== contract.AGENT_READY_TOOL_NAME);
+  const completed = (Array.isArray(completedCalls) ? completedCalls : [])
+    .filter(call => call?.name !== contract.AGENT_READY_TOOL_NAME);
+  if (!streamed.length) return completed;
+  if (!completed.length) return streamed;
+  const left = streamed.map(functionCallSignature).sort();
+  const right = completed.map(functionCallSignature).sort();
+  if (left.length !== right.length || left.some((value, index) => value !== right[index])) {
+    throw invalidModelOutput();
+  }
+  return completed;
+}
+
+// A gateway may expose the same call both natively and as DSML. Deduplicate exact
+// equivalents, but fail on conflicting representations so neither action is guessed.
+function combineNativeAndDsmlCalls(nativeCalls = [], dsmlCalls = [], round = 1) {
+  const usableDsml = (Array.isArray(dsmlCalls) ? dsmlCalls : [])
+    .filter(call => call?.name !== contract.AGENT_READY_TOOL_NAME);
+  if (!usableDsml.length) return nativeCalls;
+  if (nativeCalls.length) {
+    const nativeSignatures = nativeCalls.map(functionCallSignature).sort();
+    const dsmlSignatures = usableDsml.map(functionCallSignature).sort();
+    if (nativeSignatures.length !== dsmlSignatures.length
+      || nativeSignatures.some((value, index) => value !== dsmlSignatures[index])) {
+      throw invalidModelOutput();
+    }
+    return nativeCalls;
+  }
+  const roundNumber = Number.isSafeInteger(Number(round)) && Number(round) > 0 ? Number(round) : 1;
+  const usedIds = new Set(nativeCalls.map(call => call.callId));
+  return usableDsml.map((call, index) => {
+    const name = stringValue(call.name).trim();
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw invalidModelOutput();
+    const argumentsValue = parseFunctionArguments(call.arguments);
+    let callId = `call_dsml_${roundNumber}_${index + 1}`;
+    let suffix = 2;
+    while (usedIds.has(callId)) {
+      callId = `call_dsml_${roundNumber}_${index + 1}_${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(callId);
+    return { callId, name, arguments: argumentsValue };
+  });
 }
 
 function validateCompletedOutput({ response, outputItems, functionCalls, text, allowEmptyText = false }) {
@@ -999,12 +1344,14 @@ function normalizeResponseObject(data = {}, { round = 1, eventSources = [], offe
       400,
     );
   }
-  const functionCalls = functionCallsFromOutputItems(outputItems, new Map(), round);
+  const nativeCalls = functionCallsFromOutputItems(outputItems, new Map(), round);
   const nativeTools = nativeToolsFromOutputItems(outputItems);
   if (nativeTools.length && !offeredWebSearch) {
     throw invalidModelOutput('AI 返回了当前未提供的联网搜索调用，请重试。');
   }
-  const text = stripDsmlInternalText(responseTextFromOutput(response, outputItems));
+  const parsedDsml = parseDsmlText(responseTextFromOutput(response, outputItems));
+  const functionCalls = combineNativeAndDsmlCalls(nativeCalls, parsedDsml.calls, round);
+  const text = parsedDsml.text;
   const validated = validateCompletedOutput({ response, outputItems, functionCalls, text, allowEmptyText });
   const reasoning = reasoningSummaryFromOutputItems(outputItems);
   const sources = mergeSources([], [...eventSources, ...extractResponsesSources(response)]);
@@ -1230,8 +1577,6 @@ function createStreamingAccumulator({
   offeredWebSearch = false,
   allowEmptyText = false,
 }) {
-  const textFilter = createDsmlStreamFilter();
-  const commentaryFilter = createDsmlStreamFilter();
   let lastTextPhase = '';
   let commentaryHasText = false;
   let pendingTextPrefix = '';
@@ -1246,6 +1591,7 @@ function createStreamingAccumulator({
     outputIndexToKey: new Map(),
     argsByItem: new Map(),
     functionCallSeen: false,
+    dsmlCalls: [],
     nativeSeen: new Map(),
     sources: [],
     usage: {},
@@ -1253,6 +1599,19 @@ function createStreamingAccumulator({
     completed: false,
     round,
   };
+  const notifyFunctionCall = () => {
+    if (state.functionCallSeen) return;
+    state.functionCallSeen = true;
+    onFunctionCall?.();
+  };
+  const registerStreamedDsmlCalls = calls => {
+    const executable = calls.filter(call => call.name !== contract.AGENT_READY_TOOL_NAME);
+    if (!executable.length) return;
+    state.dsmlCalls.push(...executable);
+    notifyFunctionCall();
+  };
+  const textFilter = createDsmlStreamFilter({ onCalls: registerStreamedDsmlCalls });
+  const commentaryFilter = createDsmlStreamFilter();
 
   const eventString = (event, keys, { allowEmpty = true } = {}) => {
     for (const key of keys) {
@@ -1280,10 +1639,7 @@ function createStreamingAccumulator({
       state.argsByItem.set(merged.id || key, item.arguments);
       if (merged.call_id) state.argsByItem.set(merged.call_id, item.arguments);
     }
-    if (item.type === 'function_call' && !state.functionCallSeen) {
-      state.functionCallSeen = true;
-      onFunctionCall?.();
-    }
+    if (item.type === 'function_call') notifyFunctionCall();
     if (['web_search_call', 'web_search_preview_call'].includes(String(merged.type || ''))) {
       if (!offeredWebSearch) {
         throw invalidModelOutput('AI 返回了当前未提供的联网搜索调用，请重试。');
@@ -1538,16 +1894,18 @@ function createStreamingAccumulator({
     }
     if (!Array.isArray(finalResponse.output)) throw invalidModelOutput();
     const finalOutput = assertOutputItems(finalResponse.output);
-    const functionCalls = functionCallsFromOutputItems(finalOutput, state.argsByItem, round);
-    const finalText = stripDsmlInternalText(responseTextFromOutput(finalResponse, finalOutput));
+    const nativeCalls = functionCallsFromOutputItems(finalOutput, state.argsByItem, round);
+    const finalParsed = parseDsmlText(responseTextFromOutput(finalResponse, finalOutput));
+    flushTextFilters();
+    const dsmlCalls = combineDsmlCallRepresentations(state.dsmlCalls, finalParsed.calls);
+    const functionCalls = combineNativeAndDsmlCalls(nativeCalls, dsmlCalls, round);
     const validated = validateCompletedOutput({
       response: finalResponse,
       outputItems: finalOutput,
       functionCalls,
-      text: finalText,
+      text: finalParsed.text,
       allowEmptyText,
     });
-    flushTextFilters();
     // Streaming upstream text is authoritative once any non-commentary delta
     // arrives; never append final-only text or overwrite already streamed chunks.
     // A response with no text deltas keeps the upstream's non-streaming shape and

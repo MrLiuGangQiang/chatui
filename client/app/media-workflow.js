@@ -14,6 +14,7 @@
         normalizeError,
         parseResponseJson,
         pendingSubmitKey,
+        sessionAgentJobKey,
         sessionChatJobKey,
         sessionImageJobKey,
         state,
@@ -37,7 +38,161 @@
         }
         return rawFetch(resource, removedAuthorization ? { ...options, headers } : options);
       };
-      const imageStoreHelpers=deps.imageStoreHelpers||root.ChatUIApp?.imageStore||{},imageStore=imageStoreHelpers.createImageStore?imageStoreHelpers.createImageStore({dbName:IMAGE_DB,storeName:IMAGE_STORE}):null,objectUrlByPersistedSrc=new Map;const openImageDb=(...e)=>imageStore.openImageDb(...e),putImageBlob=(...e)=>imageStore.putImageBlob(...e),getImageBlob=(...e)=>imageStore.getImageBlob(...e),getImageDbKeys=(...e)=>imageStore.getImageDbKeys(...e);function rememberObjectUrl(e,t){const s=String(e||""),n=String(t||"");return s.startsWith("indexeddb://")&&n.startsWith("blob:")&&objectUrlByPersistedSrc.set(s,n),n}function releaseObjectUrls(e=[]){const t=Array.isArray(e)?e:[e];for(const e of t){const t=String(e||"").replace(/^indexeddb:\/\//,""),s=`indexeddb://${t}`,n=objectUrlByPersistedSrc.get(s);n?.startsWith("blob:")&&URL.revokeObjectURL?.(n),objectUrlByPersistedSrc.delete(s)}}async function clearImageDb(...e){releaseObjectUrls([...objectUrlByPersistedSrc.keys()]);return imageStore.clearImageDb(...e)}async function deleteImageDbKeys(e,...t){releaseObjectUrls(e||[]);return imageStore.deleteImageDbKeys(e,...t)}function collectIndexedDbKeys(e,t=new Set){return imageStoreHelpers.collectIndexedDbKeys?imageStoreHelpers.collectIndexedDbKeys(e,t):t}function collectSessionImageKeys(e){const t=new Set,s=e?.id;collectIndexedDbKeys(e?.display,t),collectIndexedDbKeys(e?.messages,t),collectIndexedDbKeys(e?.lastGeneratedImage,t);try{collectIndexedDbKeys(localStorage.getItem(sessionImageJobKey(s)),t)}catch{}try{collectIndexedDbKeys(localStorage.getItem(sessionChatJobKey(s)),t)}catch{}try{const n=pendingSubmitKey?pendingSubmitKey(s):`openapi-chat-image-pending-submit-v1:${s||"default"}`;collectIndexedDbKeys(localStorage.getItem(n),t)}catch{}try{collectIndexedDbKeys(state.activeRuns?.get?.(s),t),collectIndexedDbKeys(state.liveRuns?.get?.(s),t)}catch{}try{const n=state.attachmentDrafts?.get?.(s);n&&collectIndexedDbKeys(n,t),s===state.activeSessionId&&collectIndexedDbKeys(state.attachments,t)}catch{}return[...t]}function collectAllSessionImageKeys(e=state.sessions){const t=new Set;return(e||[]).forEach(e=>collectSessionImageKeys(e).forEach(e=>t.add(e))),collectIndexedDbKeys(state.attachments,t),t}async function deleteOrphanImageBlobs(e=state.sessions){const t=collectAllSessionImageKeys(e),s=(await getImageDbKeys()).filter(e=>!t.has(e));await deleteImageDbKeys(s)}async function deleteSessionImageBlobs(e,t=null){const s=new Set(collectSessionImageKeys(e)),n=t?collectAllSessionImageKeys(t):new Set;await deleteImageDbKeys([...s].filter(e=>!n.has(e))),t&&await deleteOrphanImageBlobs(t)}const dataUrlToBlob=imageStoreHelpers.dataUrlToBlob||((e)=>fetch(e).then(e=>e.blob()));function settleWithin(e,t,s=null){let n;return Promise.race([Promise.resolve(e).catch(()=>s),new Promise(e=>{n=setTimeout(()=>e(s),t)})]).finally(()=>clearTimeout(n))}
+      const imageStoreHelpers = deps.imageStoreHelpers || root.ChatUIApp?.imageStore || {};
+      const imageStore = imageStoreHelpers.createImageStore
+        ? imageStoreHelpers.createImageStore({ dbName: IMAGE_DB, storeName: IMAGE_STORE })
+        : null;
+      const batchHelpers = deps.batchHelpers || root?.ChatUISubmitWorkflowHelpers || {};
+      const now = typeof deps.now === 'function' ? deps.now : () => Date.now();
+      const objectUrlByPersistedSrc = new Map();
+      const ORPHAN_IMAGE_BLOB_GRACE_MS = Number(imageStoreHelpers.ORPHAN_IMAGE_BLOB_GRACE_MS) > 0
+        ? Number(imageStoreHelpers.ORPHAN_IMAGE_BLOB_GRACE_MS)
+        : 24 * 60 * 60 * 1000;
+
+      function requestPersistentImageStorage() {
+        try {
+          if (typeof imageStoreHelpers.requestPersistentStorage === 'function') {
+            Promise.resolve(imageStoreHelpers.requestPersistentStorage()).catch(() => {});
+          }
+        } catch {}
+      }
+
+      const openImageDb = (...args) => imageStore.openImageDb(...args);
+      const putImageBlob = (...args) => {
+        requestPersistentImageStorage();
+        return imageStore.putImageBlob(...args);
+      };
+      const getImageBlob = (...args) => imageStore.getImageBlob(...args);
+      const getImageDbKeys = (...args) => imageStore.getImageDbKeys(...args);
+
+      function createImageBlobKey(filename = 'image') {
+        if (typeof imageStoreHelpers.createImageBlobKey === 'function') {
+          return imageStoreHelpers.createImageBlobKey(filename);
+        }
+        const extension = /\.([a-z0-9]{1,10})$/i.exec(String(filename || ''))?.[1]?.toLowerCase();
+        const randomPart = Math.random().toString(36).slice(2, 10) || 'image';
+        return `img-${Date.now()}-${randomPart}${extension ? `.${extension}` : ''}`;
+      }
+
+      function rememberObjectUrl(persistedSrc, objectUrl) {
+        const persisted = String(persistedSrc || '');
+        const displayUrl = String(objectUrl || '');
+        if (persisted.startsWith('indexeddb://') && displayUrl.startsWith('blob:')) {
+          objectUrlByPersistedSrc.set(persisted, displayUrl);
+        }
+        return displayUrl;
+      }
+
+      function releaseObjectUrls(keys = []) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const key of list) {
+          const normalized = String(key || '').replace(/^indexeddb:\/\//, '');
+          const persisted = `indexeddb://${normalized}`;
+          const objectUrl = objectUrlByPersistedSrc.get(persisted);
+          if (objectUrl?.startsWith('blob:')) URL.revokeObjectURL?.(objectUrl);
+          objectUrlByPersistedSrc.delete(persisted);
+        }
+      }
+
+      async function clearImageDb(...args) {
+        releaseObjectUrls([...objectUrlByPersistedSrc.keys()]);
+        return imageStore.clearImageDb(...args);
+      }
+
+      async function deleteImageDbKeys(keys, ...args) {
+        releaseObjectUrls(keys || []);
+        return imageStore.deleteImageDbKeys(keys, ...args);
+      }
+
+      function collectIndexedDbKeys(value, target = new Set()) {
+        return imageStoreHelpers.collectIndexedDbKeys
+          ? imageStoreHelpers.collectIndexedDbKeys(value, target)
+          : target;
+      }
+
+      function collectStoredImageKeys(storageKey, target) {
+        if (!storageKey) return;
+        try { collectIndexedDbKeys(localStorage?.getItem?.(storageKey), target); } catch {}
+      }
+
+      function collectSessionImageKeys(session) {
+        const keys = new Set();
+        const sessionId = session?.id;
+        collectIndexedDbKeys(session?.display, keys);
+        collectIndexedDbKeys(session?.messages, keys);
+        collectIndexedDbKeys(session?.lastGeneratedImage, keys);
+        collectStoredImageKeys(sessionImageJobKey?.(sessionId), keys);
+        collectStoredImageKeys(sessionChatJobKey?.(sessionId), keys);
+        collectStoredImageKeys(sessionAgentJobKey?.(sessionId), keys);
+        collectStoredImageKeys(
+          pendingSubmitKey ? pendingSubmitKey(sessionId) : `openapi-chat-image-pending-submit-v1:${sessionId || 'default'}`,
+          keys,
+        );
+        collectStoredImageKeys(batchHelpers.imageBatchIndexKey?.(sessionId), keys);
+        const childPrefix = batchHelpers.imageBatchChildKey?.(sessionId, '');
+        if (childPrefix && typeof localStorage?.key === 'function') {
+          try {
+            for (let index = 0; index < (Number(localStorage.length) || 0); index += 1) {
+              const key = localStorage.key(index);
+              if (key?.startsWith(childPrefix)) collectStoredImageKeys(key, keys);
+            }
+          } catch {}
+        }
+        try {
+          collectIndexedDbKeys(state.activeRuns?.get?.(sessionId), keys);
+          collectIndexedDbKeys(state.liveRuns?.get?.(sessionId), keys);
+        } catch {}
+        try {
+          const draft = state.attachmentDrafts?.get?.(sessionId);
+          if (draft) collectIndexedDbKeys(draft, keys);
+          if (sessionId === state.activeSessionId) collectIndexedDbKeys(state.attachments, keys);
+        } catch {}
+        return [...keys];
+      }
+
+      function collectAllSessionImageKeys(sessions = state.sessions) {
+        const keys = new Set();
+        (sessions || []).forEach(session => {
+          collectSessionImageKeys(session).forEach(key => keys.add(key));
+        });
+        collectIndexedDbKeys(state.attachments, keys);
+        return keys;
+      }
+
+      function isSweepableOrphanImageKey(key) {
+        if (typeof imageStoreHelpers.isOrphanImageBlobSweepCandidate !== 'function') return false;
+        const current = Number(now());
+        const safeNow = Number.isFinite(current) && current > 0 ? current : Date.now();
+        return imageStoreHelpers.isOrphanImageBlobSweepCandidate(key, {
+          now: safeNow,
+          graceMs: ORPHAN_IMAGE_BLOB_GRACE_MS,
+        }) === true;
+      }
+
+      async function deleteOrphanImageBlobs(sessions = state.sessions) {
+        const retained = collectAllSessionImageKeys(sessions);
+        const candidates = (await getImageDbKeys()).filter(key => !retained.has(key) && isSweepableOrphanImageKey(key));
+        if (candidates.length) await deleteImageDbKeys(candidates);
+      }
+
+      async function deleteSessionImageBlobs(session, remainingSessions = null) {
+        const ownKeys = new Set(collectSessionImageKeys(session));
+        const retained = remainingSessions ? collectAllSessionImageKeys(remainingSessions) : new Set();
+        const candidates = [...ownKeys].filter(key => !retained.has(key));
+        if (candidates.length) await deleteImageDbKeys(candidates);
+        if (remainingSessions) await deleteOrphanImageBlobs(remainingSessions);
+      }
+
+      const dataUrlToBlob = imageStoreHelpers.dataUrlToBlob || ((url) => fetch(url).then(res => res.blob()));
+
+      function settleWithin(value, timeoutMs, fallback = null) {
+        let timer;
+        return Promise.race([
+          Promise.resolve(value).catch(() => fallback),
+          new Promise(resolve => { timer = setTimeout(() => resolve(fallback), timeoutMs); }),
+        ]).finally(() => clearTimeout(timer));
+      }
+
 function createImageFetchSignal(timeoutMs) {
   if (typeof AbortControllerRef !== 'function' || !(timeoutMs > 0)) return { controller: null, clear: () => {} };
   const controller = new AbortControllerRef();
@@ -55,7 +210,7 @@ async function fetchImageResponse(resource, options = {}, timeoutMs = 0, require
   } finally {
     clear();
   }
-}const imageBlobSize=imageStoreHelpers.imageBlobSize;async function imageSrcSize(e,t={}){try{if(e?.startsWith("indexeddb://")){const s=await getImageBlob(e.replace("indexeddb://",""));return await imageBlobSize(s)}const s=e?.startsWith("data:")?await dataUrlToBlob(e):/^https?:\/\//i.test(e)?await fetchImageBlob(e,t):null;return await imageBlobSize(s)}catch{return null}}const fitImageThumb=imageStoreHelpers.fitImageThumb;async function persistImageSrc(e,t,s={}){if(!e)return s.returnDisplayUrl?{persistedSrc:e,displaySrc:e}:e;let n=null;if(e.startsWith("data:"))n=await dataUrlToBlob(e);else{if(!/^https?:\/\//i.test(e))return s.returnDisplayUrl?{persistedSrc:e,displaySrc:e}:e;n=await fetchImageBlob(e,s)}const a=`img-${Date.now()}-${Math.random().toString(16).slice(2)}-${t||"image.png"}`;await putImageBlob(a,n);const i=`indexeddb://${a}`;if(!s.returnDisplayUrl)return i;const o=rememberObjectUrl(i,URL.createObjectURL(n));const m=String(n?.type||"").trim().toLowerCase();return{persistedSrc:i,displaySrc:o,mime:m}}async function persistImageBlob(e,t,s={}){if(!e||typeof e!=="object")return s.returnDisplayUrl?{persistedSrc:"",displaySrc:"",mime:""}:"";const r=Number(e.size);if(!Number.isFinite(r)||r<=0)throw new Error("图片数据为空，请重试。");const a=`img-${Date.now()}-${Math.random().toString(16).slice(2)}-${t||"image.png"}`;await putImageBlob(a,e);const i=`indexeddb://${a}`;if(!s.returnDisplayUrl)return i;const o=rememberObjectUrl(i,URL.createObjectURL(e));const m=String(e.type||"").split(";")[0].trim().toLowerCase();return{persistedSrc:i,displaySrc:o,mime:m}}async function fetchImageBlob(e, { baseUrl: t = "", apiKey: s = "" } = {}) {
+}const imageBlobSize=imageStoreHelpers.imageBlobSize;async function imageSrcSize(e,t={}){try{if(e?.startsWith("indexeddb://")){const s=await getImageBlob(e.replace("indexeddb://",""));return await imageBlobSize(s)}const s=e?.startsWith("data:")?await dataUrlToBlob(e):/^https?:\/\//i.test(e)?await fetchImageBlob(e,t):null;return await imageBlobSize(s)}catch{return null}}const fitImageThumb=imageStoreHelpers.fitImageThumb;async function persistImageSrc(e,t,s={}){if(!e)return s.returnDisplayUrl?{persistedSrc:e,displaySrc:e}:e;let n=null;if(e.startsWith("data:"))n=await dataUrlToBlob(e);else{if(!/^https?:\/\//i.test(e))return s.returnDisplayUrl?{persistedSrc:e,displaySrc:e}:e;n=await fetchImageBlob(e,s)}const a=createImageBlobKey(t||"image.png");await putImageBlob(a,n);const i=`indexeddb://${a}`;if(!s.returnDisplayUrl)return i;const o=rememberObjectUrl(i,URL.createObjectURL(n));const m=String(n?.type||"").trim().toLowerCase();return{persistedSrc:i,displaySrc:o,mime:m}}async function persistImageBlob(e,t,s={}){if(!e||typeof e!=="object")return s.returnDisplayUrl?{persistedSrc:"",displaySrc:"",mime:""}:"";const r=Number(e.size);if(!Number.isFinite(r)||r<=0)throw new Error("图片数据为空，请重试。");const a=createImageBlobKey(t||"image.png");await putImageBlob(a,e);const i=`indexeddb://${a}`;if(!s.returnDisplayUrl)return i;const o=rememberObjectUrl(i,URL.createObjectURL(e));const m=String(e.type||"").split(";")[0].trim().toLowerCase();return{persistedSrc:i,displaySrc:o,mime:m}}async function fetchImageBlob(e, { baseUrl: t = "", apiKey: s = "" } = {}) {
   const headers = { ...s ? { Authorization: `Bearer ${s}` } : {} };
   try {
     const direct = await fetchImageResponse(e, { headers }, imageFetchTimeoutMs);

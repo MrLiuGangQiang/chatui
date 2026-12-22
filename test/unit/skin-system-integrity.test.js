@@ -321,20 +321,88 @@ function testSkinsNeverRevealTheLegacyInlineImageDownloadRow() {
   }
 }
 
-function testInkSkinKeepsPreviewDownloadLookingEnabled() {
+function testInkSkinKeepsImagePreviewActionsLegibleOnPaper() {
   const ink = read('styles/skins/ink/skin.css');
-  const selector = 'html[data-skin="ink"] .image-preview-download svg path';
-  const at = ink.lastIndexOf(selector);
-  assert.ok(at >= 0, 'ink skin must style the image preview download glyph');
-  const open = ink.indexOf('{', at);
-  const close = ink.indexOf('}', open);
-  const body = ink.slice(open + 1, close);
-  assert.ok(/stroke:\s*currentColor\s*!important/.test(body), 'preview download glyph must inherit the enabled action colour');
-  assert.ok(!/#52606d/i.test(body), 'preview download glyph must not keep the muted disabled-looking colour');
+  const clean = ink.replace(/\/\*[\s\S]*?\*\//g, '');
+  const ruleBodiesFor = selector => {
+    const bodies = [];
+    for (const match of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const selectors = match[1].split(',').map(value => value.trim()).filter(Boolean);
+      if (selectors.includes(selector)) bodies.push(match[2]);
+    }
+    return bodies;
+  };
+  const declarationsFor = selector => {
+    const bodies = ruleBodiesFor(selector);
+    return bodies.length ? bodies[bodies.length - 1] : '';
+  };
+  const tokenValue = name => {
+    let value = '';
+    for (const body of ruleBodiesFor(':root[data-skin="ink"]')) {
+      const match = body.match(new RegExp(`${name}\\s*:\\s*([^;]+);`));
+      if (match) value = match[1].trim();
+    }
+    return value;
+  };
+  const luminance = hex => {
+    const channels = String(hex).replace('#', '').match(/.{2}/g)?.map(value => parseInt(value, 16) / 255);
+    assert.ok(channels?.length === 3, `expected a six-digit hex colour, got ${hex}`);
+    return channels
+      .map(value => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  };
+  const contrast = (foreground, background) => {
+    const first = luminance(foreground);
+    const second = luminance(background);
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+  };
 
-  const hoverAt = ink.lastIndexOf('html[data-skin="ink"] .image-preview-download:hover {');
-  assert.ok(hoverAt > at, 'preview download must define a hover state after the base colour');
-  assert.ok(/color:\s*#fff6e3\s*!important/i.test(ink.slice(hoverAt, ink.indexOf('}', hoverAt))), 'preview download hover must brighten the glyph');
+  const idle = declarationsFor('html[data-skin="ink"] .image-preview-action');
+  assert.match(idle, /background:\s*var\(--skin-surface\)\s*!important/,
+    'ink preview edit/download buttons must keep the skin surface background');
+  assert.match(idle, /color:\s*var\(--skin-muted-strong\)\s*!important/,
+    'ink preview edit/download glyphs must inherit a visible ink foreground instead of paper-on-paper');
+  assert.doesNotMatch(idle, /color:\s*var\(--base-surface/,
+    'ink preview actions must not inherit --base-surface as their foreground');
+
+  const hover = declarationsFor('html[data-skin="ink"] .image-preview-action:hover');
+  assert.match(hover, /background:\s*var\(--skin-surface-hover\)\s*!important/,
+    'ink preview actions must keep a visible paper hover surface');
+  assert.match(hover, /color:\s*var\(--skin-text\)\s*!important/,
+    'ink preview hover must darken the glyph rather than fading into the paper');
+
+  const editPath = declarationsFor('html[data-skin="ink"] .image-preview-edit svg path');
+  assert.match(editPath, /stroke:\s*currentColor\s*!important/,
+    'ink preview edit glyph must follow the preview action foreground');
+
+  const downloadPath = declarationsFor('html[data-skin="ink"] .image-preview-download svg path');
+  assert.match(downloadPath, /stroke:\s*currentColor\s*!important/,
+    'ink preview download glyph must follow the preview action foreground');
+  assert.doesNotMatch(downloadPath, /#52606d/i,
+    'ink preview download glyph must not keep the legacy low-contrast muted colour');
+
+  for (const selector of [
+    'html[data-skin="ink"] .image-preview-copy svg path',
+    'html[data-skin="ink"] .image-preview-copy svg rect',
+  ]) {
+    assert.match(declarationsFor(selector), /stroke:\s*var\(--skin-accent-hover\)\s*!important/,
+      'ink preview copy glyph must use the skin accent token instead of the default purple');
+  }
+
+  assert.match(declarationsFor('html[data-skin="ink"] .image-preview-close svg path'), /stroke:\s*#a8452c\s*!important/i,
+    'ink preview close glyph must keep the cinnabar foreground');
+
+  const surface = tokenValue('--skin-surface');
+  const idleText = tokenValue('--skin-muted-strong');
+  const hoverSurface = tokenValue('--skin-surface-hover');
+  const hoverText = tokenValue('--skin-text');
+  const copyInk = tokenValue('--skin-accent-hover');
+  assert.ok(contrast(idleText, surface) >= 4.5, 'ink preview idle glyphs must keep at least 4.5:1 contrast');
+  assert.ok(contrast(hoverText, hoverSurface) >= 4.5, 'ink preview hover glyphs must keep at least 4.5:1 contrast');
+  assert.ok(contrast(copyInk, surface) >= 4.5, 'ink preview copy glyph must keep at least 4.5:1 contrast on paper');
+  assert.ok(contrast(copyInk, hoverSurface) >= 4.5, 'ink preview copy glyph must keep at least 4.5:1 contrast on hover');
+  assert.ok(contrast('#a8452c', surface) >= 4.5, 'ink preview close glyph must keep at least 4.5:1 contrast on paper');
+  assert.ok(contrast('#a8452c', hoverSurface) >= 4.5, 'ink preview close glyph must keep at least 4.5:1 contrast on hover');
 }
 
 function testEverySkinKeepsTheActiveSessionDistinct() {
@@ -501,7 +569,7 @@ module.exports = [
   testInkSkinUsesApprovedSceneryAndAlignedPalette,
   testEveryRegisteredSkinOwnsAnIsolatedFolder,
   testInkSkinKeepsMessagesTransparentAndSidebarTranslucent,
-  testInkSkinKeepsPreviewDownloadLookingEnabled,
+  testInkSkinKeepsImagePreviewActionsLegibleOnPaper,
   testEverySkinKeepsTheActiveSessionDistinct,
   testSnowSkinKeepsMessagesTransparentAndSidebarTranslucent,
   testSkinsNeverRevealTheLegacyInlineImageDownloadRow,

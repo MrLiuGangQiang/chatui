@@ -2996,17 +2996,32 @@ html[data-skin="ink"] .session-rail {
 
 /* ═══════════════════════════════════════════════════════════════
    Preview action legibility.
-   The generated remap left the preview download glyph at #52606d;
-   on the dark glass shell that reads as a disabled button. Keep the
-   glyph on the same warm paper as the other preview actions and
-   brighten it on hover.
+   The ink skin renders preview actions on its light paper surface
+   instead of the default dark glass. Set explicit ink-palette foregrounds so edit and
+   download never inherit --base-surface (paper on paper), and keep
+   copy, close and hover states above 4.5:1 contrast.
    ═══════════════════════════════════════════════════════════════ */
 
-html[data-skin="ink"] .image-preview-download svg path {
+html[data-skin="ink"] .image-preview-action,
+html[data-skin="ink"] .image-preview-close {
+  background: var(--skin-surface) !important;
+  color: var(--skin-muted-strong) !important;
+}
+html[data-skin="ink"] .image-preview-action:hover,
+html[data-skin="ink"] .image-preview-close:hover {
+  background: var(--skin-surface-hover) !important;
+  color: var(--skin-text) !important;
+}
+html[data-skin="ink"] .image-preview-download svg path,
+html[data-skin="ink"] .image-preview-edit svg path {
   stroke: currentColor !important;
 }
-html[data-skin="ink"] .image-preview-download:hover {
-  color: #fff6e3 !important;
+html[data-skin="ink"] .image-preview-copy svg path,
+html[data-skin="ink"] .image-preview-copy svg rect {
+  stroke: var(--skin-accent-hover) !important;
+}
+html[data-skin="ink"] .image-preview-close svg path {
+  stroke: #a8452c !important;
 }
 
 /* ═══════════════════════════════════════════════════════════════

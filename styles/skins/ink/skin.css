@@ -667,6 +667,8 @@ html[data-skin="ink"] .message.assistant .reasoning-live-panel .reasoning-conten
 
 html[data-skin="ink"] .intent-reasoning-trace,
 html[data-skin="ink"] .intent-waiting-surface {
+  --intent-reasoning-rail: rgba(82, 111, 102, .26);
+  --intent-reasoning-current-bg: rgba(255, 255, 255, .42);
   border: 1px solid rgba(184, 201, 190, .52) !important;
   border-radius: 14px !important;
   background: rgba(242, 245, 241, .84) !important;

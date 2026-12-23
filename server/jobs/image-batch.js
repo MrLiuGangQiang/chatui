@@ -7,7 +7,7 @@ const {
   extractProxyRequest,
   respondJobError,
 } = require('./common');
-const { limiter, withLimiter } = require('../concurrency');
+const { imageLimiter: defaultImageLimiter, withImageLimiter } = require('../concurrency');
 const {
   executionConsumedError,
   executionIdempotencyConflictError,
@@ -97,6 +97,8 @@ function createImageBatchJobHandlers({
   syncJob = null,
   loadJob = null,
   removeJob = null,
+  imageLimiter = defaultImageLimiter,
+  upstreamLimiter,
   runImageJobImpl = runImageJob,
 }) {
   function parentTerminal(parent) {
@@ -413,12 +415,16 @@ function createImageBatchJobHandlers({
           updateParentFromChild(parent, job);
           notifyJob(job);
         };
-        withLimiter(limiter, () => runImageJobImpl(child, {
+        withImageLimiter(() => runImageJobImpl(child, {
           notifyJob: childNotify,
           upstreamTimeoutMs,
           requestTrace,
           errorLog,
-        }), { signal: jobCancellationSignal(child) }).catch(error => {
+        }), {
+          signal: jobCancellationSignal(child),
+          imageLimiter,
+          upstreamLimiter,
+        }).catch(error => {
           if (failJobIfRunning(child, error)) childNotify(child);
         }).finally(() => {
           if (!childReported && child.status === 'error') childNotify(child);

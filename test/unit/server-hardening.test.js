@@ -7,7 +7,7 @@ const { readBody } = require('../../server/http/body');
 const staticHttp = require('../../server/http/static');
 const urlPolicy = require('../../server/security/url-policy');
 const { fetchWithValidatedRedirects, configuredUpstreamProxyUrl, readUpstreamErrorDetails, summarizeUpstreamRequest, normalizeUpstreamErrorMessage } = require('../../server/jobs/common');
-const { ConcurrencyLimiter } = require('../../server/concurrency');
+const { ConcurrencyLimiter, DEFAULT_IMAGE_CONCURRENCY } = require('../../server/concurrency');
 const safeLog = require('../../server/logging/safe-log');
 const { sendError } = require('../../server/http/response');
 const { readResponseBufferWithLimit } = require('../../server/proxy/openai');
@@ -168,6 +168,7 @@ async function testServerHardeningHelpers() {
   assert.strictEqual(aborted, true);
   assert.strictEqual(expired.status, 'error');
 
+  assert.strictEqual(DEFAULT_IMAGE_CONCURRENCY, 4, 'image concurrency must default to four');
   const limiter = new ConcurrencyLimiter(1, { maxQueue: 0 });
   return limiter.acquire()
     .then(() => limiter.acquire().then(() => assert.fail('should reject queue overflow')).catch(err => assert.strictEqual(err.statusCode, 429)))

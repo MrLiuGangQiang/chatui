@@ -1403,8 +1403,11 @@ async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextSt
       stage: 'execute_capability',
       status: 'running',
       capability: 'image',
-      label: '生成图片',
-      summary: '正在生成图片',
+      label: '生成图片（本次 2 张）',
+      summary: '正在生成 2 张图片',
+      requestedCount: 2,
+      requestedTotal: 2,
+      taskLimit: 16,
     }],
   };
   const baseJob = {
@@ -1417,7 +1420,7 @@ async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextSt
   fixture.deps.startAgentJob = async options => ({ ...baseJob, id: options.jobId });
   fixture.deps.waitJobEvent = async options => {
     const initialTitle = bubble.querySelector('.agent-live-trace .intent-reasoning-title')?.textContent || '';
-    assert.strictEqual(initialTitle, '正在生成图片(0/16)', 'the waiting panel must show 0/16 before any image arrives');
+    assert.strictEqual(initialTitle, '正在生成图片(0/2)', 'the waiting panel must use the requested image count before any image arrives');
     options.onUpdate({ ...baseJob, data: { ...baseJob.data, artifacts: [firstArtifact] } });
     await firstRendered;
     observed.cardAfterFirst = bubble.querySelector('.agent-live-trace');
@@ -1486,9 +1489,9 @@ async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextSt
   assert.strictEqual(result.ok, true);
   assert.strictEqual(result.images, 2);
   assert.strictEqual(observed.cardAfterText, null);
-  assert.strictEqual(observed.titleAfterFirst, '正在生成图片(1/16)',
+  assert.strictEqual(observed.titleAfterFirst, '正在生成图片(1/2)',
     'the waiting panel title must include the live generated-count progress');
-  assert.strictEqual(observed.titleAfterSecond, '正在生成图片(2/16)');
+  assert.strictEqual(observed.titleAfterSecond, '正在生成图片(2/2)');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(renderOptions || {}, 'taskLimit'), false,
     'live Agent images must not render a separate progress bar outside the waiting panel');
 }
@@ -1527,8 +1530,11 @@ async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
       stage: 'execute_capability',
       status: 'running',
       capability: 'image',
-      label: '生成图片',
-      summary: '正在生成图片',
+      label: '生成图片（本次 2 张）',
+      summary: '正在生成 2 张图片',
+      requestedCount: 2,
+      requestedTotal: 2,
+      taskLimit: 16,
     }],
   };
   fixture.calls.persistedStorage.set(session.id, {
@@ -1603,8 +1609,8 @@ async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
   assert.strictEqual(observed.imagesBeforeServer, 2, 'restored snapshot images must render immediately');
   assert.ok(observed.cardBeforeServer?.querySelector('.agent-tool-progress'),
     'restored running image tasks must keep a visible progress card');
-  assert.strictEqual(observed.titleBeforeServer, '正在生成图片(2/16)',
-    'restored image counts must be reflected in the waiting panel title');
+  assert.strictEqual(observed.titleBeforeServer, '正在生成图片(2/2)',
+    'restored image counts must use the requested image total in the waiting panel title');
   assert.notStrictEqual(observed.outputStarted, true);
   assert.notStrictEqual(observed.datasetOutputStarted, '1');
 
@@ -2187,6 +2193,104 @@ function testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData() {
   assert.ok(summaryHtml.includes('已完成处理'));
 }
 
+
+function testAgentTraceTitleUsesRequestedImageCountAcrossCalls() {
+  const oneImage = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在生成图片',
+    steps: [{
+      id: 'tool-image-one',
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'image',
+      label: '生成图片（本次 1 张）',
+      summary: '正在生成 1 张图片',
+      requestedCount: 1,
+      requestedTotal: 1,
+      taskLimit: 16,
+    }],
+  };
+  assert.strictEqual(
+    agentWorkflow.traceDisplayTitle(oneImage, { imageProgress: { generated: 0, limit: 16 } }),
+    '正在生成图片(0/1)',
+    'a one-image request must show one instead of the 16-image task cap',
+  );
+  assert.strictEqual(
+    agentWorkflow.traceDisplayTitle(oneImage, { imageProgress: { generated: 1, limit: 16 } }),
+    '正在生成图片(1/1)',
+  );
+  const multiCall = {
+    ...oneImage,
+    steps: [
+      {
+        id: 'tool-image-first',
+        stage: 'execute_capability',
+        status: 'completed',
+        capability: 'image',
+        label: '生成图片（本次 4 张）',
+        summary: '本次生成 4 张，任务累计已生成 4 / 16 张',
+        requestedCount: 4,
+        requestedTotal: 6,
+        generatedCount: 4,
+        taskLimit: 16,
+      },
+      {
+        id: 'tool-image-next',
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'image',
+        label: '生成图片（本次 2 张）',
+        summary: '正在生成 2 张图片',
+        requestedCount: 2,
+        requestedTotal: 6,
+        taskLimit: 16,
+      },
+    ],
+  };
+  assert.strictEqual(
+    agentWorkflow.traceDisplayTitle(multiCall, { imageProgress: { generated: 4, limit: 16 } }),
+    '正在生成图片(4/6)',
+    'multi-call progress must accumulate completed images and the current call target',
+  );
+  const overLimit = {
+    ...oneImage,
+    steps: [{
+      ...oneImage.steps[0],
+      label: '生成图片（本次 4 张）',
+      summary: '正在生成 4 张图片',
+      requestedCount: 4,
+      requestedTotal: 16,
+      taskLimit: 16,
+    }],
+  };
+  assert.strictEqual(
+    agentWorkflow.traceDisplayTitle(overLimit, { imageProgress: { generated: 0, limit: 16 } }),
+    '正在生成图片(0/16)',
+    'requests at or above the task limit must display the cap from the first call',
+  );
+  assert.strictEqual(
+    agentWorkflow.traceDisplayTitle(overLimit, { imageProgress: { generated: 16, limit: 16 } }),
+    '正在生成图片(16/16)',
+  );
+  const limitGuidance = '单条消息最多生成 16 张，我先按 16 张处理。';
+  const limitHtml = agentWorkflow.traceToHtml({
+    ...overLimit,
+    progressText: limitGuidance,
+    steps: [
+      { id: 'stage-prepare', stage: 'prepare', status: 'completed', summary: '准备上下文' },
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      overLimit.steps[0],
+    ],
+  }, { intentReasoningHtml: formatting.intentReasoningHtml }, {
+    variant: 'tool',
+    imageProgress: { generated: 0, limit: 16 },
+  });
+  assert.ok(limitHtml.includes('正在生成图片(0/16)'));
+  assert.ok(limitHtml.includes(limitGuidance), 'the cap guidance must stay under understanding');
+  assert.ok(!limitHtml.includes('单次上限只能 16 张'),
+    'image steps must not repeat the cap already shown under understanding');
+}
 
 async function testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUploads() {
   const imageDataUrl = index => 'data:image/png;base64,iVBORw0KGgo' + Buffer.from('image-' + index).toString('base64');
@@ -3203,5 +3307,6 @@ module.exports = [
   testAgentArtifactFailureIsNotRetriedOnProgressSnapshots,
   testTraceProjectionStripsSensitiveFields,
   testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData,
+  testAgentTraceTitleUsesRequestedImageCountAcrossCalls,
   testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUploads,
 ];

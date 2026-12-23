@@ -568,7 +568,7 @@ function testWaitingNarrationNestsUnderUnderstandStep() {
         summary: '正在生成 2 张图片',
       },
     ],
-  }, { headerTitle: '正在生成图片(0/16)' }).html + '</body>');
+  }, { headerTitle: '正在生成图片(0/2)' }).html + '</body>');
   try {
     const document = nestedDom.window.document;
     const trace = document.querySelector('.intent-reasoning-trace');
@@ -592,7 +592,7 @@ function testWaitingNarrationNestsUnderUnderstandStep() {
       false,
       'narration must not float between the summary and the timeline',
     );
-    assert.strictEqual(trace.querySelector('.intent-reasoning-title').textContent, '正在生成图片(0/16)',
+    assert.strictEqual(trace.querySelector('.intent-reasoning-title').textContent, '正在生成图片(0/2)',
       'the header keeps the generation quota while narration moves into the row');
     assert.strictEqual(progressText.textContent, narration);
   } finally {
@@ -698,8 +698,49 @@ function testWebSearchLiveOutputStaysInsideItsTimelineStep() {
   assert.match(css, /\.intent-reasoning-step\.has-live:last-child::before\{[^}]*bottom:calc\(100% - var\(--intent-reasoning-marker-center\)\)/);
 }
 
+function testWaitingImageLimitPromptStaysInUnderstandStep() {
+  const guidance = '单条消息最多生成 16 张，我先按 16 张处理。';
+  const html = formatting.intentReasoningHtml({
+    status: 'running',
+    progressText: guidance,
+    steps: [
+      { id: 'stage-prepare', stage: 'prepare', status: 'completed', summary: '准备上下文' },
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      {
+        id: 'tool-image',
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'image',
+        label: '生成图片（本次 4 张）',
+        summary: '正在生成 4 张图片',
+        toolName: 'image_generate',
+        requestedCount: 4,
+        requestedTotal: 16,
+        taskLimit: 16,
+      },
+    ],
+  }, { headerTitle: '正在生成图片(0/16)' }).html;
+  const dom = new JSDOM('<body>' + html + '</body>');
+  try {
+    const rows = [...dom.window.document.querySelectorAll('.intent-reasoning-step')];
+    assert.strictEqual(rows.length, 3, 'the image cap guidance must not add a separate timeline row');
+    const guidanceNode = rows[1].querySelector('.intent-reasoning-step-progress');
+    assert.ok(guidanceNode, 'the cap guidance must stay inside the understand step');
+    assert.strictEqual(guidanceNode.textContent, guidance);
+    const detail = rows[2].querySelector('.intent-reasoning-step-detail');
+    assert.ok(detail, 'the current image step must keep its normal detail line');
+    assert.match(detail.textContent, /工具：image_generate/);
+    assert.doesNotMatch(detail.textContent, /单次上限只能\s*16\s*张/,
+      'the image step must not repeat the cap already shown under understanding');
+    assert.strictEqual(dom.window.document.querySelector('.intent-reasoning-title').textContent, '正在生成图片(0/16)');
+  } finally {
+    dom.window.close();
+  }
+}
+
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
+  testWaitingImageLimitPromptStaysInUnderstandStep,
   testWaitingTraceStartsExpandedWithAllDetailsVisible,
   testWaitingNarrationNestsUnderUnderstandStep,
   testImageCompletionMarkerIsStrippedFromVisibleText,

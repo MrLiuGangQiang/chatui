@@ -3,6 +3,7 @@
 const assert = require('assert');
 const { createJobStores, DEFAULT_RUNNING_TTL_MS } = require('../../server/jobs/store');
 const { createImageBatchJobHandlers } = require('../../server/jobs/image-batch');
+const { ConcurrencyLimiter } = require('../../server/concurrency');
 const imageBatchExecution = require('../../shared/image-batch-execution');
 const { makeDispatchContract } = require('../helpers/dispatch-contract-fixture');
 const { attachTestPrincipal, makeTestPrincipal } = require('../helpers/request-principal-fixture');
@@ -68,7 +69,7 @@ function fakeRunner(job, { notifyJob }) {
   notifyJob(job);
 }
 
-function makeHandlers({ stores, runner = fakeRunner } = {}) {
+function makeHandlers({ stores, runner = fakeRunner, imageLimiter, upstreamLimiter } = {}) {
   const { imageJobs, imageBatchJobs } = stores;
   return createImageBatchJobHandlers({
     imageJobs,
@@ -80,6 +81,8 @@ function makeHandlers({ stores, runner = fakeRunner } = {}) {
     idempotencyTable: null,
     providerCapabilities: null,
     notifyJob: () => {},
+    imageLimiter,
+    upstreamLimiter,
     runImageJobImpl: runner,
   });
 }
@@ -166,6 +169,58 @@ async function testImageBatchEndpointRejectsMismatchedReplayAndInvalidContract()
   assert.strictEqual(JSON.parse(invalid.body).error.code, 'IMAGE_BATCH_EXECUTION_INVALID');
 }
 
+async function testImageBatchEndpointLimitsActiveGenerationToImageConcurrency() {
+  const stores = createJobStores();
+  const imageLimiter = new ConcurrencyLimiter(4, { maxQueue: 10 });
+  const started = [];
+  const gates = new Map();
+  const released = new Set();
+  let active = 0;
+  let maxActive = 0;
+  const runner = async (job, { notifyJob }) => {
+    started.push(job.id);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => gates.set(job.id, resolve));
+    active -= 1;
+    job.status = 'done';
+    job.data = { data: [{ url: `https://img.example/${job.id}.png` }] };
+    job.durationMs = 1;
+    job.updatedAt = Date.now();
+    notifyJob(job);
+    return job;
+  };
+  const tasks = Array.from({ length: 5 }, (_, index) => generationTask({
+    jobId: `imgjob-concur-0${index + 1}`,
+    prompt: `image ${index + 1}`,
+  }));
+  const body = makeBatchBody({ batchId: 'imgbatch-concur12345', tasks });
+  const handlers = makeHandlers({ stores, runner, imageLimiter, upstreamLimiter: null });
+  const release = id => {
+    if (released.has(id)) return;
+    released.add(id);
+    gates.get(id)();
+  };
+
+  const res = makeResponse();
+  await handlers.startImageBatchJob(makeRequest(body), res);
+  assert.strictEqual(res.statusCode, 202);
+  await until(() => started.length === 4);
+  assert.strictEqual(maxActive, 4);
+  assert.strictEqual(imageLimiter.active, 4);
+
+  release(started[0]);
+  await until(() => started.length === 5);
+  assert.strictEqual(maxActive, 4);
+
+  for (const id of started) release(id);
+  await until(() => stores.imageBatchJobs.get(body.batchId)?.status === 'done');
+  const parent = stores.imageBatchJobs.get(body.batchId);
+  assert.deepStrictEqual(parent.tasks.map(task => task.status), ['done', 'done', 'done', 'done', 'done']);
+  assert.strictEqual(imageLimiter.active, 0);
+  assert.strictEqual(imageLimiter.pending, 0);
+}
+
 async function testImageBatchAbortCascadesToChildren() {
   const stores = createJobStores();
   let childJob = null;
@@ -222,6 +277,7 @@ module.exports = [
   testImageBatchEndpointCreatesParentAndChildJobs,
   testImageBatchEndpointReusesTheSameBatch,
   testImageBatchEndpointRejectsMismatchedReplayAndInvalidContract,
+  testImageBatchEndpointLimitsActiveGenerationToImageConcurrency,
   testImageBatchAbortCascadesToChildren,
   testImageBatchExpiryAbortsChildrenAndAggregatesError,
 ];

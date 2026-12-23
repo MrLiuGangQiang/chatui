@@ -102,6 +102,15 @@
       if (!isPlainObject(step)) return null;
       const summary = text(step.summary || step.stage || '正在处理');
       if (!summary) return null;
+      const requestedRaw = Number(step.requestedCount);
+      const requestedCount = Number.isSafeInteger(requestedRaw) && requestedRaw > 0 ? Math.min(100000, requestedRaw) : 0;
+      const requestedTotalRaw = Number(step.requestedTotal);
+      const requestedTotal = Number.isSafeInteger(requestedTotalRaw) && requestedTotalRaw > 0 ? Math.min(100000, requestedTotalRaw) : 0;
+      const taskLimitRaw = Number(step.taskLimit);
+      const taskLimit = Number.isSafeInteger(taskLimitRaw) && taskLimitRaw > 0 ? Math.min(100000, taskLimitRaw) : 0;
+      const hasGeneratedCount = step.generatedCount !== undefined && step.generatedCount !== null && step.generatedCount !== '';
+      const generatedRaw = hasGeneratedCount ? Number(step.generatedCount) : NaN;
+      const generatedCount = Number.isSafeInteger(generatedRaw) && generatedRaw >= 0 ? Math.min(100000, generatedRaw) : null;
       return {
         id: text(step.id) || `step-${index + 1}`,
         stage: text(step.stage),
@@ -109,6 +118,10 @@
         summary,
         ...(step.capability ? { capability: text(step.capability) } : {}),
         ...(step.label ? { label: text(step.label) } : {}),
+        ...(requestedCount ? { requestedCount } : {}),
+        ...(requestedTotal ? { requestedTotal } : {}),
+        ...(generatedCount !== null ? { generatedCount } : {}),
+        ...(taskLimit ? { taskLimit } : {}),
         ...(step.serverName ? { serverName: text(step.serverName) } : {}),
         ...(step.toolName ? { toolName: text(step.toolName) } : {}),
         ...(step.decision ? { decision: text(step.decision) } : {}),
@@ -145,6 +158,19 @@
     });
   }
 
+  function imageTraceStepCounts(step = {}) {
+    const requestedRaw = Number(step?.requestedCount);
+    const requested = Number.isSafeInteger(requestedRaw) && requestedRaw > 0 ? requestedRaw : 0;
+    const requestedTotalRaw = Number(step?.requestedTotal);
+    const requestedTotal = Number.isSafeInteger(requestedTotalRaw) && requestedTotalRaw > 0 ? requestedTotalRaw : 0;
+    const taskLimitRaw = Number(step?.taskLimit);
+    const taskLimit = Number.isSafeInteger(taskLimitRaw) && taskLimitRaw > 0 ? taskLimitRaw : 0;
+    const hasGenerated = step?.generatedCount !== undefined && step?.generatedCount !== null && step?.generatedCount !== '';
+    const generatedRaw = hasGenerated ? Number(step.generatedCount) : NaN;
+    const generated = Number.isSafeInteger(generatedRaw) && generatedRaw >= 0 ? generatedRaw : null;
+    return { requested, requestedTotal, taskLimit, generated };
+  }
+
   function traceDisplayTitle(trace = {}, options = {}) {
     const normalized = normalizeTrace(trace);
     if (normalized.status === 'ready') return '已完成处理';
@@ -156,10 +182,23 @@
     const title = text(derived) || text(normalized.title) || WAITING_TEXT;
     const limit = Math.max(0, Math.floor(Number(options?.imageProgress?.limit) || 0));
     if (!limit || normalized.status !== 'running') return title;
-    const runningStep = [...normalized.steps].reverse().find(step => step?.status === 'running');
-    if (runningStep?.capability !== 'image') return title;
+    const imageSteps = normalized.steps.filter(step => step?.capability === 'image');
+    const runningSteps = imageSteps.filter(step => step?.status === 'running');
+    if (!runningSteps.length) return title;
     const generated = Math.max(0, Math.min(limit, Math.floor(Number(options?.imageProgress?.generated) || 0)));
-    return `${title}(${generated}/${limit})`;
+    const imageCounts = imageSteps.map(imageTraceStepCounts);
+    const declaredTotal = Math.max(0, ...imageCounts.map(counts => counts.requestedTotal));
+    const runningRequested = runningSteps.reduce((sum, step) => sum + imageTraceStepCounts(step).requested, 0);
+    if (!runningRequested && !declaredTotal) return title;
+    const completedGenerated = imageSteps
+      .filter(step => step?.status === 'completed')
+      .reduce((sum, step) => {
+        const counts = imageTraceStepCounts(step);
+        return sum + (counts.generated !== null ? counts.generated : counts.requested);
+      }, 0);
+    const target = Math.min(limit, Math.max(declaredTotal, runningRequested + completedGenerated, generated));
+    if (!target) return title;
+    return `${title}(${Math.min(generated, target)}/${target})`;
   }
 
   function traceToHtml(trace = {}, deps = {}, options = {}) {
@@ -231,6 +270,8 @@
       step.serverName || '',
       step.toolName || '',
       step.summary || '',
+      Number(step.requestedTotal) || 0,
+      Number(step.taskLimit) || 0,
     ];
   }
 
@@ -240,6 +281,8 @@
       typeof step.liveText === 'string' ? step.liveText : '',
       typeof step.liveReasoning === 'string' ? step.liveReasoning : '',
       Number(step.liveSourceCount) || 0,
+      Number(step.requestedCount) || 0,
+      step.generatedCount === undefined || step.generatedCount === null ? '' : Number(step.generatedCount) || 0,
     ];
   }
 

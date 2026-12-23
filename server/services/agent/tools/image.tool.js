@@ -1,12 +1,13 @@
 'use strict';
 
 const { createUpstreamFetch } = require('../../../jobs/common');
-const { requestJobCancellation } = require('../../../jobs/cancellation');
+const { jobCancellationSignal, requestJobCancellation } = require('../../../jobs/cancellation');
 const {
   prepareImageJobRequest,
   createImageJobFromRequestBody,
   runImageJob,
 } = require('../../../jobs/image');
+const { imageLimiter: defaultImageLimiter, withImageLimiter } = require('../../../concurrency');
 const { MAX_IMAGE_PROXY_BYTES } = require('../../../proxy/openai');
 const contract = require('../../../../shared/agent-contract');
 const capabilityRegistry = require('../../../../shared/capability-registry');
@@ -51,6 +52,18 @@ function abortError(message = '任务已停止') {
   error.statusCode = 499;
   error.cancelled = true;
   return error;
+}
+
+function imageToolErrorFromJob(job = {}) {
+  const status = Number(job.errorStatus) || 0;
+  const authFailure = status === 401 || status === 403;
+  const message = stringValue(job.error) || '图片能力调用失败，请稍后重试。';
+  return imageToolError(message, job.errorCode || 'AGENT_IMAGE_FAILED', status || 502, {
+    fatal: authFailure,
+    userMessage: authFailure ? '图片服务鉴权失败，请检查 API Key 或模型权限后重试。' : message,
+    toolMessage: authFailure ? undefined : '图片能力调用失败，请根据现有信息继续处理或向用户说明。',
+    toolTraceSummary: '图片能力调用失败，已交回模型处理',
+  });
 }
 
 function imageMagicMime(buffer = Buffer.alloc(0)) {
@@ -247,8 +260,8 @@ function validateImageRunArgs(args = {}, mode = 'image') {
   if (!isPlainObject(args)) invalid('图片工具参数格式无效，请使用 JSON 对象。');
   if (!['image', 'edit_image'].includes(mode)) invalid('图片工具模式无效。');
   const allowed = mode === 'edit_image'
-    ? new Set(['prompt', 'target_image_id', 'reference_image_ids', 'style_reference_image_ids', 'mask_image_id', 'count', 'size', 'quality', 'background', 'output_format'])
-    : new Set(['prompt', 'count', 'size', 'quality', 'background', 'output_format']);
+    ? new Set(['prompt', 'target_image_id', 'reference_image_ids', 'style_reference_image_ids', 'mask_image_id', 'count', 'task_count', 'size', 'quality', 'background', 'output_format'])
+    : new Set(['prompt', 'count', 'task_count', 'size', 'quality', 'background', 'output_format']);
   const unknown = Object.keys(args).filter(key => !allowed.has(key));
   if (unknown.length) invalid(`图片工具不支持参数：${unknown.join('、')}`);
   if (typeof args.prompt !== 'string' || !args.prompt.trim()) invalid('缺少 prompt。');
@@ -260,6 +273,13 @@ function validateImageRunArgs(args = {}, mode = 'image') {
       invalid(`count 必须是 1 到 ${MAX_IMAGE_COUNT} 的整数。`);
     }
     count = args.count;
+  }
+  let taskCount = count;
+  if (args.task_count !== undefined) {
+    const numeric = Number(args.task_count);
+    if (Number.isInteger(numeric) && numeric > 0) {
+      taskCount = Math.min(MAX_IMAGE_ARTIFACTS, numeric);
+    }
   }
 
   const optionalEnum = (name, values) => {
@@ -282,6 +302,7 @@ function validateImageRunArgs(args = {}, mode = 'image') {
   const normalized = {
     prompt: args.prompt,
     count,
+    task_count: taskCount,
     size,
     quality: optionalEnum('quality', capabilityRegistry.IMAGE_QUALITIES),
     background: optionalEnum('background', capabilityRegistry.IMAGE_BACKGROUNDS),
@@ -329,6 +350,8 @@ function createImageToolAdapter({
   upstream = {},
   onArtifactsReady = null,
   runImageJobImpl = runImageJob,
+  imageLimiter = defaultImageLimiter,
+  upstreamLimiter,
   createImageJobImpl = createImageJobFromRequestBody,
   prepareImageJobRequestImpl = prepareImageJobRequest,
   upstreamFetch = createUpstreamFetch,
@@ -388,18 +411,19 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageGenerate,
         title: '生成图片',
-        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片，每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
+        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片，每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张），同时必须提供 task_count 表示本轮用户要求的图片总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
         inputSchema: {
           type: 'object',
           properties: {
             prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '完整的图片生成提示词' },
             count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成图片数量，1-${MAX_IMAGE_COUNT}，用户未指定时填 ${DEFAULT_IMAGE_COUNT}；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
+            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选尺寸，省略则使用配置默认值' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt'],
+          required: ['prompt', 'task_count'],
           additionalProperties: false,
         },
         source: 'builtin',
@@ -417,7 +441,7 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageEdit,
         title: '编辑图片',
-        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张变体，按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。`,
+        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张变体，按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。`,
         inputSchema: {
           type: 'object',
           properties: {
@@ -427,12 +451,13 @@ function createImageToolAdapter({
             style_reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '风格参考图片资源 ID，可省略' },
             mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略' },
             count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成变体数量，1-${MAX_IMAGE_COUNT}，用户未指定时填 ${DEFAULT_IMAGE_COUNT}；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
+            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选输出尺寸' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt', 'target_image_id'],
+          required: ['prompt', 'target_image_id', 'task_count'],
           additionalProperties: false,
         },
         source: 'builtin',
@@ -739,8 +764,9 @@ function createImageToolAdapter({
       }
     }
 
-    const results = [];
-    const staging = createArtifactStaging();
+    // Run this call's images through the shared limiter. A sibling failure
+    // cancels the rest, and nothing is delivered unless every job succeeds.
+    const jobs = [];
     for (let index = 0; index < args.count; index += 1) {
       if (signal?.aborted) throw abortError();
       sequence += 1;
@@ -758,48 +784,92 @@ function createImageToolAdapter({
         extraHeaders: upstream.extraHeaders || {},
         prepared,
       });
-      const onAbort = () => requestJobCancellation(job, {
-        message: '任务已停止',
-        code: 'AGENT_CANCELLED',
-        reason: 'agent',
-      });
-      if (signal?.aborted) throw abortError();
-      signal?.addEventListener?.('abort', onAbort, { once: true });
-      try {
-        await runImageJobImpl(job, {
-          notifyJob: null,
-          upstreamTimeoutMs: upstream.upstreamTimeoutMs,
-          requestTrace: null,
-          errorLog: null,
-        });
-      } finally {
-        signal?.removeEventListener?.('abort', onAbort);
-      }
-      if (signal?.aborted) throw abortError();
-      if (job.status !== 'done') {
-        const status = Number(job.errorStatus) || 0;
-        const authFailure = status === 401 || status === 403;
-        const message = stringValue(job.error) || '图片能力调用失败，请稍后重试。';
-        throw imageToolError(message, job.errorCode || 'AGENT_IMAGE_FAILED', status || 502, {
-          fatal: authFailure,
-          userMessage: authFailure ? '图片服务鉴权失败，请检查 API Key 或模型权限后重试。' : message,
-          toolMessage: authFailure ? undefined : '图片能力调用失败，请根据现有信息继续处理或向用户说明。',
-          toolTraceSummary: '图片能力调用失败，已交回模型处理',
-        });
-      }
-      try {
-        const dataItems = Array.isArray(job.data?.data) ? job.data.data : [job.data];
-        const artifactsForJob = await materializeItems(dataItems, {
-          kind,
-          format: args.output_format,
-          signal,
-          staging,
-        });
-        results.push(...artifactsForJob);
-      } finally {
-        job.data = null;
-      }
+      jobs.push(job);
     }
+
+    const batchController = new AbortController();
+    let cancelledByParent = false;
+    let firstFailure = null;
+    const cancelBatch = reason => {
+      if (!batchController.signal.aborted) batchController.abort(reason);
+      for (const job of jobs) {
+        requestJobCancellation(job, {
+          message: '任务已停止',
+          code: 'AGENT_CANCELLED',
+          reason: 'agent',
+        });
+      }
+    };
+    const onParentAbort = () => {
+      cancelledByParent = true;
+      cancelBatch(abortError());
+    };
+    if (signal?.aborted) {
+      onParentAbort();
+      throw abortError();
+    }
+    signal?.addEventListener?.('abort', onParentAbort, { once: true });
+
+    const staging = createArtifactStaging();
+    const indexedResults = new Array(jobs.length);
+    const runJob = async index => {
+      const job = jobs[index];
+      try {
+        if (batchController.signal.aborted) throw batchController.signal.reason || abortError();
+        await withImageLimiter(
+          () => runImageJobImpl(job, {
+            notifyJob: null,
+            upstreamTimeoutMs: upstream.upstreamTimeoutMs,
+            requestTrace: null,
+            errorLog: null,
+          }),
+          {
+            signal: jobCancellationSignal(job),
+            imageLimiter,
+            upstreamLimiter,
+          },
+        );
+        if (batchController.signal.aborted) throw batchController.signal.reason || abortError();
+        if (job.status !== 'done') throw imageToolErrorFromJob(job);
+        try {
+          const dataItems = Array.isArray(job.data?.data) ? job.data.data : [job.data];
+          indexedResults[index] = await materializeItems(dataItems, {
+            kind,
+            format: args.output_format,
+            signal: batchController.signal,
+            staging,
+          });
+        } finally {
+          job.data = null;
+        }
+      } catch (error) {
+        if (!batchController.signal.aborted) {
+          const failure = error?.name === 'AbortError' || error?.code === 'AGENT_CANCELLED'
+            ? abortError()
+            : error;
+          firstFailure = failure;
+          cancelBatch(failure);
+          throw failure;
+        }
+        throw error;
+      }
+    };
+    let settled;
+    try {
+      settled = await Promise.allSettled(jobs.map((_, index) => runJob(index)));
+    } finally {
+      signal?.removeEventListener?.('abort', onParentAbort);
+    }
+    if (signal?.aborted || cancelledByParent) throw abortError();
+    if (firstFailure) throw firstFailure;
+    const rejected = settled.find(item => item.status === 'rejected');
+    if (rejected) throw rejected.reason;
+
+    // Completion order may differ from request order; restore it before the
+    // single delivery commit so the trace and tool output stay deterministic.
+    const results = indexedResults.flat();
+    const stagedById = new Map(staging.artifacts.map(item => [item.id, item]));
+    staging.artifacts = results.map(item => stagedById.get(item.id)).filter(Boolean);
     commitArtifactStaging(staging);
     return results;
   }
@@ -868,6 +938,10 @@ function createImageToolAdapter({
           capability: 'image',
           label,
           summary,
+          requestedCount: validated.count,
+          requestedTotal: validated.task_count,
+          generatedCount: generatedThisCall,
+          taskLimit: MAX_IMAGE_ARTIFACTS,
         },
       };
     } catch (error) {

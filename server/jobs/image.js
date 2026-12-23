@@ -1,7 +1,7 @@
 const { sendJson } = require('../http/response');
 const { makeJobId, getJobIdFromUrl, publicJob, extractProxyRequest, createUpstreamFetch, readUpstreamText, safeParseJson, respondJobError, normalizeUpstreamErrorMessage } = require('./common');
 const { safeLog } = require('../logging/safe-log');
-const { limiter, withLimiter } = require('../concurrency');
+const { imageLimiter: defaultImageLimiter, withImageLimiter } = require('../concurrency');
 const executionProtocolValidator = require('../validators/dispatch-contract.validator');
 const {
   executionConsumedError,
@@ -404,7 +404,7 @@ async function runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, er
   return job;
 }
 
-function createImageJobHandlers({ imageJobs, notifyJob, syncJob = null, loadJob = null, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null }) {
+function createImageJobHandlers({ imageJobs, notifyJob, syncJob = null, loadJob = null, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null, imageLimiter = defaultImageLimiter, upstreamLimiter }) {
   async function startImageJob(req, res) {
     const extracted = await extractProxyRequest(req, res);
     if (!extracted) return;
@@ -505,10 +505,9 @@ function createImageJobHandlers({ imageJobs, notifyJob, syncJob = null, loadJob 
       }
       job.parentTraceId = req._traceId || '';
       job.rootTraceId = req._rootTraceId || '';
-      withLimiter(
-        limiter,
+      withImageLimiter(
         () => runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, errorLog }),
-        { signal: jobCancellationSignal(job) },
+        { signal: jobCancellationSignal(job), imageLimiter, upstreamLimiter },
       ).catch(err => {
         if (failJobIfRunning(job, err)) notifyJob?.(job);
       }).finally(async () => {

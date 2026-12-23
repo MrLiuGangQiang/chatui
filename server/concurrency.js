@@ -70,7 +70,15 @@ class ConcurrencyLimiter {
 
 const MAX_UPSTREAM_CONCURRENCY = Number(process.env.MAX_UPSTREAM_CONCURRENCY || 30);
 const MAX_UPSTREAM_QUEUE = Number(process.env.MAX_UPSTREAM_QUEUE || 100);
+const DEFAULT_IMAGE_CONCURRENCY = 4;
+const MAX_IMAGE_CONCURRENCY = (() => {
+  const raw = process.env.CHATUI_IMAGE_CONCURRENCY || process.env.MAX_IMAGE_CONCURRENCY;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_IMAGE_CONCURRENCY;
+})();
 const limiter = new ConcurrencyLimiter(MAX_UPSTREAM_CONCURRENCY, { maxQueue: MAX_UPSTREAM_QUEUE });
+// Image fan-out has its own cap while still sharing the global upstream gate.
+const sharedImageLimiter = new ConcurrencyLimiter(MAX_IMAGE_CONCURRENCY, { maxQueue: MAX_UPSTREAM_QUEUE });
 
 async function withLimiter(currentLimiter, fn, { signal = null } = {}) {
   await currentLimiter.acquire({ signal });
@@ -82,4 +90,24 @@ async function withLimiter(currentLimiter, fn, { signal = null } = {}) {
   }
 }
 
-module.exports = { limiter, withLimiter, ConcurrencyLimiter, abortErrorForSignal };
+async function withImageLimiter(fn, {
+  signal = null,
+  imageLimiter = sharedImageLimiter,
+  upstreamLimiter = limiter,
+} = {}) {
+  return withLimiter(imageLimiter, () => (
+    upstreamLimiter
+      ? withLimiter(upstreamLimiter, fn, { signal })
+      : fn()
+  ), { signal });
+}
+
+module.exports = {
+  limiter,
+  imageLimiter: sharedImageLimiter,
+  withLimiter,
+  withImageLimiter,
+  DEFAULT_IMAGE_CONCURRENCY,
+  ConcurrencyLimiter,
+  abortErrorForSignal,
+};

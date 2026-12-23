@@ -1601,7 +1601,7 @@ async function testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLi
       if (turn === 1) {
         return {
           text: '',
-          functionCalls: [{ callId: 'img_ok', name: 'image_generate', arguments: '{"prompt":"画猫","count":3}' }],
+          functionCalls: [{ callId: 'img_ok', name: 'image_generate', arguments: '{"prompt":"画猫","count":3,"task_count":20}' }],
           streamedText: false,
         };
       }
@@ -1616,6 +1616,8 @@ async function testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLi
             capability: 'image',
             label: '生成图片（本次 3 张）',
             summary: '本次生成 3 张，任务累计已生成 3 / 16 张',
+            requestedCount: 3,
+            generatedCount: 3,
           },
         };
       },
@@ -1629,7 +1631,15 @@ async function testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLi
   const runningStep = runningTrace.steps.find(step => step.id === 'tool-img_ok');
   assert.strictEqual(runningStep.capability, 'image');
   assert.strictEqual(runningStep.label, '生成图片（本次 3 张）');
+  assert.strictEqual(runningStep.requestedCount, 3);
+  assert.strictEqual(runningStep.requestedTotal, 16);
+  assert.strictEqual(runningStep.taskLimit, 16);
   assert.strictEqual(runningStep.summary, '正在生成 3 张图片');
+  const finishedStep = success.trace.steps.find(step => step.id === 'tool-img_ok');
+  assert.strictEqual(finishedStep.requestedCount, 3);
+  assert.strictEqual(finishedStep.requestedTotal, 16);
+  assert.strictEqual(finishedStep.generatedCount, 3);
+  assert.strictEqual(finishedStep.taskLimit, 16);
   const finished = events.find(event => event.type === 'tool_finished' && event.callId === 'img_ok');
   assert.strictEqual(finished.label, '生成图片（本次 3 张）');
 
@@ -1668,6 +1678,7 @@ async function testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLi
   const failedStep = limited.trace.steps.find(step => step.id === 'tool-img_limit');
   assert.strictEqual(failedStep.status, 'failed');
   assert.strictEqual(failedStep.label, '生成图片（本次 4 张）', 'limit failure must keep the per-call quantity label');
+  assert.strictEqual(failedStep.requestedCount, 4);
   assert.match(failedStep.summary, /16 \/ 16/);
   assert.ok(failedEvents.some(event => event.type === 'tool_failed'
     && event.callId === 'img_limit'

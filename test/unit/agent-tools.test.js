@@ -11,6 +11,8 @@ const {
   imageMimeForFormat,
   createImageToolAdapter,
 } = require('../../server/services/agent/tools/image.tool');
+const { ConcurrencyLimiter, DEFAULT_IMAGE_CONCURRENCY } = require('../../server/concurrency');
+const { jobCancellationSignal } = require('../../server/jobs/cancellation');
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const PNG_DATA_URL = `data:image/png;base64,${PNG_BASE64}`;
@@ -98,6 +100,24 @@ async function expectReject(promise, predicate, message) {
   assert.ok(error, message || 'expected rejection');
   if (predicate) assert.ok(predicate(error), `${message || 'rejection'}: got ${error.code || error.name || error.message}`);
   return error;
+}
+
+function makeDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function waitFor(predicate, message = 'condition not met', timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error(message);
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
 }
 
 function makeTools(prefix, count) {
@@ -721,8 +741,12 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
     assert.ok(descriptor.description.includes('过程说明中的数量与批次必须与实际调用一致'));
     assert.ok(descriptor.inputSchema.properties.count.description.includes('不得超过剩余额度'));
     assert.strictEqual(descriptor.inputSchema.properties.count.maximum, contract.AGENT_IMAGE_PER_CALL_MAX);
+    assert.ok(descriptor.description.includes('task_count'), 'image tool descriptions must identify the task total field');
+    assert.strictEqual(descriptor.inputSchema.properties.task_count.maximum, contract.AGENT_IMAGE_TASK_MAX);
+    assert.ok(descriptor.inputSchema.required.includes('task_count'),
+      'image tool schemas must request the task total so the waiting panel can show it immediately');
   }
-  const result = await adapter.execute({ name: 'image_generate', args: { prompt: '画一只猫', count: 2 } });
+  const result = await adapter.execute({ name: 'image_generate', args: { prompt: '画一只猫', count: 2, task_count: 16 } });
   assert.strictEqual(captured.length, 2);
   assert.ok(captured[0].job.payload.prompt.includes('画一只猫'));
   assert.ok(captured[0].job.payload.prompt.includes('水彩风格'));
@@ -738,6 +762,10 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
   assert.ok(!result.content.includes('http'));
   assert.ok(!JSON.stringify(result.display).includes(PNG_BASE64));
   assert.match(result.display.label, /本次 2 张/);
+  assert.strictEqual(result.display.requestedCount, 2);
+  assert.strictEqual(result.display.requestedTotal, 16);
+  assert.strictEqual(result.display.generatedCount, 2);
+  assert.strictEqual(result.display.taskLimit, 16);
   const output = JSON.parse(result.content);
   assert.strictEqual(output.generatedCount, 2);
   assert.strictEqual(output.taskGeneratedCount, 2);
@@ -817,6 +845,10 @@ async function testImageToolRejectsInvalidParametersResourcesAndProviderCapabili
   assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'target_1', mask_image_id: 'bad id!' }, 'edit_image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 123 }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', count: '2' }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
+  assert.strictEqual(validateImageRunArgs({ prompt: 'x', count: 2 }, 'image').task_count, 2,
+    'missing task_count must fall back to the per-call count');
+  assert.strictEqual(validateImageRunArgs({ prompt: 'x', count: 2, task_count: 20 }, 'image').task_count,
+    contract.AGENT_IMAGE_TASK_MAX, 'task totals at or above the cap must clamp to the task limit');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', quality: 'ultra' }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', unknown: true }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'a', reference_image_ids: ['a'] }, 'edit_image'), error => error.code === 'AGENT_RESOURCE_INVALID');
@@ -957,6 +989,127 @@ async function testImageLimitReturnsToModelInsteadOfFailingAgentJob() {
   assert.strictEqual(step.label, '生成图片（本次 4 张）');
   assert.match(step.summary, /已达单任务上限/);
   assert.match(result.text, /16 \/ 16/);
+}
+
+async function testImageToolRunsGenerationConcurrentlyUpToDefaultFour() {
+  assert.strictEqual(DEFAULT_IMAGE_CONCURRENCY, 4, 'image generation must default to four concurrent jobs');
+  const limiter = new ConcurrencyLimiter(4, { maxQueue: 10 });
+  const started = [];
+  const runs = new Map();
+  const committedBatches = [];
+  let active = 0;
+  let maxActive = 0;
+  const adapter = createImageToolAdapter({
+    request: makeRequest(),
+    resources: [],
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    imageLimiter: limiter,
+    upstreamLimiter: null,
+    onArtifactsReady: staged => committedBatches.push(staged),
+    runImageJobImpl: async job => {
+      const index = started.length;
+      started.push(job);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const gate = makeDeferred();
+      runs.set(job.id, { job, index, gate });
+      await gate.promise;
+      active -= 1;
+      return job;
+    },
+  });
+  const complete = ({ job, index, gate }) => {
+    const bytes = Buffer.concat([Buffer.from(PNG_BASE64, 'base64'), Buffer.alloc(index + 1, index + 1)]);
+    job.status = 'done';
+    job.data = { data: [{ b64_json: bytes.toString('base64') }] };
+    gate.resolve();
+  };
+
+  const execution = adapter.execute({
+    name: 'image_generate',
+    args: { prompt: 'concurrent four images', count: 4, task_count: 4 },
+  });
+  await waitFor(() => started.length === 4, 'all four image jobs must start concurrently');
+  assert.strictEqual(maxActive, 4);
+  assert.strictEqual(runs.size, 4);
+  for (const entry of [...runs.values()].reverse()) complete(entry);
+
+  const result = await execution;
+  const baseLength = Buffer.from(PNG_BASE64, 'base64').length;
+  assert.deepStrictEqual(
+    result.artifacts.map(item => item.byteLength),
+    [baseLength + 1, baseLength + 2, baseLength + 3, baseLength + 4],
+    'concurrent image results must preserve request order',
+  );
+  assert.strictEqual(committedBatches.length, 1, 'the whole concurrent call must commit exactly once');
+  assert.deepStrictEqual(
+    committedBatches[0].map(item => item.byteLength),
+    [baseLength + 1, baseLength + 2, baseLength + 3, baseLength + 4],
+    'delivered artifacts must use the same stable order as the tool result',
+  );
+  assert.strictEqual(limiter.active, 0);
+  assert.strictEqual(limiter.pending, 0);
+}
+
+async function testImageToolConcurrentFailureCancelsSiblingsWithoutPartialCommit() {
+  const limiter = new ConcurrencyLimiter(4, { maxQueue: 10 });
+  const started = [];
+  const gates = new Map();
+  const artifacts = [];
+  const delivered = [];
+  let active = 0;
+  const adapter = createImageToolAdapter({
+    request: makeRequest(),
+    resources: [],
+    artifacts,
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    imageLimiter: limiter,
+    upstreamLimiter: null,
+    onArtifactsReady: staged => delivered.push(...staged),
+    runImageJobImpl: async job => {
+      started.push(job);
+      active += 1;
+      const gate = makeDeferred();
+      gates.set(job.id, gate);
+      jobCancellationSignal(job).addEventListener('abort', () => {
+        job.status = 'error';
+        job.error = 'stopped';
+        job.updatedAt = Date.now();
+        gate.resolve();
+      }, { once: true });
+      await gate.promise;
+      active -= 1;
+      return job;
+    },
+  });
+
+  const execution = adapter.execute({
+    name: 'image_generate',
+    args: { prompt: 'cancel siblings on failure', count: 4, task_count: 4 },
+  });
+  await waitFor(() => started.length === 4, 'four image jobs must start concurrently');
+  const failed = started[0];
+  failed.status = 'error';
+  failed.error = 'upstream generation failed';
+  failed.errorCode = 'AGENT_IMAGE_FAILED';
+  failed.errorStatus = 502;
+  gates.get(failed.id).resolve();
+
+  await expectReject(execution, error => {
+    assert.strictEqual(error.code, 'AGENT_IMAGE_FAILED');
+    assert.match(error.message, /upstream generation failed/);
+    assert.strictEqual(error.fatal, false);
+    return true;
+  });
+  assert.strictEqual(started.length, 4, 'a sibling failure must not dispatch any additional image jobs');
+  assert.strictEqual(active, 0);
+  assert.ok(started.slice(1).every(job => job.status === 'error' && job.error === 'stopped'),
+    'running siblings must be cancelled when one concurrent image fails');
+  assert.strictEqual(limiter.active, 0);
+  assert.strictEqual(limiter.pending, 0);
+  assert.strictEqual(delivered.length, 0, 'partial concurrent results must never be delivered');
+  assert.strictEqual(artifacts.length, 0, 'partial concurrent results must not consume task budget');
 }
 
 function testImageMimeDetectionUsesMagicBytesAndRejectsInvalidOrGuessedInput() {
@@ -1209,5 +1362,7 @@ module.exports = [
   testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities,
   testImageToolReportsTaskLimitAndStopsBeforeExceedingIt,
   testImageLimitReturnsToModelInsteadOfFailingAgentJob,
+  testImageToolRunsGenerationConcurrentlyUpToDefaultFour,
+  testImageToolConcurrentFailureCancelsSiblingsWithoutPartialCommit,
   testImageMimeDetectionUsesMagicBytesAndRejectsInvalidOrGuessedInput,
 ];

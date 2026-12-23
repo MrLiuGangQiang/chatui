@@ -287,6 +287,7 @@ function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`用户未指定数量时设为 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`单个 Agent 任务累计最多 ${contract.AGENT_IMAGE_TASK_MAX} 张`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('每次调用生成或编辑了多少张'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('task_count'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`已生成 X / ${contract.AGENT_IMAGE_TASK_MAX} 张`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`该上限从第一次调用前就生效（第 1 轮按已生成 0 / ${contract.AGENT_IMAGE_TASK_MAX} 张`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张`));

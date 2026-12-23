@@ -41,32 +41,21 @@ function renderImageSet(count, options = {}) {
   });
 }
 
-function testAgentImageProgressShowsGeneratedCountAndLimitState() {
-  const partialHtml = renderImageSet(8, { taskLimit: 16 });
-  const partialDom = new JSDOM(`<main>${partialHtml}</main>`, { virtualConsole: new VirtualConsole() });
-  try {
-    const progress = partialDom.window.document.querySelector('.image-task-progress');
-    assert.ok(progress, 'Agent image results with a task limit must render a budget hint');
-    assert.strictEqual(progress.dataset.generatedCount, '8');
-    assert.strictEqual(progress.dataset.imageLimit, '16');
-    assert.match(progress.textContent, /已生成\s*8\s*\/\s*16\s*张/);
-    assert.match(progress.textContent, /单任务上限\s*16\s*张/);
-    assert.strictEqual(progress.classList.contains('is-limit'), false);
-  } finally {
-    partialDom.window.close();
-  }
-
-  const fullHtml = renderImageSet(16, { taskLimit: 16 });
-  const fullDom = new JSDOM(`<main>${fullHtml}</main>`, { virtualConsole: new VirtualConsole() });
-  try {
-    const progress = fullDom.window.document.querySelector('.image-task-progress');
-    assert.ok(progress);
-    assert.ok(progress.classList.contains('is-limit'), 'the budget hint must switch to the reached state at 16/16');
-    assert.match(progress.textContent, /已生成\s*16\s*\/\s*16\s*张/);
-    assert.match(progress.textContent, /已达到单任务上限/);
-    assert.match(progress.textContent, /新建一条消息继续生成/);
-  } finally {
-    fullDom.window.close();
+function testAgentImageResultsDoNotRenderTaskLimitInCompletedMessages() {
+  for (const count of [8, 16]) {
+    const html = renderImageSet(count, { taskLimit: 16 });
+    const dom = new JSDOM(`<main>${html}</main>`, { virtualConsole: new VirtualConsole() });
+    try {
+      const document = dom.window.document;
+      assert.strictEqual(document.querySelectorAll('img.generated-thumb').length, count,
+        `completed messages must still render all ${count} generated images`);
+      assert.strictEqual(document.querySelector('.image-task-progress'), null,
+        'the task-limit progress bar belongs in the waiting timeline, not the completed message');
+      assert.ok(!/单任务上限|已生成\s*\d+\s*\/\s*16\s*张/.test(document.body.textContent),
+        'completed image messages must not repeat the task-limit hint');
+    } finally {
+      dom.window.close();
+    }
   }
 
   const plainHtml = renderImageSet(1);
@@ -120,7 +109,7 @@ function testStableImageBoxKeepsGeneratedHeightUniform() {
 }
 
 module.exports = [
-  testAgentImageProgressShowsGeneratedCountAndLimitState,
+  testAgentImageResultsDoNotRenderTaskLimitInCompletedMessages,
   testGeneratedImageGridUsesUniformHeightAndAdaptiveWidth,
   testStableImageBoxKeepsGeneratedHeightUniform,
 ];

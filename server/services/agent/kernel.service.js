@@ -683,6 +683,13 @@ async function runAgentKernel({
     const count = rawCount === undefined
       ? contract.AGENT_IMAGE_PER_CALL_DEFAULT
       : (Number.isInteger(rawCount) && rawCount > 0 ? rawCount : null);
+    const rawTaskCount = item?.args?.task_count;
+    const taskCountNumber = Number(rawTaskCount);
+    const hasTaskCount = rawTaskCount !== undefined && rawTaskCount !== null && rawTaskCount !== '';
+    const requestedTotal = hasTaskCount && Number.isSafeInteger(taskCountNumber) && taskCountNumber > 0
+      ? Math.min(contract.AGENT_IMAGE_TASK_MAX, taskCountNumber)
+      : count;
+    const taskLimit = requestedTotal !== null ? contract.AGENT_IMAGE_TASK_MAX : null;
     return {
       capability: 'image',
       toolName: item.name,
@@ -690,6 +697,9 @@ async function runAgentKernel({
       summary: count === null
         ? `正在调用能力：${baseLabel}`
         : `${isEdit ? '正在编辑' : '正在生成'} ${count} 张图片`,
+      ...(count !== null ? { requestedCount: count } : {}),
+      ...(requestedTotal !== null ? { requestedTotal } : {}),
+      ...(taskLimit !== null ? { taskLimit } : {}),
     };
   };
   const reportTool = (item, status, summary, display = {}) => {
@@ -699,6 +709,19 @@ async function runAgentKernel({
     }
     const resolvedDisplay = item.traceDisplay || {};
     const label = String(resolvedDisplay.label || descriptor.title).trim().slice(0, 120) || descriptor.title;
+    const requestedRaw = Number(resolvedDisplay.requestedCount);
+    const requestedCount = Number.isSafeInteger(requestedRaw) && requestedRaw > 0 ? requestedRaw : 0;
+    const requestedTotalRaw = Number(resolvedDisplay.requestedTotal);
+    const requestedTotal = Number.isSafeInteger(requestedTotalRaw) && requestedTotalRaw > 0
+      ? Math.min(contract.AGENT_IMAGE_TASK_MAX, requestedTotalRaw)
+      : 0;
+    const taskLimitRaw = Number(resolvedDisplay.taskLimit);
+    const taskLimit = Number.isSafeInteger(taskLimitRaw) && taskLimitRaw > 0 ? taskLimitRaw : 0;
+    const hasGeneratedCount = resolvedDisplay.generatedCount !== undefined
+      && resolvedDisplay.generatedCount !== null
+      && resolvedDisplay.generatedCount !== '';
+    const generatedRaw = hasGeneratedCount ? Number(resolvedDisplay.generatedCount) : NaN;
+    const generatedCount = Number.isSafeInteger(generatedRaw) && generatedRaw >= 0 ? generatedRaw : null;
     const fields = {
       status,
       label,
@@ -706,6 +729,10 @@ async function runAgentKernel({
       serverName: resolvedDisplay.serverName || descriptor.serverName,
       toolName: resolvedDisplay.toolName || descriptor.toolName,
       summary: summary || resolvedDisplay.summary || `已完成能力调用：${label}`,
+      ...(requestedCount ? { requestedCount } : {}),
+      ...(requestedTotal ? { requestedTotal } : {}),
+      ...(generatedCount !== null ? { generatedCount } : {}),
+      ...(taskLimit ? { taskLimit } : {}),
     };
     upsertStep({ id: stepId, stage: descriptor.stage, ...fields });
     publishTrace();

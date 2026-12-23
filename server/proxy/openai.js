@@ -2,7 +2,7 @@ const { SECURITY_HEADERS, send, sendError } = require('../http/response');
 const { performance } = require('perf_hooks');
 const { StringDecoder } = require('string_decoder');
 const { extractProxyRequest, createUpstreamFetch, readUpstreamText } = require('../jobs/common');
-const { limiter } = require('../concurrency');
+const { limiter, imageLimiter } = require('../concurrency');
 const { safeLog } = require('../logging/safe-log');
 const {
   extractImageEditFiles,
@@ -84,6 +84,7 @@ function createOpenAiProxy({ chatJobs, makeChatJob, notifyJob, updateChatJobFrom
   let upstreamCleanup = null;
   let upstreamTouch = null;
   let limiterAcquired = false;
+  let imageLimiterAcquired = false;
   let traceSpan = null;
   let upstreamStatus = 0;
   let traceContentType = '';
@@ -91,6 +92,11 @@ function createOpenAiProxy({ chatJobs, makeChatJob, notifyJob, updateChatJobFrom
   if (!extracted) return;
   const { body, baseUrl, apiKey, extraHeaders } = extracted;
   try {
+    const imageGenerationPath = /^\/(?:images\/(?:generations|edits)|openai\/image_edit)\/?$/.test(targetPath);
+    if (imageGenerationPath) {
+      await imageLimiter.acquire();
+      imageLimiterAcquired = true;
+    }
     await limiter.acquire();
     limiterAcquired = true;
     const payload = body.payload || {};
@@ -280,6 +286,7 @@ function createOpenAiProxy({ chatJobs, makeChatJob, notifyJob, updateChatJobFrom
   } finally {
     upstreamCleanup?.();
     if (limiterAcquired) limiter.release();
+    if (imageLimiterAcquired) imageLimiter.release();
   }
 }
 

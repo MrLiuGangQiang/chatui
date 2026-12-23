@@ -141,7 +141,7 @@ async function testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePrev
   assert.strictEqual(persisted.taskLineage.entries.length, 2);
 }
 
-async function testAgentImageTaskLimitSurvivesStorageAndCanonicalRendering() {
+async function testAgentImageTaskLimitMetadataSurvivesWithoutCompletedMessageProgress() {
   const deps = imageResultDeps();
   const rendered = await imageResultWorkflow.imageResultToHtml({
     kind: 'image',
@@ -155,7 +155,10 @@ async function testAgentImageTaskLimitSurvivesStorageAndCanonicalRendering() {
     imageTaskLimit: contract.AGENT_IMAGE_TASK_MAX,
   }, deps);
   assert.strictEqual(rendered.imageContext.imageTaskLimit, contract.AGENT_IMAGE_TASK_MAX);
-  assert.match(rendered.html, /已生成\s*2\s*\/\s*16\s*张/);
+  assert.ok(!rendered.html.includes('image-task-progress'),
+    'completed messages must not render a separate task-limit progress bar');
+  assert.ok(!/单任务上限|已生成\s*2\s*\/\s*16\s*张/.test(rendered.html),
+    'completed image messages must not repeat the task-limit hint');
 
   const persisted = coreAttachments.normalizeImageContextForStorage(
     contextWorkflow().normalizeImageContextForStorage(rendered.imageContext),
@@ -169,8 +172,10 @@ async function testAgentImageTaskLimitSurvivesStorageAndCanonicalRendering() {
   const restored = JSON.parse(canonical.imageContext);
   assert.strictEqual(restored.imageTaskLimit, contract.AGENT_IMAGE_TASK_MAX);
   const restoredHtml = imageResultWorkflow.renderImageResultContext(restored, {}, deps);
-  assert.match(restoredHtml, /已生成\s*2\s*\/\s*16\s*张/);
-  assert.match(restoredHtml, /单任务上限\s*16\s*张/);
+  assert.ok(!restoredHtml.includes('image-task-progress'),
+    'restored history must not reintroduce the task-limit progress bar');
+  assert.ok(!/单任务上限|已生成\s*2\s*\/\s*16\s*张/.test(restoredHtml),
+    'restored completed messages must not repeat the task-limit hint');
 }
 
 async function testCorruptTaskStateFailsAtEveryPersistenceBoundary() {
@@ -188,6 +193,6 @@ async function testCorruptTaskStateFailsAtEveryPersistenceBoundary() {
 module.exports = [
   testTaskStateSurvivesGenerationStorageAndResultLineage,
   testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePreviousTask,
-  testAgentImageTaskLimitSurvivesStorageAndCanonicalRendering,
+  testAgentImageTaskLimitMetadataSurvivesWithoutCompletedMessageProgress,
   testCorruptTaskStateFailsAtEveryPersistenceBoundary,
 ];

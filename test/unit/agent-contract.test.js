@@ -303,7 +303,52 @@ function testAgentContractPreservesLiveSearchTraceStreams() {
   assert.strictEqual(trace.steps[0].liveReasoning, step.liveReasoning);
 }
 
+function testAgentContractPreservesImageTraceCounts() {
+  const step = contract.normalizeTraceStep({
+    id: 'tool-image',
+    stage: 'execute_capability',
+    status: 'completed',
+    capability: 'image',
+    summary: '本次生成 2 张',
+    requestedCount: 2,
+    requestedTotal: 16,
+    generatedCount: 2,
+    taskLimit: 16,
+  });
+  assert.strictEqual(step.requestedCount, 2);
+  assert.strictEqual(step.requestedTotal, 16);
+  assert.strictEqual(step.generatedCount, 2);
+  assert.strictEqual(step.taskLimit, 16);
+  const running = contract.upsertAgentTraceStep(
+    { schema_version: 'agent_trace.v1', status: 'running', title: '处理中', steps: [step] },
+    {
+      id: 'tool-image-next',
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'image',
+      summary: '正在生成 1 张图片',
+      requestedCount: 1,
+    },
+  );
+  assert.strictEqual(running.steps[1].requestedCount, 1);
+  const invalid = contract.normalizeTraceStep({
+    stage: 'execute_capability',
+    status: 'completed',
+    capability: 'image',
+    summary: '无效数量',
+    requestedCount: 0,
+    requestedTotal: 0,
+    generatedCount: -1,
+    taskLimit: -1,
+  });
+  assert.strictEqual(Object.hasOwn(invalid, 'requestedCount'), false);
+  assert.strictEqual(Object.hasOwn(invalid, 'requestedTotal'), false);
+  assert.strictEqual(Object.hasOwn(invalid, 'generatedCount'), false);
+  assert.strictEqual(Object.hasOwn(invalid, 'taskLimit'), false);
+}
+
 module.exports = [
+  testAgentContractPreservesImageTraceCounts,
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
   testAgentContractSupportsBackendDefaultMcpSelection,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,

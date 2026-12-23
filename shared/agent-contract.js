@@ -118,6 +118,13 @@
       : raw;
   }
 
+  function normalizeTraceCount(value, { allowZero = false } = {}) {
+    if (value === undefined || value === null || value === '') return null;
+    const numeric = Number(value);
+    if (!Number.isSafeInteger(numeric) || numeric < (allowZero ? 0 : 1)) return null;
+    return Math.min(100000, numeric);
+  }
+
   function createHistoryResourceMarker(resourceId = '') {
     const id = stringValue(resourceId);
     return id && HISTORY_RESOURCE_ID_PATTERN.test(id)
@@ -647,6 +654,10 @@
     const status = normalizeStatus(step.status) || 'completed';
     const capability = normalizeCapability(step.capability);
     const label = stringValue(step.label, AGENT_MAX_EVENT_TEXT);
+    const requestedCount = normalizeTraceCount(step.requestedCount);
+    const requestedTotal = normalizeTraceCount(step.requestedTotal);
+    const generatedCount = normalizeTraceCount(step.generatedCount, { allowZero: true });
+    const taskLimit = normalizeTraceCount(step.taskLimit);
     const serverName = stringValue(step.serverName, 120);
     const toolName = stringValue(step.toolName, 120);
     const decision = stringValue(step.decision, AGENT_MAX_EVENT_TEXT);
@@ -666,6 +677,10 @@
       summary,
       ...(capability ? { capability } : {}),
       ...(label ? { label } : {}),
+      ...(requestedCount !== null ? { requestedCount } : {}),
+      ...(requestedTotal !== null ? { requestedTotal } : {}),
+      ...(generatedCount !== null ? { generatedCount } : {}),
+      ...(taskLimit !== null ? { taskLimit } : {}),
       ...(serverName ? { serverName } : {}),
       ...(toolName ? { toolName } : {}),
       ...(decision ? { decision } : {}),

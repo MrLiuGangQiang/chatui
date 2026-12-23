@@ -1,4 +1,17 @@
 # syntax=docker/dockerfile:1.7
+
+FROM node:22-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+# sql.js ships browser/debug/asm bundles, but the server only loads sql-wasm.js and sql-wasm.wasm.
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund \
+    && cp node_modules/sql.js/dist/sql-wasm.js /tmp/sql-wasm.js \
+    && cp node_modules/sql.js/dist/sql-wasm.wasm /tmp/sql-wasm.wasm \
+    && rm -rf node_modules/sql.js/dist \
+    && mkdir -p node_modules/sql.js/dist \
+    && mv /tmp/sql-wasm.js /tmp/sql-wasm.wasm node_modules/sql.js/dist/
+
 FROM node:22-alpine
 
 ARG CHATUI_VERSION=0.0.0
@@ -30,8 +43,7 @@ ENV NODE_ENV=production \
     PATH=/usr/local/bin:/usr/bin:/bin
 
 COPY version.json package.json package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
+COPY --from=deps /app/node_modules ./node_modules
 COPY server.js index.html app.js styles.css favicon.svg ./
 COPY config ./config
 COPY styles ./styles

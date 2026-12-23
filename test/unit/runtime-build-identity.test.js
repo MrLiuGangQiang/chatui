@@ -141,7 +141,26 @@ function testReleaseWorkflowsVerifyThenPromoteOneDigest() {
   assert.match(preview, /release preview requires a clean committed worktree/);
 }
 
+function testReleaseImageReusesCacheAndPrunesUnusedSqlJsBundles() {
+  const root = path.resolve(__dirname, '../..');
+  const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');
+  const release = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+
+  assert.match(release, /cache-from: \|\s+type=gha,scope=chatui-ci\s+type=gha,scope=\$\{\{ env\.IMAGE_NAME \}\}/,
+    'release builds must reuse the exact candidate cache populated by main CI');
+  assert.ok(release.includes('cache-to: type=gha,scope=${{ env.IMAGE_NAME }},mode=max,ignore-error=true'),
+    'release builds must persist cache without making cache export a release blocker');
+  assert.match(dockerfile, /FROM node:22-alpine AS deps/,
+    'dependency installation must stay in a discarding build stage');
+  assert.match(dockerfile, /COPY --from=deps \/app\/node_modules \.\/node_modules/);
+  assert.ok(dockerfile.includes('cp node_modules/sql.js/dist/sql-wasm.js /tmp/sql-wasm.js'));
+  assert.ok(dockerfile.includes('cp node_modules/sql.js/dist/sql-wasm.wasm /tmp/sql-wasm.wasm'));
+  assert.ok(dockerfile.includes('rm -rf node_modules/sql.js/dist'),
+    'final image must not upload unused sql.js browser/debug/asm bundles');
+}
+
 module.exports = [
+  testReleaseImageReusesCacheAndPrunesUnusedSqlJsBundles,
   testRuntimeSourceRevisionTracksExactlyDockerRuntimeCode,
   testInjectedImageIdentityFailsClosedOnSourceMismatch,
   testReleaseWorkflowsVerifyThenPromoteOneDigest,

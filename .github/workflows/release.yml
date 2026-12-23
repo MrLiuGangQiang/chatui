@@ -140,7 +140,10 @@ jobs:
             CHATUI_VERSION=${{ needs.validate.outputs.semver }}
             CHATUI_BUILD_SHA=${{ needs.validate.outputs.git_sha }}
             CHATUI_SOURCE_REVISION=${{ needs.validate.outputs.source_revision }}
-          cache-from: type=gha,scope=${{ env.IMAGE_NAME }}
+          cache-from: |
+            type=gha,scope=chatui-ci
+            type=gha,scope=${{ env.IMAGE_NAME }}
+          cache-to: type=gha,scope=${{ env.IMAGE_NAME }},mode=max,ignore-error=true
 
   verify-acr-candidate:
     name: Verify ACR candidate runtime

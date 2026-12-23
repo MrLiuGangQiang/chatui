@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const { JSDOM } = require('jsdom');
+const contract = require('../../shared/agent-contract');
 const agentWorkflow = require('../../client/app/agent-workflow');
 const formatting = require('../../client/app/formatting');
 const reasoningWorkflow = require('../../client/app/reasoning-workflow');
@@ -253,7 +254,6 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
         imageModel: 'gpt-image-1',
         imageSize: '1024x1024',
         imageStylePrompt: '水彩风格',
-        webSearchEnabled: true,
       }),
       getLatestUploadedImageContext: () => ({ attachments: [{ referenceId: 'history-1' }] }),
       restoreImageAttachmentsFromContext: async () => [{
@@ -262,6 +262,7 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
       pluginWorkflow: {
         ensureLoaded: async () => [],
         selectedToolIds: () => ['mcp-a:query_ticket', 'mcp-a:list_orders'],
+        webSearchEnabled: () => true,
       },
       pluginService: {
         clientTokens: storage => {
@@ -340,6 +341,7 @@ async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOv
         apiKey: 'test-api-key',
         chatModel: 'gpt-5',
         agentModel: 'agent-model',
+        searchModel: 'search-model',
         imageModel: 'gpt-image-1',
       }),
       getSessionChatModel: (sessionId, config) => {
@@ -356,9 +358,11 @@ async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOv
     currentUserMessageIndex: 0,
   });
   assert.strictEqual(prepared.agentModel, 'agent-model');
+  assert.strictEqual(prepared.searchModel, 'search-model');
   assert.deepStrictEqual(prepared.request.model, {
     chat: 'gpt-5',
     agent: 'agent-model',
+    search: 'search-model',
     image: 'gpt-image-1',
   });
 
@@ -372,6 +376,7 @@ async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOv
   assert.deepStrictEqual(overridden.request.model, {
     chat: 'gpt-5-mini',
     agent: 'gpt-5-mini',
+    search: 'search-model',
     image: 'gpt-image-1',
   });
 
@@ -743,6 +748,15 @@ async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAns
     assert.ok(liveCard, 'process narration must render inside an execution card');
     assert.ok(liveCard.querySelector('.agent-tool-progress'), 'the live execution card must not use the waiting-surface variant');
     assert.ok(liveCard.textContent.includes(firstNarration), 'process narration must stay inside the execution card');
+    const narrationRow = liveCard.querySelector('.intent-reasoning-step.has-progress');
+    assert.ok(narrationRow, 'narration must be owned by the understand step');
+    assert.strictEqual(narrationRow.querySelector('.intent-reasoning-step-title').textContent, '理解需求');
+    assert.strictEqual(narrationRow.querySelector('.intent-reasoning-progress-text').textContent, firstNarration);
+    assert.deepStrictEqual(
+      [...liveCard.querySelectorAll('.intent-reasoning-step-title')].map(node => node.textContent),
+      ['准备上下文', '理解需求'],
+      'nesting narration must not add or reorder timeline rows',
+    );
     assert.ok([...bubble.children].indexOf(liveCard) < [...bubble.children].indexOf(contentNode), 'the execution card must appear above the answer body');
     assert.ok([...bubble.children].indexOf(syntheticReasoning) < [...bubble.children].indexOf(liveCard), 'streaming reasoning must keep its original position before the execution card');
 
@@ -767,6 +781,15 @@ async function testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAns
       'progress-only narration updates must patch text instead of replacing the timeline DOM');
     assert.strictEqual(liveCard.querySelector('.intent-reasoning-progress-text'), stableProgressText,
       'the progress viewport must keep its identity and scroll position while narration streams');
+    const patchedNarrationRow = liveCard.querySelector('.intent-reasoning-step.has-progress');
+    assert.ok(patchedNarrationRow, 'patched narration must remain inside the understand step');
+    assert.strictEqual(patchedNarrationRow.querySelector('.intent-reasoning-step-title').textContent, '理解需求');
+    assert.strictEqual(patchedNarrationRow.querySelector('.intent-reasoning-progress-text'), stableProgressText);
+    assert.deepStrictEqual(
+      [...liveCard.querySelectorAll('.intent-reasoning-step-title')].map(node => node.textContent),
+      ['准备上下文', '理解需求', '查询订单'],
+      'streaming narration must not duplicate or drop timeline rows',
+    );
     assert.strictEqual(contentNode.textContent, '', 'second-round narration must not enter the message body');
 
     options.onUpdate(snapshot(secondToolTrace, ''));
@@ -1363,8 +1386,10 @@ async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextSt
   let resolveSecondRendered;
   const firstRendered = new Promise(resolve => { resolveFirstRendered = resolve; });
   const secondRendered = new Promise(resolve => { resolveSecondRendered = resolve; });
+  let renderOptions = null;
   const renderBase = fixture.deps.renderImageResultHtml;
-  fixture.deps.renderImageResultHtml = images => {
+  fixture.deps.renderImageResultHtml = (images, options = {}) => {
+    renderOptions = options;
     const html = renderBase(images);
     if (images.length === 1) resolveFirstRendered?.();
     if (images.length >= 2) resolveSecondRendered?.();
@@ -1392,9 +1417,12 @@ async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextSt
   const observed = {};
   fixture.deps.startAgentJob = async options => ({ ...baseJob, id: options.jobId });
   fixture.deps.waitJobEvent = async options => {
+    const initialTitle = bubble.querySelector('.agent-live-trace .intent-reasoning-title')?.textContent || '';
+    assert.strictEqual(initialTitle, '正在生成图片(0/16)', 'the waiting panel must show 0/16 before any image arrives');
     options.onUpdate({ ...baseJob, data: { ...baseJob.data, artifacts: [firstArtifact] } });
     await firstRendered;
     observed.cardAfterFirst = bubble.querySelector('.agent-live-trace');
+    observed.titleAfterFirst = bubble.querySelector('.agent-live-trace .intent-reasoning-title')?.textContent || '';
     observed.imageAfterFirst = contentNode.querySelector('img.generated-thumb');
     assert.ok(observed.cardAfterFirst?.querySelector('.agent-tool-progress'),
       'progress card must remain visible after the first image arrives');
@@ -1408,6 +1436,7 @@ async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextSt
     });
     await secondRendered;
     observed.cardAfterSecond = bubble.querySelector('.agent-live-trace');
+    observed.titleAfterSecond = bubble.querySelector('.agent-live-trace .intent-reasoning-title')?.textContent || '';
     observed.imagesAfterSecond = [...contentNode.querySelectorAll('img.generated-thumb')];
     assert.strictEqual(observed.cardAfterSecond, observed.cardAfterFirst,
       'the existing progress card must be updated in place while more images arrive');
@@ -1458,6 +1487,11 @@ async function testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextSt
   assert.strictEqual(result.ok, true);
   assert.strictEqual(result.images, 2);
   assert.strictEqual(observed.cardAfterText, null);
+  assert.strictEqual(observed.titleAfterFirst, '正在生成图片(1/16)',
+    'the waiting panel title must include the live generated-count progress');
+  assert.strictEqual(observed.titleAfterSecond, '正在生成图片(2/16)');
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(renderOptions || {}, 'taskLimit'), false,
+    'live Agent images must not render a separate progress bar outside the waiting panel');
 }
 
 async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
@@ -1485,6 +1519,19 @@ async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
     display: [liveItem],
   };
   const fixture = makeFixture({ session, liveItem, node });
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在生成图片',
+    steps: [{
+      id: 'tool-resume-image',
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'image',
+      label: '生成图片',
+      summary: '正在生成图片',
+    }],
+  };
   fixture.calls.persistedStorage.set(session.id, {
     id: liveItem.jobId,
     kind: 'agent',
@@ -1493,6 +1540,7 @@ async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
     displayItemId: liveItem.id,
     responseIndex: 1,
     submissionId: 'submit-resume-progress',
+    agentTrace: runningTrace,
     artifacts,
     images: artifacts.map((artifact, index) => ({
       artifactId: artifact.id,
@@ -1520,19 +1568,6 @@ async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
   fixture.deps.textThrottleMs = 0;
   let releaseJob;
   const jobGate = new Promise(resolve => { releaseJob = resolve; });
-  const runningTrace = {
-    schema_version: 'agent_trace.v1',
-    status: 'running',
-    title: '正在生成图片',
-    steps: [{
-      id: 'tool-resume-image',
-      stage: 'execute_capability',
-      status: 'running',
-      capability: 'image',
-      label: '生成图片',
-      summary: '正在生成图片',
-    }],
-  };
   const runningJob = {
     id: liveItem.jobId,
     status: 'running',
@@ -1562,12 +1597,15 @@ async function testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning() {
   const observed = {
     imagesBeforeServer: contentNode.querySelectorAll('img.generated-thumb').length,
     cardBeforeServer: bubble.querySelector('.agent-live-trace'),
+    titleBeforeServer: bubble.querySelector('.agent-live-trace .intent-reasoning-title')?.textContent || '',
     outputStarted: fixture.liveItem.outputStarted,
     datasetOutputStarted: node.dataset.outputStarted,
   };
   assert.strictEqual(observed.imagesBeforeServer, 2, 'restored snapshot images must render immediately');
   assert.ok(observed.cardBeforeServer?.querySelector('.agent-tool-progress'),
     'restored running image tasks must keep a visible progress card');
+  assert.strictEqual(observed.titleBeforeServer, '正在生成图片(2/16)',
+    'restored image counts must be reflected in the waiting panel title');
   assert.notStrictEqual(observed.outputStarted, true);
   assert.notStrictEqual(observed.datasetOutputStarted, '1');
 
@@ -1783,6 +1821,8 @@ async function testFinalizeArtifactCombinesAgentTextAndImage() {
 
   assert.strictEqual(result.images, 1);
   assert.ok(imageInput);
+  assert.strictEqual(imageInput.options.imageTaskLimit, contract.AGENT_IMAGE_TASK_MAX,
+    'completed Agent image results must persist the per-task image limit');
   assert.strictEqual(imageInput.result.images[0].src, 'indexeddb://agent-artifact-1');
   assert.strictEqual(imageInput.result.images[0].persistedSrc, 'indexeddb://agent-artifact-1');
   assert.ok(fixture.calls.displayUpdates.some(item => String(item.content || '').includes('generated-image-grid')), 'image must be rendered live as soon as it is delivered');
@@ -2946,12 +2986,49 @@ async function testResumeAgentJobPrefersNewerLiveTraceOverStaleSnapshot() {
   dom.window.close();
 }
 
+async function testBuildAgentRequestUsesGlobalWebSearchPreference() {
+  const build = async fixture => {
+    const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+    const prepared = await workflow.buildAgentRequest({
+      sessionId: fixture.session.id,
+      promptText: '搜索最新消息',
+      rawPromptText: '搜索最新消息',
+      currentUserMessageIndex: 0,
+      attachments: [],
+      responseIndex: 1,
+    });
+    return prepared.request;
+  };
+
+  const defaultFixture = makeFixture();
+  assert.strictEqual(
+    (await build(defaultFixture)).capabilities.webSearch,
+    true,
+    'web search must default on without an explicit global preference',
+  );
+
+  const disabledFixture = makeFixture({
+    deps: {
+      pluginWorkflow: {
+        ...defaultFixture.deps.pluginWorkflow,
+        webSearchEnabled: () => false,
+      },
+    },
+  });
+  assert.strictEqual(
+    (await build(disabledFixture)).capabilities.webSearch,
+    false,
+    'the global tools panel preference must control Agent web search',
+  );
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
   testAgentRequestDefersMcpDirectoryLoadingToBackend,
   testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride,
   testBuildAgentRequestKeepsMoreThanLegacyMcpLimits,
+  testBuildAgentRequestUsesGlobalWebSearchPreference,
   testBuildAgentRequestNormalizesBearerClientTokens,
   testBuildAgentMessagesTruncatesReplacementHistory,
   testRunAgentStreamsTraceAndCommitsFinalText,

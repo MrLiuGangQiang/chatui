@@ -125,11 +125,9 @@
               <button id="sessionImageStyleBtn" class="session-prompt-btn session-image-style-btn" type="button" title="会话生图样式提示词" aria-label="会话生图样式提示词">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17.5 9.5 12l3.2 3.2L16.5 11 20 14.5"/><path d="M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/><path d="M8.5 9.5h.01"/></svg>
               </button>
-              <button id="mcpConfigBtn" class="session-prompt-btn mcp-config-btn" type="button" title="MCP 配置" aria-label="MCP 配置" aria-haspopup="dialog" aria-controls="pluginPanel" aria-expanded="false">
-                <svg viewBox="0 0 180 180" fill="none" stroke="currentColor" stroke-width="11.0667" stroke-linecap="round" aria-hidden="true">
-                  <path d="M23.5996 85.2532L86.2021 22.6507C94.8457 14.0071 108.86 14.0071 117.503 22.6507C126.147 31.2942 126.147 45.3083 117.503 53.9519L70.2254 101.23"/>
-                  <path d="M70.8789 100.578L117.504 53.952C126.148 45.3083 140.163 45.3083 148.806 53.952L149.132 54.278C157.776 62.9216 157.776 76.9357 149.132 85.5792L92.5139 142.198C89.6327 145.079 89.6327 149.75 92.5139 152.631L104.14 164.257"/>
-                  <path d="M101.853 38.3013L55.553 84.6011C46.9094 93.2447 46.9094 107.258 55.553 115.902C64.1966 124.546 78.2106 124.546 86.8543 115.902L133.154 69.6025"/>
+              <button id="mcpConfigBtn" class="session-prompt-btn mcp-config-btn" type="button" title="工具" aria-label="工具" aria-haspopup="dialog" aria-controls="pluginPanel" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>
                 </svg>
                 <span id="mcpConfigCount" class="mcp-config-count" aria-hidden="true" hidden></span>
               </button>
@@ -322,22 +320,27 @@
       <header class="plugin-dialog-head">
         <div class="plugin-dialog-heading">
           <span class="plugin-dialog-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M12 3 4.5 7.2v8.6L12 20l7.5-4.2V7.2L12 3Z"/><path d="m4.8 7.4 7.2 4.2 7.2-4.2M12 11.6V20"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>
           </span>
           <div class="plugin-dialog-heading-copy">
-            <h2 id="pluginPanelTitle">MCP 与插件</h2>
-            <p id="pluginPanelDescription">管理你已配置的 MCP 连接与插件，选择需要启用的工具，为智能体扩展更多能力。</p>
+            <h2 id="pluginPanelTitle">工具</h2>
+            <p id="pluginPanelDescription">管理内置联网搜索、MCP 连接与插件，选择需要启用的全局工具，为智能体扩展更多能力。</p>
           </div>
         </div>
-        <button id="pluginPanelClose" class="plugin-dialog-close" type="button" aria-label="关闭 MCP 与插件">
+        <button id="pluginPanelClose" class="plugin-dialog-close" type="button" aria-label="关闭工具">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
         </button>
       </header>
       <div id="pluginNotice" class="plugin-notice" role="status" hidden></div>
       <div class="plugin-dialog-body">
         <div id="pluginListView" class="plugin-view">
-          <div class="plugin-list-head">
-            <h3 class="plugin-list-title">已配置的连接</h3>
+          <div class="plugin-list-head plugin-builtin-head">
+            <h3 class="plugin-list-title">内置工具</h3>
+            <span class="plugin-list-summary">全局生效 · 默认开启</span>
+          </div>
+          <div id="builtinToolList" class="plugin-list plugin-builtin-list" aria-live="polite"></div>
+          <div class="plugin-list-head plugin-connections-head">
+            <h3 class="plugin-list-title">MCP 与插件</h3>
             <span id="pluginListSummary" class="plugin-list-summary" aria-live="polite"></span>
           </div>
           <div id="pluginList" class="plugin-list" aria-live="polite"></div>
@@ -450,6 +453,11 @@
             <div>
               <h3>连接信息</h3>
             </div>
+            <div class="backup-config-actions connection-backup-actions" aria-label="数据备份">
+              <button id="exportBackupBtn" type="button" class="backup-export-btn">导出备份</button>
+              <label for="importBackupFile" id="importBackupBtn" class="backup-import-btn backup-import-label">导入备份</label>
+              <input id="importBackupFile" class="backup-import-input" type="file" accept="application/json,.json" />
+            </div>
           </div>
           <label>
             <span>Endpoint Base URL</span>
@@ -476,11 +484,6 @@
               </div>
             </label>
           </form>
-          <div class="backup-config-actions connection-backup-actions" aria-label="数据备份">
-            <button id="exportBackupBtn" type="button" class="backup-export-btn">导出备份</button>
-            <label for="importBackupFile" id="importBackupBtn" class="backup-import-btn backup-import-label">导入备份</label>
-            <input id="importBackupFile" class="backup-import-input" type="file" accept="application/json,.json" />
-          </div>
           <p id="backupTransferStatus" class="backup-transfer-status" role="status" aria-live="polite"></p>
         </section>
 
@@ -506,12 +509,9 @@
                 <span>Agent 模型</span>
                 <select id="agentModel"></select>
               </label>
-              <label class="config-checkbox-field">
-                <span>联网搜索</span>
-                <span class="config-checkbox-row">
-                  <input id="webSearchEnabled" type="checkbox" />
-                  <span>允许 Agent 在需要时使用 web_search，默认关闭</span>
-                </span>
+              <label>
+                <span>搜索模型</span>
+                <select id="searchModel"></select>
               </label>
             </div>
             <div class="model-config-group image-model-group">
@@ -669,7 +669,7 @@
   <link rel="stylesheet" href="./styles/surfaces/usage-stats.css?v=2.0.1-non-modal-panels" />
   <link rel="stylesheet" href="./styles/presence.css?v=1.0.2-polished-card" />
   <link rel="stylesheet" href="./styles/surfaces/announcement.css?v=2.1.0-skin-control-points" />
-  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.15-session-action-icons" />
+  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.19-config-layout" />
   <link rel="stylesheet" href="./styles/calm-theme.css?v=1.2.13-original-thinking-order" />
   <link rel="stylesheet" href="./styles/surfaces/session-sidebar.css?v=1.0.0" />
   <link rel="stylesheet" href="./styles/skins/default/skin.css?v=1.2.0-sidebar-control-points" />

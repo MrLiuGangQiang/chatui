@@ -3,6 +3,7 @@
 const contract = require('../../../shared/agent-contract');
 const { createMcpToolAdapter } = require('./tools/mcp.tool');
 const { createImageToolAdapter } = require('./tools/image.tool');
+const { createWebSearchToolAdapter } = require('./tools/web-search.tool');
 
 function registryError(message, code = 'AGENT_TOOL_FAILED', statusCode = 502) {
   const error = new Error(String(message || '工具调用失败'));
@@ -25,29 +26,22 @@ function assertFunctionTools(tools = [], label = 'function tools') {
   return tools;
 }
 
-function assertProviderTools(tools = []) {
-  if (!Array.isArray(tools)) throw registryError('providerTools 必须是数组。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
-  const types = new Set();
-  for (const tool of tools) {
-    if (!tool || typeof tool !== 'object' || Array.isArray(tool) || String(tool.type || '') !== 'web_search') {
-      throw registryError('原生工具描述无效。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
-    }
-    if (types.has(tool.type)) throw registryError('原生工具名称重复。', 'AGENT_TOOL_DUPLICATE', 400);
-    types.add(tool.type);
-  }
-  return tools;
-}
-
 function createAgentToolRuntime({
   request = {},
   pluginService = null,
   resources = [],
   artifacts = [],
   upstream = {},
+  baseUrl = '',
   providerCapabilities = null,
+  webSearchCapability = null,
   onArtifactsReady = null,
+  upstreamFetch = null,
+  errorLog = null,
+  now = () => new Date(),
 } = {}) {
   if (!request) throw new TypeError('Agent request is required');
+  const resolvedBaseUrl = String(baseUrl || upstream?.baseUrl || '').trim();
   const mcpAdapter = createMcpToolAdapter({ pluginService, request });
   const imageAdapter = createImageToolAdapter({
     request,
@@ -57,17 +51,30 @@ function createAgentToolRuntime({
     providerCapabilities,
     onArtifactsReady,
   });
+  const webSearchAdapter = createWebSearchToolAdapter({
+    request,
+    upstream,
+    baseUrl: resolvedBaseUrl,
+    webSearchCapability,
+    upstreamFetch,
+    errorLog,
+    now,
+  });
 
   async function listTools() {
-    const imageTools = assertFunctionTools(imageAdapter.listTools(), '内置工具');
-    const providerTools = assertProviderTools(
-      request.capabilities?.webSearch === true ? [{ type: 'web_search' }] : [],
+    const builtinTools = assertFunctionTools(
+      [...imageAdapter.listTools(), ...webSearchAdapter.listTools()],
+      '内置工具',
     );
+    const providerTools = [];
     const mcpTools = assertFunctionTools(
-      await mcpAdapter.listTools({ reservedFunctionTools: imageTools, reservedProviderTools: providerTools }),
+      await mcpAdapter.listTools({
+        reservedFunctionTools: builtinTools,
+        reservedProviderTools: providerTools,
+      }),
       'MCP 工具',
     );
-    const functionTools = [...imageTools, ...mcpTools];
+    const functionTools = [...builtinTools, ...mcpTools];
     const names = new Set();
     for (const tool of functionTools) {
       if (names.has(tool.name)) {
@@ -103,6 +110,17 @@ function createAgentToolRuntime({
         name,
         args: call.args,
         signal: call.signal,
+        timeoutMs: call.timeoutMs,
+        request: call.request,
+        round: call.round,
+      });
+    }
+    if (name === contract.AGENT_TOOL_NAMES.webSearch) {
+      return webSearchAdapter.execute({
+        name,
+        args: call.args,
+        signal: call.signal,
+        timeoutMs: call.timeoutMs,
         request: call.request,
         round: call.round,
       });
@@ -113,8 +131,8 @@ function createAgentToolRuntime({
   return Object.freeze({
     listTools,
     execute,
-    adapters: Object.freeze({ mcp: mcpAdapter, image: imageAdapter }),
+    adapters: Object.freeze({ mcp: mcpAdapter, image: imageAdapter, webSearch: webSearchAdapter }),
   });
 }
 
-module.exports = { createAgentToolRuntime, registryError, assertFunctionTools, assertProviderTools };
+module.exports = { createAgentToolRuntime, registryError, assertFunctionTools };

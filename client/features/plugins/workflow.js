@@ -16,6 +16,7 @@
     const modal = deps.modal || byId('pluginModal');
     const panel = deps.panel || byId('pluginPanel');
     const overlay = modal || panel;
+    const builtinList = deps.builtinList || byId('builtinToolList');
     const list = deps.list || byId('pluginList');
     const close = deps.closeButton || byId('pluginPanelClose');
     const cancel = deps.cancelButton || byId('pluginPanelCancel');
@@ -51,6 +52,8 @@
     if (!service) {
       return Object.freeze({
         selectedToolIds: () => [],
+        webSearchEnabled: () => true,
+        setWebSearchEnabled: () => true,
         runPluginChat: async () => { throw new Error('插件服务未加载'); },
         initPanel: () => {},
         loadPlugins: async () => [],
@@ -71,6 +74,7 @@
     let returnFocus = null;
     let tokenDialogConnection = null;
     let tokenReturnFocus = null;
+    let webSearchFallbackEnabled = true;
     const AUTH_MODE_COPY = {
       server: {
         label: '服务端鉴权',
@@ -319,6 +323,11 @@
           'm15.5 7.5 3 3L22 7l-3-3',
           'm21 2-9.6 9.6',
         ],
+        globe: [
+          'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z',
+          'M3.5 9h17M3.5 15h17',
+          'M12 3c2.2 2.6 3.4 5.6 3.4 9s-1.2 6.4-3.4 9c-2.2-2.6-3.4-5.6-3.4-9S9.8 5.6 12 3Z',
+        ],
       }[name] || [];
       for (const d of pathData) {
         const path = documentRef.createElementNS(namespace, 'path');
@@ -371,22 +380,99 @@
         : defaultSelectedToolIds());
     }
 
+    function isWebSearchEnabled() {
+      if (service && typeof service.webSearchEnabled === 'function') {
+        try { return service.webSearchEnabled() !== false; } catch {}
+      }
+      return webSearchFallbackEnabled !== false;
+    }
+
+    function setWebSearchEnabled(enabled) {
+      const normalized = enabled !== false;
+      webSearchFallbackEnabled = normalized;
+      const hadFocus = documentRef?.activeElement?.matches?.('input[data-builtin-tool="web-search"]') === true;
+      if (service && typeof service.saveWebSearchEnabled === 'function') {
+        try { service.saveWebSearchEnabled(normalized); } catch {}
+      }
+      renderBuiltinTools();
+      updateChrome();
+      updateButton(selectedToolIds().length);
+      if (hadFocus) {
+        builtinList?.querySelector?.('input[data-builtin-tool="web-search"]')?.focus?.();
+      }
+      return normalized;
+    }
+
+    function renderBuiltinTools() {
+      if (!builtinList) return;
+      builtinList.replaceChildren();
+      const enabled = isWebSearchEnabled();
+      const row = element('article', 'plugin-row plugin-builtin-row');
+      row.dataset.builtinTool = 'web-search';
+      row.classList.toggle('is-disabled', !enabled);
+
+      const info = element('div', 'plugin-info');
+      const icon = element('span', 'plugin-icon plugin-icon-web-search');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.append(createIcon('globe'));
+      const copy = element('div', 'plugin-info-copy');
+      const nameRow = element('div', 'plugin-name-row');
+      nameRow.append(
+        element('h3', 'plugin-name', '联网搜索'),
+        element('span', 'plugin-auth-mode is-server', '内置'),
+      );
+      const meta = element('div', 'plugin-meta');
+      meta.append(
+        element('span', 'plugin-badge is-type', '全局'),
+        element('span', 'plugin-meta-divider'),
+        element('span', 'plugin-tool-count', '自动适配当前 Endpoint 与模型'),
+        element('span', 'plugin-meta-divider'),
+        element('span', `plugin-auth-status${enabled ? ' is-authorized' : ''}`, enabled ? '已开启' : '已关闭'),
+      );
+      copy.append(nameRow, meta);
+      info.append(icon, copy);
+
+      const actions = element('div', 'plugin-row-actions');
+      const switchLabel = element('label', 'plugin-switch');
+      switchLabel.title = `${enabled ? '关闭' : '开启'}联网搜索`;
+      const switchControl = element('span', 'plugin-switch-control');
+      const switchInput = element('input', 'plugin-switch-input');
+      switchInput.type = 'checkbox';
+      switchInput.setAttribute('role', 'switch');
+      switchInput.checked = enabled;
+      switchInput.dataset.builtinTool = 'web-search';
+      switchInput.setAttribute('aria-label', '是否启用联网搜索');
+      switchInput.addEventListener('change', () => setWebSearchEnabled(switchInput.checked));
+      const switchTrack = element('span', 'plugin-switch-track');
+      switchTrack.append(element('span', 'plugin-switch-thumb'));
+      switchControl.append(switchInput, switchTrack);
+      switchLabel.append(switchControl);
+      actions.append(switchLabel);
+
+      row.append(info, actions);
+      builtinList.append(row);
+    }
+
     function updateButton(count = 0) {
       if (!button) return;
       const selectedCount = Math.max(0, Number(count) || 0);
       const enabledCount = enabledConnectionCount();
+      const webSearchEnabled = isWebSearchEnabled();
+      const activeToolCount = enabledCount + (webSearchEnabled ? 1 : 0);
       if (countBadge) {
-        countBadge.hidden = enabledCount <= 0;
-        countBadge.textContent = enabledCount > 0 ? String(enabledCount) : '';
+        countBadge.hidden = activeToolCount <= 0;
+        countBadge.textContent = activeToolCount > 0 ? String(activeToolCount) : '';
         countBadge.setAttribute('aria-hidden', 'true');
       }
       button.dataset.mcpServiceCount = String(enabledCount);
-      const label = enabledCount > 0
-        ? `MCP 配置（已启用 ${enabledCount} 个 MCP 服务${selectedCount > 0 ? `，已选 ${selectedCount} 个工具` : ''}）`
-        : selectedCount > 0
-          ? `MCP 配置（已选 ${selectedCount} 个工具）`
-          : 'MCP 配置';
-      button.classList.toggle('has-tools', selectedCount > 0);
+      button.dataset.webSearchEnabled = webSearchEnabled ? 'true' : 'false';
+      button.dataset.toolCount = String(activeToolCount);
+      const details = [];
+      if (webSearchEnabled) details.push('联网搜索已开启');
+      if (enabledCount > 0) details.push(`已启用 ${enabledCount} 个 MCP 服务`);
+      if (selectedCount > 0) details.push(`已选 ${selectedCount} 个 MCP 工具`);
+      const label = details.length ? `工具（${details.join('，')}）` : '工具';
+      button.classList.toggle('has-tools', webSearchEnabled || selectedCount > 0);
       button.title = label;
       button.setAttribute('aria-label', label);
     }
@@ -403,11 +489,10 @@
       if (selectionSummary) {
         selectionSummary.replaceChildren();
         const count = draftSelected.size;
-        if (count > 0) {
-          selectionSummary.append('已选工具：', element('strong', '', String(count)), ' 个');
-        } else {
-          selectionSummary.textContent = '未选择工具，将保持普通对话';
-        }
+        const parts = [];
+        if (isWebSearchEnabled()) parts.push('联网搜索已开启');
+        if (count > 0) parts.push(`已选 MCP 工具：${count} 个`);
+        selectionSummary.textContent = parts.length ? parts.join(' · ') : '未选择工具，将保持普通对话';
       }
     }
 
@@ -425,12 +510,14 @@
     }
 
     function renderLoading() {
+      renderBuiltinTools();
       if (!list) return;
       list.replaceChildren(emptyState('正在加载 MCP 列表…', '正在读取服务端已配置的 MCP 与 HTTP 插件。'));
       if (listSummary) listSummary.textContent = '';
     }
 
     function renderLoadError(error) {
+      renderBuiltinTools();
       if (!list) return;
       const message = error?.message || 'MCP 列表暂时不可用，请稍后重试。';
       const box = emptyState(message, '请确认网络与服务端插件配置后重试。');
@@ -445,6 +532,7 @@
     }
 
     function renderList() {
+      renderBuiltinTools();
       if (!list || !panel) return;
       if (loading && !plugins.length) {
         renderLoading();
@@ -649,7 +737,7 @@
       if (toolSearch) toolSearch.value = '';
       if (listView) listView.hidden = false;
       if (toolsView) toolsView.hidden = true;
-      setDialogCloseLabel('关闭 MCP 与插件');
+      setDialogCloseLabel('关闭工具');
       syncFooterActions();
     }
 
@@ -1079,6 +1167,7 @@
       returnFocus = documentRef.activeElement || button;
       syncDraft();
       showListView();
+      renderBuiltinTools();
       showNotice('');
       setOpenState(true);
       updateChrome();
@@ -1166,6 +1255,7 @@
           closeCurrentPluginView();
         }
       });
+      renderBuiltinTools();
       updateButton(selectedToolIds().length);
       updateChrome();
       void loadPlugins();
@@ -1178,6 +1268,8 @@
 
     return Object.freeze({
       selectedToolIds,
+      webSearchEnabled: isWebSearchEnabled,
+      setWebSearchEnabled,
       hasExplicitToolSelection,
       shouldPrefetchForAgent,
       hasUnavailablePlugins,

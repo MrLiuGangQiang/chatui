@@ -13,8 +13,11 @@ const capabilityRegistry = require('../../../../shared/capability-registry');
 const imageSizePolicy = require('../../../../shared/image-size-policy');
 const { assertProviderCapability } = require('../../../validators/provider-capability.validator');
 
-const MAX_IMAGE_ARTIFACTS = 16;
-const MAX_ARTIFACT_BYTES = 64 * 1024 * 1024;
+const MAX_IMAGE_ARTIFACTS = contract.AGENT_IMAGE_TASK_MAX;
+const MAX_ARTIFACT_BYTES = contract.AGENT_IMAGE_TASK_MAX_BYTES;
+const DEFAULT_IMAGE_COUNT = contract.AGENT_IMAGE_PER_CALL_DEFAULT;
+const MAX_IMAGE_COUNT = contract.AGENT_IMAGE_PER_CALL_MAX;
+const MAX_ARTIFACT_MEGABYTES = Math.round(MAX_ARTIFACT_BYTES / (1024 * 1024));
 const MAX_PROMPT_CHARS = 8000;
 const MAX_RESOURCE_IDS = 4;
 const MAX_IMAGE_EDGE = 100000;
@@ -251,10 +254,10 @@ function validateImageRunArgs(args = {}, mode = 'image') {
   if (typeof args.prompt !== 'string' || !args.prompt.trim()) invalid('缺少 prompt。');
   if (args.prompt.length > MAX_PROMPT_CHARS) invalid(`prompt 不能超过 ${MAX_PROMPT_CHARS} 个字符。`);
 
-  let count = 1;
+  let count = DEFAULT_IMAGE_COUNT;
   if (args.count !== undefined) {
-    if (!Number.isInteger(args.count) || args.count < 1 || args.count > 4) {
-      invalid('count 必须是 1 到 4 的整数。');
+    if (!Number.isInteger(args.count) || args.count < 1 || args.count > MAX_IMAGE_COUNT) {
+      invalid(`count 必须是 1 到 ${MAX_IMAGE_COUNT} 的整数。`);
     }
     count = args.count;
   }
@@ -347,18 +350,50 @@ function createImageToolAdapter({
     return true;
   }
 
+  function assertImageTaskBudget(requestedCount) {
+    const generatedCount = mutableArtifacts.length;
+    const remainingCount = Math.max(0, MAX_IMAGE_ARTIFACTS - generatedCount);
+    if (remainingCount <= 0) {
+      const summary = `已生成 ${generatedCount} / ${MAX_IMAGE_ARTIFACTS} 张，已达单任务上限`;
+      throw imageToolError(
+        `单个 Agent 任务最多生成 ${MAX_IMAGE_ARTIFACTS} 张图片，当前已生成 ${generatedCount} 张。`,
+        'AGENT_IMAGE_LIMIT_EXCEEDED',
+        413,
+        {
+          fatal: false,
+          userMessage: `${summary}。请新建一条消息继续生成。`,
+          toolMessage: `当前任务已生成 ${generatedCount}/${MAX_IMAGE_ARTIFACTS} 张，已达到单任务上限。不要再调用图片工具；请直接告诉用户“已生成 ${generatedCount} / ${MAX_IMAGE_ARTIFACTS} 张，已达到单任务上限”，并建议新建一条消息继续生成。`,
+          toolTraceSummary: `${summary}，请新建消息继续`,
+        },
+      );
+    }
+    if (requestedCount > remainingCount) {
+      throw imageToolError(
+        `单个 Agent 任务最多生成 ${MAX_IMAGE_ARTIFACTS} 张图片，当前已生成 ${generatedCount} 张，仅剩 ${remainingCount} 张；本次请求 ${requestedCount} 张。`,
+        'AGENT_IMAGE_LIMIT_EXCEEDED',
+        413,
+        {
+          fatal: false,
+          userMessage: `当前任务已生成 ${generatedCount} / ${MAX_IMAGE_ARTIFACTS} 张，本次请求 ${requestedCount} 张超过剩余额度 ${remainingCount} 张，本次未生成图片。请把本次数量调整到不超过 ${remainingCount} 张，或新建一条消息继续生成。`,
+          toolMessage: `当前任务已生成 ${generatedCount}/${MAX_IMAGE_ARTIFACTS} 张，仅剩 ${remainingCount} 张额度；本次请求 ${requestedCount} 张，本次未生成任何图片。不要超过剩余额度；可将 count 调整为不超过 ${remainingCount} 张，或停止调用并明确告知用户已生成 ${generatedCount} / ${MAX_IMAGE_ARTIFACTS} 张、剩余 ${remainingCount} 张，并建议新建一条消息继续生成。`,
+          toolTraceSummary: `本次请求 ${requestedCount} 张，仅剩 ${remainingCount} 张额度，未执行生成`,
+        },
+      );
+    }
+  }
+
   function listTools() {
     const tools = [];
     if (modeAllows('generate')) {
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageGenerate,
         title: '生成图片',
-        description: '仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-4 张图片。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。',
+        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片，每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
         inputSchema: {
           type: 'object',
           properties: {
             prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '完整的图片生成提示词' },
-            count: { type: 'integer', minimum: 1, maximum: 4, description: '生成图片数量，默认 1' },
+            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成图片数量，1-${MAX_IMAGE_COUNT}，用户未指定时填 ${DEFAULT_IMAGE_COUNT}；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选尺寸，省略则使用配置默认值' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
@@ -382,7 +417,7 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageEdit,
         title: '编辑图片',
-        description: '仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。',
+        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张变体，按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。`,
         inputSchema: {
           type: 'object',
           properties: {
@@ -391,7 +426,7 @@ function createImageToolAdapter({
             reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '内容参考图片资源 ID，可省略' },
             style_reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '风格参考图片资源 ID，可省略' },
             mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略' },
-            count: { type: 'integer', minimum: 1, maximum: 4, description: '生成变体数量，默认 1' },
+            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成变体数量，1-${MAX_IMAGE_COUNT}，用户未指定时填 ${DEFAULT_IMAGE_COUNT}；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选输出尺寸' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
@@ -444,17 +479,31 @@ function createImageToolAdapter({
       throw imageToolError('图片结果为空，请重试。', 'AGENT_IMAGE_RESULT_INVALID', 502);
     }
     if (mutableArtifacts.length + staging.artifacts.length >= MAX_IMAGE_ARTIFACTS) {
-      throw imageToolError('单次任务返回的图片过多，已停止处理。', 'AGENT_IMAGE_LIMIT_EXCEEDED', 413, {
-        fatal: true,
-        userMessage: '单次任务返回的图片过多，已停止处理。',
-      });
+      throw imageToolError(
+        `单个任务最多生成 ${MAX_IMAGE_ARTIFACTS} 张图片，本次结果超过上限。`,
+        'AGENT_IMAGE_LIMIT_EXCEEDED',
+        413,
+        {
+          fatal: false,
+          userMessage: `单个任务最多生成 ${MAX_IMAGE_ARTIFACTS} 张图片，本次新增结果未保存；已有图片已保留。请新建一条消息继续生成。`,
+          toolMessage: `单个任务最多保存 ${MAX_IMAGE_ARTIFACTS} 张图片，本次新增结果超过上限，本次结果未保存。已有图片已保留；请停止调用并告诉用户已达到单任务上限，建议新建一条消息继续生成。`,
+          toolTraceSummary: `图片数量达到 ${MAX_IMAGE_ARTIFACTS} 张上限，本次结果未保存`,
+        },
+      );
     }
     const nextTotalBytes = staging.totalArtifactBytes + buffer.length;
     if (nextTotalBytes > MAX_ARTIFACT_BYTES) {
-      throw imageToolError('图片结果总大小超过限制，已停止处理。', 'AGENT_IMAGE_LIMIT_EXCEEDED', 413, {
-        fatal: true,
-        userMessage: '图片结果总大小超过限制，已停止处理。',
-      });
+      throw imageToolError(
+        `图片结果总大小超过 ${MAX_ARTIFACT_MEGABYTES} MB 上限。`,
+        'AGENT_IMAGE_LIMIT_EXCEEDED',
+        413,
+        {
+          fatal: false,
+          userMessage: `图片结果总大小超过 ${MAX_ARTIFACT_MEGABYTES} MB 上限，本次新增结果未保存；已有图片已保留。请新建一条消息继续生成。`,
+          toolMessage: `单个任务图片总大小上限为 ${MAX_ARTIFACT_MEGABYTES} MB，本次新增结果未保存，已有图片已保留。请停止调用并向用户说明，建议新建一条消息继续生成。`,
+          toolTraceSummary: `图片总大小达到 ${MAX_ARTIFACT_MEGABYTES} MB 上限，本次结果未保存`,
+        },
+      );
     }
     const mime = imageMimeForFormat(format, buffer, mimeHint);
     if (!mime) {
@@ -778,10 +827,34 @@ function createImageToolAdapter({
     }
     const validated = validateImageRunArgs(args, kind);
     try {
+      assertImageTaskBudget(validated.count);
       const artifactsResult = await runOneImage({ kind, args: validated, signal });
-      const label = isEdit ? '编辑图片' : '生成图片';
+      const generatedThisCall = artifactsResult.length;
+      const taskGeneratedCount = mutableArtifacts.length;
+      const remainingCount = Math.max(0, MAX_IMAGE_ARTIFACTS - taskGeneratedCount);
+      const baseLabel = isEdit ? '编辑图片' : '生成图片';
+      const actionLabel = isEdit ? '编辑' : '生成';
+      const label = generatedThisCall === validated.count
+        ? `${baseLabel}（本次 ${generatedThisCall} 张）`
+        : `${baseLabel}（请求 ${validated.count} 张，实际 ${generatedThisCall} 张）`;
+      const summary = remainingCount === 0
+        ? `本次${actionLabel} ${generatedThisCall} 张，任务累计已生成 ${taskGeneratedCount} / ${MAX_IMAGE_ARTIFACTS} 张，已达单任务上限`
+        : `本次${actionLabel} ${generatedThisCall} 张，任务累计已生成 ${taskGeneratedCount} / ${MAX_IMAGE_ARTIFACTS} 张`;
+      const budgetNotice = remainingCount === 0
+        ? `已生成 ${taskGeneratedCount} / ${MAX_IMAGE_ARTIFACTS} 张，已达到单任务上限；不要再调用图片工具，请明确告知用户并建议新建一条消息继续生成。`
+        : `当前任务已生成 ${taskGeneratedCount} / ${MAX_IMAGE_ARTIFACTS} 张，剩余 ${remainingCount} 张；整体规划与后续调用总数不得超过 ${MAX_IMAGE_ARTIFACTS} 张，也不得超过剩余额度。`;
       return {
-        content: JSON.stringify({ ok: true, artifacts: artifactsResult }),
+        content: JSON.stringify({
+          ok: true,
+          requestedCount: validated.count,
+          generatedCount: generatedThisCall,
+          taskGeneratedCount,
+          taskLimit: MAX_IMAGE_ARTIFACTS,
+          remainingCount,
+          limitReached: remainingCount === 0,
+          budgetNotice,
+          artifacts: artifactsResult,
+        }),
         artifacts: artifactsResult.map(item => ({
           id: item.id,
           filename: item.filename,
@@ -794,7 +867,7 @@ function createImageToolAdapter({
         display: {
           capability: 'image',
           label,
-          summary: `已完成能力调用：${label}`,
+          summary,
         },
       };
     } catch (error) {

@@ -588,6 +588,10 @@
         || root?.ChatUIAppImageResultWorkflow?.renderImageResultHtml;
       if (typeof renderImageResultHtml !== 'function') return '';
       const transparent = root.ChatUIApp?.imageStore?.TRANSPARENT_PIXEL || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+      const imageContext = typeof messageRecords.parseContext === 'function'
+        ? messageRecords.parseContext(message?.imageContext)
+        : null;
+      const taskLimit = Math.max(0, Math.floor(Number(imageContext?.imageTaskLimit ?? imageContext?.image_task_limit) || 0));
       const imageHtml = renderImageResultHtml(images.map(item => ({
         ...item,
         src: durableMediaDescriptorRef(item),
@@ -596,6 +600,7 @@
         escapeHtml,
         downloadAllImagesButtonHtml: deps.downloadAllImagesButtonHtml,
         transparentPixel: transparent,
+        taskLimit,
       });
       if (!imageHtml) return '';
       const agentText = stripImageCompletionStatus(String(message?.agentText || '').trim());

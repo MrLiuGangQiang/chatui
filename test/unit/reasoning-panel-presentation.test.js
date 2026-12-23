@@ -405,6 +405,12 @@ function testExpandedWaitingTraceKeepsAllDetailsVisible() {
     assert.notStrictEqual(fixture.dom.window.getComputedStyle(progress).display, 'none');
     assert.notStrictEqual(fixture.dom.window.getComputedStyle(progressText).display, 'none');
     assert.strictEqual(details.querySelectorAll('.intent-reasoning-step').length, 3);
+    const narrationRow = details.querySelector('.intent-reasoning-step.has-progress');
+    assert.ok(narrationRow, 'narration must be owned by the understand step');
+    assert.strictEqual(narrationRow.querySelector('.intent-reasoning-step-title').textContent, '理解需求');
+    assert.strictEqual(progressText.parentElement, narrationRow.querySelector('.intent-reasoning-step-content'));
+    assert.strictEqual(details.querySelector('.intent-reasoning-steps').previousElementSibling.tagName, 'SUMMARY',
+      'no standalone narration strip may sit between the summary and the timeline');
     assert.deepStrictEqual(
       [...details.querySelectorAll('.intent-reasoning-step-status')].map(node => node.textContent),
       ['已完成', '进行中', '已完成'],
@@ -507,6 +513,17 @@ function testExpandedWaitingTimelineIsReadableAcrossSkins() {
     assert.strictEqual(detailStyle.whiteSpace, 'normal');
     assert.notStrictEqual(progressStyle.display, 'none');
     assert.notStrictEqual(progressTextStyle.display, 'none');
+    const understandRow = trace.querySelector('.intent-reasoning-step.has-progress');
+    assert.ok(understandRow, 'the understand row must own the narration in every skin');
+    assert.strictEqual(understandRow.querySelector('.intent-reasoning-step-title').textContent, '理解需求');
+    assert.strictEqual(progressText.parentElement, understandRow.querySelector('.intent-reasoning-step-content'));
+    assert.strictEqual(dom.window.getComputedStyle(understandRow).alignItems, 'start',
+      'a narration-bearing row must align its marker to the first line instead of the tall row center');
+    assert.strictEqual(progressTextStyle.paddingLeft, '0px',
+      'nested narration aligns with the step text column instead of the outer gutter');
+    assert.strictEqual(progressTextStyle.marginLeft, '0px');
+    assert.strictEqual(progressTextStyle.gridColumn, '1 / -1',
+      'nested narration spans both content columns below the step header');
     assert.strictEqual(progressStyle.backgroundColor, 'rgba(0, 0, 0, 0)', 'the step count must be plain text, not a pill');
     assert.strictEqual(progressStyle.borderRadius, '0px');
     assert.strictEqual(progress.textContent, '2 步');

@@ -5829,17 +5829,25 @@ body.session-sidebar-collapsed{
   font-size:19px!important;
 }
 #configModal .config-grid{
-  gap:8px!important;
-  padding:10px 12px!important;
+  grid-template-columns:minmax(0,1fr)!important;
+  gap:6px!important;
+  padding:8px 12px 10px!important;
   overflow-y:auto!important;
+  container-type:inline-size!important;
 }
 #configModal .config-card{
-  padding:12px!important;
+  width:100%!important;
+  min-width:0!important;
+  padding:10px 12px!important;
   border-radius:10px!important;
+}
+#configModal .config-card-wide{
+  grid-column:1/-1!important;
 }
 #configModal .config-section-title{
   gap:8px!important;
-  margin-bottom:9px!important;
+  min-height:32px!important;
+  margin-bottom:6px!important;
 }
 #configModal .config-section-icon{
   width:28px!important;
@@ -5864,22 +5872,111 @@ body.session-sidebar-collapsed{
   padding-top:7px!important;
   padding-bottom:7px!important;
 }
+#configModal .connection-section-head{
+  display:flex!important;
+  align-items:center!important;
+  flex-wrap:wrap!important;
+  min-height:34px!important;
+  margin:0!important;
+}
+#configModal .connection-section-head>div:first-of-type{
+  min-width:0!important;
+}
+#configModal .connection-backup-actions{
+  display:flex!important;
+  grid-template-columns:none!important;
+  align-items:center!important;
+  flex:0 0 auto!important;
+  gap:6px!important;
+  margin:0 0 0 auto!important;
+  padding:0!important;
+  border:0!important;
+}
+#configModal .connection-backup-actions .backup-export-btn,
+#configModal .connection-backup-actions .backup-import-label{
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  width:auto!important;
+  min-width:84px!important;
+  height:34px!important;
+  min-height:34px!important;
+  margin:0!important;
+  padding:0 11px!important;
+  font-size:12px!important;
+  line-height:1!important;
+}
+#configModal .connection-config-card{
+  display:grid!important;
+  grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr)!important;
+  grid-template-areas:"head head" "url key" "status status"!important;
+  gap:6px 10px!important;
+  align-items:end!important;
+}
+#configModal .connection-config-card>.connection-section-head{
+  grid-area:head!important;
+  margin:0!important;
+}
+#configModal .connection-config-card>label{
+  grid-area:url!important;
+  min-width:0!important;
+  margin:0!important;
+}
+#configModal .api-key-form{
+  grid-area:key!important;
+  min-width:0!important;
+  margin:0!important;
+}
+#configModal .api-key-form label{
+  min-width:0!important;
+  margin:0!important;
+}
+#configModal .backup-transfer-status{
+  grid-area:status!important;
+  margin:0!important;
+}
+#configModal .backup-transfer-status:empty{
+  display:none!important;
+}
 #configModal .model-section-head{
-  min-height:32px!important;
+  min-height:34px!important;
+  margin:0 0 6px!important;
+}
+#configModal .load-models-btn{
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  min-height:34px!important;
+  padding:0 12px!important;
 }
 #configModal .mini-status:empty{
   display:none!important;
 }
 #configModal .model-config-layout{
-  gap:8px!important;
+  display:grid!important;
+  grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)!important;
+  gap:6px!important;
+  align-items:stretch!important;
 }
 #configModal .model-config-group{
-  gap:7px!important;
-  padding:9px!important;
+  display:grid!important;
+  grid-template-columns:repeat(3,minmax(0,1fr))!important;
+  gap:4px 7px!important;
+  align-items:end!important;
+  min-width:0!important;
+  padding:7px 8px!important;
   border-radius:9px!important;
 }
+#configModal .image-model-group{
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;
+}
 #configModal .model-group-head{
+  grid-column:1/-1!important;
   padding-bottom:0!important;
+}
+#configModal .model-config-group label{
+  min-width:0!important;
+  margin:0!important;
 }
 #configModal .prompt-config-layout{
   gap:8px!important;
@@ -5887,17 +5984,6 @@ body.session-sidebar-collapsed{
 #configModal .prompt-config-layout textarea{
   min-height:92px!important;
   padding:8px 10px!important;
-}
-#configModal .connection-config-card{
-  display:flex!important;
-  flex-direction:column!important;
-}
-#configModal .connection-backup-actions{
-  margin-top:auto!important;
-  padding-top:10px!important;
-}
-#configModal .connection-backup-actions + .backup-transfer-status{
-  margin:6px 0 0!important;
 }
 #configModal .config-dialog .dialog-actions{
   margin:0!important;
@@ -5907,12 +5993,21 @@ body.session-sidebar-collapsed{
   min-height:36px!important;
   padding:0 16px!important;
 }
-@media (min-width:761px){
-  #configModal .config-grid{
-    grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr)!important;
+@container (max-width:800px){
+  #configModal .model-config-layout{
+    grid-template-columns:minmax(0,1fr)!important;
   }
-  #configModal .config-card-wide{
-    grid-column:1/-1!important;
+}
+@container (max-width:560px){
+  #configModal .connection-config-card{
+    grid-template-columns:minmax(0,1fr)!important;
+    grid-template-areas:"head" "url" "key" "status"!important;
+  }
+  #configModal .model-config-group{
+    grid-template-columns:minmax(0,1fr)!important;
+  }
+  #configModal .prompt-config-layout{
+    grid-template-columns:minmax(0,1fr)!important;
   }
 }
 @media (max-width:760px){
@@ -5925,12 +6020,22 @@ body.session-sidebar-collapsed{
   #configModal .config-grid{
     padding:8px!important;
   }
-  #configModal .connection-backup-actions{
-    display:grid!important;
-    grid-template-columns:1fr 1fr!important;
+}
+@media (max-width:520px){
+  #configModal .connection-config-card{
+    grid-template-columns:minmax(0,1fr)!important;
+    grid-template-areas:"head" "url" "key" "status"!important;
+  }
+  #configModal .model-config-layout{
+    grid-template-columns:minmax(0,1fr)!important;
+  }
+  #configModal .model-config-group{
+    grid-template-columns:minmax(0,1fr)!important;
+  }
+  #configModal .prompt-config-layout{
+    grid-template-columns:minmax(0,1fr)!important;
   }
 }
-
 
 .message.user .msg-actions{
   position:static!important;

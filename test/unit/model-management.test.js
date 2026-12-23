@@ -56,7 +56,7 @@ async function testModelServiceReportsConfigurationNetworkAndUpstreamFailures() 
 }
 
 function testModelUiRendersTypedDeduplicatedOptionsAndSelections() {
-  const dom = new JSDOM('<select id="chatModel"></select><select id="agentModel"></select><select id="imageModel"></select>');
+  const dom = new JSDOM('<select id="chatModel"></select><select id="agentModel"></select><select id="searchModel"></select><select id="imageModel"></select>');
   const updates = [];
   const refreshes = [];
   const getElement = id => dom.window.document.getElementById(id);
@@ -68,7 +68,7 @@ function testModelUiRendersTypedDeduplicatedOptionsAndSelections() {
       'image-main': { type: 'image' },
       'unknown-model': { unrecognized: true },
     },
-    values: { chatModel: 'chat-main', agentModel: 'chat-alt', imageModel: 'image-main' },
+    values: { chatModel: 'chat-main', agentModel: 'chat-alt', searchModel: 'chat-alt', imageModel: 'image-main' },
     getElement,
     isModelAllowedFor: (id, type) => {
       const actual = id.startsWith('chat') ? 'chat' : id.startsWith('image') ? 'image' : '';
@@ -84,13 +84,17 @@ function testModelUiRendersTypedDeduplicatedOptionsAndSelections() {
   });
   assert.strictEqual(getElement('chatModel').value, 'chat-main');
   assert.strictEqual(getElement('agentModel').value, 'chat-alt');
+  assert.strictEqual(getElement('searchModel').value, 'chat-alt');
   assert.strictEqual(getElement('imageModel').value, 'image-main');
   assert.ok(getElement('chatModel').textContent.includes('unknown-model（未知类型）'));
   assert.strictEqual(getElement('agentModel').options[0].textContent, '跟随聊天模型');
   assert.ok(getElement('agentModel').textContent.includes('chat-alt'));
   assert.ok(!getElement('agentModel').textContent.includes('image-main'));
-  assert.deepStrictEqual(updates, ['chatModel', 'agentModel', 'imageModel']);
-  assert.deepStrictEqual(refreshes, ['chatModel', 'agentModel', 'imageModel']);
+  assert.strictEqual(getElement('searchModel').options[0].textContent, '跟随当前模型');
+  assert.ok(getElement('searchModel').textContent.includes('chat-alt'));
+  assert.ok(!getElement('searchModel').textContent.includes('image-main'));
+  assert.deepStrictEqual(updates, ['chatModel', 'agentModel', 'searchModel', 'imageModel']);
+  assert.deepStrictEqual(refreshes, ['chatModel', 'agentModel', 'searchModel', 'imageModel']);
 }
 
 async function testModelUiControllerCommitsSuccessAndRecoversFailureState() {
@@ -249,6 +253,7 @@ function testIndexConfigExposesDedicatedAgentModelSelector() {
   const root = path.join(__dirname, '..', '..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   assert.match(index, /<span>Agent 模型<\/span>\s*<select id="agentModel"><\/select>/);
+  assert.match(index, /<span>搜索模型<\/span>\s*<select id="searchModel"><\/select>/);
   assert.ok(index.includes('id="chatModel"'), 'chat model selector must remain available as the Agent fallback');
   assert.ok(!index.includes('id="routeModel"'), 'legacy route model control must stay removed');
 }
@@ -257,6 +262,7 @@ function testConfigCustomSelectEnhancesAgentModelControl() {
   const dom = new JSDOM(`
     <select id="chatModel"><option value="chat-main">chat-main</option></select>
     <select id="agentModel"><option value="chat-main">chat-main</option></select>
+    <select id="searchModel"><option value="chat-main">chat-main</option></select>
   `);
   const workflow = customSelect.createCustomSelectWorkflow({
     getElement: id => dom.window.document.getElementById(id),
@@ -266,6 +272,8 @@ function testConfigCustomSelectEnhancesAgentModelControl() {
   workflow.enhanceConfigSelects();
   assert.ok(dom.window.document.getElementById('agentModel').closest('.custom-select'),
     'Agent model selector must use the same custom select treatment as chat and image models');
+  assert.ok(dom.window.document.getElementById('searchModel').closest('.custom-select'),
+    'search model selector must use the same custom select treatment as chat and image models');
 }
 
 module.exports = [

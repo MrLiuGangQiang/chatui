@@ -167,7 +167,7 @@ body.session-sidebar-collapsed .composer.compact-composer{
   align-items:center!important;
   line-height:1!important;
 }
-/* MCP configuration entry in the left composer toolbar. */
+/* Global tools entry in the left composer toolbar. */
 .composer-actions .composer-action-left .mcp-config-btn{
   position:relative!important;
   overflow:visible!important;
@@ -180,7 +180,7 @@ body.session-sidebar-collapsed .composer.compact-composer{
 .composer-actions .composer-action-left .mcp-config-btn svg path{
   fill:none!important;
   stroke:currentColor!important;
-  stroke-width:11.0667!important;
+  stroke-width:1.8!important;
   stroke-linecap:round!important;
   stroke-linejoin:round!important;
 }

@@ -44,7 +44,7 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_RESPONSE_TOO_LARGE: '模型响应过大，已停止处理。请缩小问题范围后重试。',
   AGENT_STREAM_INVALID_EVENT: '模型响应格式异常，请重试；如果反复失败，请检查模型或网关配置。',
   AGENT_MODEL_TOOLS_UNSUPPORTED: '当前模型接口不支持 Responses 或工具调用，请切换支持该能力的模型或网关后重试。',
-  AGENT_WEB_SEARCH_UNSUPPORTED: '联网搜索已开启，但当前模型或网关不支持 web_search。请在设置中关闭联网搜索，或切换支持该工具的模型后重试。',
+  AGENT_WEB_SEARCH_UNSUPPORTED: '联网搜索已开启，但当前模型或网关不支持可用的联网搜索方式。请切换支持联网搜索的模型或 Endpoint 后重试，或在工具面板关闭联网搜索。',
   AGENT_MODEL_FAILED: 'AI 没有正常返回内容，请重试；如果反复失败，请切换模型或检查 Endpoint。',
   AGENT_UPSTREAM_AUTH_FAILED: '模型服务鉴权失败，请检查 API Key、Endpoint 权限和模型配置后重试。',
   AGENT_UPSTREAM_RATE_LIMITED: '模型服务请求过于频繁或额度不足，请稍后重试或检查账户额度。',
@@ -76,7 +76,7 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_IMAGE_RESULT_INVALID: '图片服务返回的数据无效，请重试或更换生图模型。',
   AGENT_IMAGE_RESULT_MISSING: '图片服务没有返回可用图片，请重试或更换生图模型。',
   AGENT_IMAGE_RESULT_TOO_LARGE: '图片结果过大，无法保存，请缩小尺寸或更换模型后重试。',
-  AGENT_IMAGE_LIMIT_EXCEEDED: '单次任务返回的图片过多或过大，已停止处理。',
+  AGENT_IMAGE_LIMIT_EXCEEDED: '单个任务的图片数量或总大小已达到上限，已有图片已保留。请新建一条消息继续生成。',
   AGENT_IMAGE_DELIVERY_FAILED: '图片已经生成，但未能实时送达当前页面，请重新生成；如果页面已关闭或刷新，请重新发送请求。',
   AGENT_IMAGE_DELIVERY_UNAVAILABLE: '图片结果无法实时送达当前页面，请刷新页面后重试。',
   PLUGIN_CLIENT_TOKEN_REQUIRED: '请先在插件面板为该 MCP 设置用户 Token，再重试。',
@@ -344,6 +344,7 @@ async function runAgentJob(job, {
   errorLog = null,
   notifyJob = () => {},
   providerCapabilities = null,
+  webSearchCapability = null,
   runKernel = runAgentKernel,
   createDriver = createResponsesDriver,
   createRuntime = createAgentToolRuntime,
@@ -397,6 +398,9 @@ async function runAgentJob(job, {
       const runtime = createRuntime({
         request,
         pluginService,
+        baseUrl: job.baseUrl,
+        webSearchCapability,
+        errorLog,
         resources: request.resources,
         artifacts: job.artifacts,
         upstream: {
@@ -498,6 +502,7 @@ function createAgentJobHandlers({
   imageDeliveryTimeoutMs,
   errorLog = null,
   providerCapabilities = null,
+  webSearchCapability = null,
   runJobImpl = runAgentJob,
 } = {}) {
   if (!agentJobs || typeof agentJobs.get !== 'function' || typeof agentJobs.set !== 'function') {
@@ -553,7 +558,7 @@ function createAgentJobHandlers({
 
       withLimiter(
         limiter,
-        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities }),
+        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),
         { signal: jobCancellationSignal(job) },
       ).catch(error => {
         if (preserveJobCancellation(job)) {

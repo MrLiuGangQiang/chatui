@@ -26,6 +26,7 @@ const { createRedisCacheService } = require('./services/redis-cache.service');
 const { createRedisIdempotencyService } = require('./services/redis-idempotency.service');
 const { createRedisRateLimitService } = require('./services/redis-rate-limit.service');
 const { createRedisJobStateService } = require('./jobs/redis-state');
+const { createWebSearchCapabilityService } = require('./services/agent/web-search-capability.service');
 const { createLoggers } = require('./logging');
 const { createRequestPrincipalService } = require('./security/request-principal');
 
@@ -60,6 +61,7 @@ function createApp({ principalSecretFile = '' } = {}) {
   const accountService = createAccountService({ filePath: AUTH_DB_FILE, cache: redisCache, errorLog });
   const announcementEvents = createAnnouncementEvents({ runtimeDir: ANNOUNCEMENTS_DIR });
   const pluginService = createPluginService({ configPath: PLUGINS_FILE, timeoutMs: PLUGIN_TIMEOUT_MS, cache: redisCache });
+  const webSearchCapability = createWebSearchCapabilityService({ cache: redisCache });
   const readRuntimePublicConfig = () => ({ ...readPublicConfig(), modelRecommendation: readModelRecommendation({ filePath: MODEL_RECOMMENDATION_FILE }) });
   const postgresConfig = createPostgresConfig();
   const postgresPool = createPostgresPool(postgresConfig);
@@ -118,6 +120,7 @@ function createApp({ principalSecretFile = '' } = {}) {
     chatJobs,
     agentJobs,
     pluginService,
+    webSearchCapability,
     jobSubscribers,
     syncJob,
     loadJob,

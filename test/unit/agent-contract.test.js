@@ -190,7 +190,45 @@ function testAgentContractValidatesToolDescriptorAndProviderTools() {
   });
   assert.strictEqual(contract.serializedResponsesTool({ name: 'missing_type' }), null, 'missing tool type must not default to function');
   assert.deepStrictEqual(contract.serializedResponsesTool({ type: 'web_search_preview' }), { type: 'web_search' });
+  assert.deepStrictEqual(contract.serializedResponsesTool({ type: 'deepseek_web_search' }), { type: 'deepseek_web_search' });
+  assert.deepStrictEqual(contract.serializedResponsesTool({ type: 'deepseek_read_url' }), { type: 'deepseek_read_url' });
+  assert.strictEqual(contract.AGENT_TOOL_NAMES.webSearch, 'search_web');
+  assert.strictEqual(contract.AGENT_WEB_SEARCH_MAX_CALLS, 1);
+  assert.deepStrictEqual(contract.webSearchProviderTools('deepseek-flash'), [
+    { type: 'deepseek_web_search' },
+    { type: 'deepseek_read_url' },
+  ]);
+  assert.deepStrictEqual(contract.webSearchProviderTools('deepseek-falsh'), [
+    { type: 'deepseek_web_search' },
+    { type: 'deepseek_read_url' },
+  ]);
+  assert.deepStrictEqual(contract.webSearchProviderTools('deepseek-pro'), [
+    { type: 'deepseek_web_search' },
+    { type: 'deepseek_read_url' },
+  ]);
+  assert.deepStrictEqual(contract.webSearchProviderTools('deepseek-v4-pro'), [
+    { type: 'deepseek_web_search' },
+    { type: 'deepseek_read_url' },
+  ]);
+  assert.deepStrictEqual(contract.webSearchProviderTools('gpt-test'), [{ type: 'web_search' }]);
   assert.ok(contract.responsesToolsByteLength([descriptor], []) > 0);
+}
+
+function testAgentContractOrdersWebSearchProviderCandidates() {
+  const deepSeekCandidates = [
+    { method: 'deepseek_web', tools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }] },
+    { method: 'web_search', tools: [{ type: 'web_search' }] },
+  ];
+  const genericCandidates = [
+    { method: 'web_search', tools: [{ type: 'web_search' }] },
+    { method: 'deepseek_web', tools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }] },
+  ];
+  assert.deepStrictEqual(contract.webSearchProviderToolCandidates('deepseek-pro'), deepSeekCandidates);
+  assert.deepStrictEqual(contract.webSearchProviderToolCandidates('deepseek-falsh'), deepSeekCandidates);
+  assert.deepStrictEqual(contract.webSearchProviderToolCandidates('gpt-test'), genericCandidates);
+  assert.strictEqual(contract.webSearchMethodForTools([{ type: 'deepseek_read_url' }]), 'deepseek_web');
+  assert.strictEqual(contract.webSearchMethodForTools([{ type: 'web_search_preview' }]), 'web_search');
+  assert.strictEqual(contract.webSearchMethodForTools([{ type: 'function' }]), '');
 }
 
 function testAgentContractSupportsExplicitTextResetEvent() {
@@ -202,6 +240,31 @@ function testAgentContractSupportsExplicitTextResetEvent() {
   assert.deepStrictEqual(
     contract.makeAgentEvent({ type: 'text_delta', delta: '完整块' }),
     { schema_version: 'agent_event.v1', type: 'text_delta', delta: '完整块' },
+  );
+}
+
+function testAgentContractCarriesDedicatedSearchModel() {
+  const normalized = contract.normalizeAgentRunRequest(baseRequest({
+    model: {
+      chat: 'chat-main',
+      agent: 'agent-main',
+      search: 'search-main',
+      image: 'image-main',
+    },
+  }));
+  assert.deepStrictEqual(normalized.model, {
+    chat: 'chat-main',
+    agent: 'agent-main',
+    search: 'search-main',
+    image: 'image-main',
+  });
+  assert.strictEqual(contract.searchModelFor(normalized), 'search-main');
+  assert.strictEqual(contract.searchModelFor({ model: { chat: 'chat-main', agent: 'agent-main' } }), 'agent-main');
+  assert.strictEqual(contract.searchModelFor({ model: { chat: 'chat-main' } }), 'chat-main');
+  assert.strictEqual(
+    contract.normalizeAgentRunRequest(baseRequest({ model: { chat: 'chat-main', search: 42 } })),
+    null,
+    'search model must be a bounded string',
   );
 }
 
@@ -224,5 +287,7 @@ module.exports = [
   testAgentContractSupportsBackendDefaultMcpSelection,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,
   testAgentContractValidatesToolDescriptorAndProviderTools,
+  testAgentContractOrdersWebSearchProviderCandidates,
+  testAgentContractCarriesDedicatedSearchModel,
   testAgentContractSupportsExplicitTextResetEvent,
 ];

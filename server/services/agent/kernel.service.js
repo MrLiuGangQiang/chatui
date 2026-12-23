@@ -8,10 +8,20 @@ const MAX_TOOL_DEFINITION_BYTES = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_IDENTICAL_TOOL_CALLS = 2;
 const MAX_UNCHANGED_TOOL_RESULTS = 2;
 const MAX_PARALLEL_READ_TOOL_CALLS = 4;
+const MAX_WEB_SEARCH_CANDIDATES = Math.max(1, Object.keys(contract.AGENT_WEB_SEARCH_METHOD_TOOLS || {}).length);
+const MAX_WEB_SEARCH_CALLS = Math.max(1, Math.floor(Number(contract.AGENT_WEB_SEARCH_MAX_CALLS) || 1));
 const { AGENT_READY_TOOL_NAME } = contract;
 
 function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function webSearchProviderToolSignature(tools = []) {
+  return (Array.isArray(tools) ? tools : [])
+    .map(tool => String(tool?.type || '').trim())
+    .filter(Boolean)
+    .sort()
+    .join('|');
 }
 
 function safeLimit(value, fallback, max) {
@@ -327,14 +337,18 @@ function normalizeRoundTools(roundTools = {}) {
   }
   const providerNames = new Set();
   const providerTools = providerList.map(tool => {
-    if (!isPlainObject(tool) || String(tool.type || '') !== 'web_search') {
+    if (!isPlainObject(tool) || !contract.isWebSearchProviderType(tool.type)) {
       throw kernelError('原生工具定义无效。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
     }
-    if (providerNames.has(tool.type)) {
+    const serialized = contract.serializedResponsesTool(tool);
+    if (!serialized || !contract.isWebSearchProviderType(serialized.type)) {
+      throw kernelError('原生工具定义无效。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
+    }
+    if (providerNames.has(serialized.type)) {
       throw kernelError('原生工具名称重复。', 'AGENT_TOOL_DUPLICATE', 400);
     }
-    providerNames.add(tool.type);
-    return { type: 'web_search' };
+    providerNames.add(serialized.type);
+    return serialized;
   });
   if (contract.responsesToolsByteLength(functionTools, providerTools) > MAX_TOOL_DEFINITION_BYTES) {
     throw kernelError(
@@ -412,6 +426,7 @@ function kernelFailureSummary(error = {}) {
     AGENT_RUN_TIMEOUT: '任务运行超过时限，已停止',
     AGENT_ROUNDS_EXCEEDED: '处理步骤过多，已停止',
     AGENT_TOOL_LIMIT_EXCEEDED: '能力调用次数超过上限，已停止',
+    AGENT_IMAGE_LIMIT_EXCEEDED: '图片数量或总大小达到上限，已有图片已保留',
     AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED: '工具定义超过上限，已停止',
     AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED: '累计工具输出超过上限，已停止',
     AGENT_TOOL_RESULT_INVALID: '工具返回结果无效，已停止',
@@ -528,6 +543,7 @@ async function runAgentKernel({
   let trace = contract.createAgentTrace({ title: '正在处理你的请求' });
   let modelRounds = 0;
   let toolCalls = 0;
+  let webSearchCalls = 0;
   let usage = {};
   let session = null;
   let understandingCompleted = false;
@@ -536,6 +552,7 @@ async function runAgentKernel({
   let roundEmittedText = '';
   let roundHasExplicitFinalText = false;
   let roundToolCallDetected = false;
+  let roundReasoningEmitted = false;
   let webSearchOfferedThisRound = false;
   let processHistoryText = '';
   let roundCommentaryText = '';
@@ -616,15 +633,38 @@ async function runAgentKernel({
     usedStepIds.add(candidate);
     return candidate;
   };
-  const reportTool = ({ descriptor, stepId, callId }, status, summary, display = {}) => {
-    const label = String(display.label || descriptor.title).trim().slice(0, 120) || descriptor.title;
+  const imageRunningDisplay = item => {
+    const isEdit = item?.name === contract.AGENT_TOOL_NAMES.imageEdit;
+    const isGenerate = item?.name === contract.AGENT_TOOL_NAMES.imageGenerate;
+    if (!isEdit && !isGenerate) return null;
+    const baseLabel = isEdit ? '编辑图片' : '生成图片';
+    const rawCount = item?.args?.count;
+    const count = rawCount === undefined
+      ? contract.AGENT_IMAGE_PER_CALL_DEFAULT
+      : (Number.isInteger(rawCount) && rawCount > 0 ? rawCount : null);
+    return {
+      capability: 'image',
+      toolName: item.name,
+      label: count === null ? `${baseLabel}（本次数量无效）` : `${baseLabel}（本次 ${count} 张）`,
+      summary: count === null
+        ? `正在调用能力：${baseLabel}`
+        : `${isEdit ? '正在编辑' : '正在生成'} ${count} 张图片`,
+    };
+  };
+  const reportTool = (item, status, summary, display = {}) => {
+    const { descriptor, stepId, callId } = item;
+    if (display && typeof display === 'object' && Object.keys(display).length) {
+      item.traceDisplay = { ...(item.traceDisplay || {}), ...display };
+    }
+    const resolvedDisplay = item.traceDisplay || {};
+    const label = String(resolvedDisplay.label || descriptor.title).trim().slice(0, 120) || descriptor.title;
     const fields = {
       status,
       label,
-      capability: String(display.capability || descriptor.capability).trim() || descriptor.capability,
-      serverName: display.serverName || descriptor.serverName,
-      toolName: display.toolName || descriptor.toolName,
-      summary: summary || display.summary || `已完成能力调用：${label}`,
+      capability: String(resolvedDisplay.capability || descriptor.capability).trim() || descriptor.capability,
+      serverName: resolvedDisplay.serverName || descriptor.serverName,
+      toolName: resolvedDisplay.toolName || descriptor.toolName,
+      summary: summary || resolvedDisplay.summary || `已完成能力调用：${label}`,
     };
     upsertStep({ id: stepId, stage: descriptor.stage, ...fields });
     publishTrace();
@@ -722,7 +762,13 @@ async function runAgentKernel({
   };
   const dispatchTool = async (item, attempt, round) => {
     item.stepId = reserveStepId(`tool-${item.callId}`);
-    reportTool(item, 'running', `正在调用能力：${item.descriptor.title}`);
+    const runningDisplay = imageRunningDisplay(item);
+    reportTool(
+      item,
+      'running',
+      runningDisplay?.summary || `正在调用能力：${item.descriptor.title}`,
+      runningDisplay || {},
+    );
     throwIfStopped();
     return runToolAttempt(item, attempt, round);
   };
@@ -732,7 +778,7 @@ async function runAgentKernel({
     }
     const id = typeof nativeTool?.id === 'string' ? nativeTool.id.trim() : '';
     const status = typeof nativeTool?.phase === 'string' ? nativeTool.phase.trim() : '';
-    if (!isPlainObject(nativeTool) || nativeTool.type !== 'web_search' || !id || id.length > 128
+    if (!isPlainObject(nativeTool) || !contract.isWebSearchProviderType(nativeTool.type) || !id || id.length > 128
       || !['running', 'completed', 'failed'].includes(status)) {
       throw kernelError('模型返回的原生工具结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
     }
@@ -820,6 +866,7 @@ async function runAgentKernel({
     },
     onReasoningDelta: delta => {
       if (!delta || !acceptDriverOutput()) return;
+      roundReasoningEmitted = true;
       emit({ type: 'reasoning_delta', delta: String(delta) });
     },
     onNativeTool(nativeTool) {
@@ -846,34 +893,93 @@ async function runAgentKernel({
       const actionsBeforeTurn = toolCalls;
       // Never offer an action if there is no budget to execute it and return its result.
       forceFinalAnswer ||= round === maxModelRounds || toolCalls >= maxToolActions;
-      roundEmittedText = '';
-      roundHasExplicitFinalText = false;
-      roundToolCallDetected = false;
-      roundCommentaryText = '';
-      const roundTools = forceFinalAnswer
+      let roundTools = forceFinalAnswer
         ? { functionTools: [], providerTools: [] }
         : normalizeRoundTools(await waitWithAbort(() => toolRuntime.listTools({ request, round }), effectiveSignal));
       throwIfStopped();
       if (roundTools.functionTools.some(tool => tool.name === AGENT_READY_TOOL_NAME)) {
         throw kernelError(`Agent 工具名称重复：${AGENT_READY_TOOL_NAME}`, 'AGENT_TOOL_DUPLICATE', 400);
       }
-      webSearchOfferedThisRound = roundTools.providerTools.some(tool => tool.type === 'web_search');
       const functionOutputs = Array.isArray(pendingRoundOutputs) ? pendingRoundOutputs : null;
       const historyOutputs = toolResultHistory.length
         ? projectToolResultContext(toolResultHistory)
         : null;
       pendingRoundOutputs = [];
-      const result = await waitWithAbort(() => session.runTurn({
-        round,
-        tools: roundTools.functionTools,
-        providerTools: roundTools.providerTools,
-        functionOutputs,
-        historyOutputs,
-        signal: effectiveSignal,
-        finalize: forceFinalAnswer,
-        allowEmptyText: artifacts.length > 0,
-      }), effectiveSignal);
-      throwIfStopped();
+
+      let result;
+      const attemptedWebSearchSignatures = new Set();
+      for (let webSearchAttempt = 0; ; webSearchAttempt += 1) {
+        throwIfStopped();
+        roundEmittedText = '';
+        roundHasExplicitFinalText = false;
+        roundToolCallDetected = false;
+        roundReasoningEmitted = false;
+        roundCommentaryText = '';
+        webSearchOfferedThisRound = roundTools.providerTools.some(tool => contract.isWebSearchProviderType(tool.type));
+        const roundWebSearchSignature = webSearchProviderToolSignature(roundTools.providerTools);
+        if (roundWebSearchSignature) attemptedWebSearchSignatures.add(roundWebSearchSignature);
+        const nativeStepCountBeforeTurn = nativeSteps.size;
+        try {
+          result = await waitWithAbort(() => session.runTurn({
+            round,
+            tools: roundTools.functionTools,
+            providerTools: roundTools.providerTools,
+            functionOutputs,
+            historyOutputs,
+            signal: effectiveSignal,
+            finalize: forceFinalAnswer,
+            allowEmptyText: artifacts.length > 0,
+          }), effectiveSignal);
+          throwIfStopped();
+          const nativeWebSearchUsed = (Array.isArray(result?.nativeTools) && result.nativeTools.length > 0)
+            || nativeSteps.size > nativeStepCountBeforeTurn;
+          if (webSearchOfferedThisRound && nativeWebSearchUsed && typeof toolRuntime.markWebSearchAccepted === 'function') {
+            try {
+              await waitWithAbort(() => toolRuntime.markWebSearchAccepted({
+                request,
+                round,
+                providerTools: roundTools.providerTools,
+              }), effectiveSignal);
+            } catch (cacheError) {
+              if (isAbortLike(cacheError, effectiveSignal)) throw cacheError;
+            }
+          }
+          break;
+        } catch (error) {
+          const retryableSearchFailure = String(error?.code || '') === 'AGENT_WEB_SEARCH_UNSUPPORTED'
+            || error?.webSearchCandidateFailed === true;
+          const canTryNextWebSearch = retryableSearchFailure
+            && webSearchOfferedThisRound
+            && !forceFinalAnswer
+            && webSearchAttempt + 1 < MAX_WEB_SEARCH_CANDIDATES
+            && !roundEmittedText
+            && !roundCommentaryText
+            && !roundHasExplicitFinalText
+            && !roundToolCallDetected
+            && !roundReasoningEmitted
+            && nativeSteps.size === nativeStepCountBeforeTurn
+            && typeof toolRuntime.nextWebSearchProviderTools === 'function';
+          if (!canTryNextWebSearch) throw error;
+          const nextProviderTools = await waitWithAbort(
+            () => toolRuntime.nextWebSearchProviderTools({
+              request,
+              round,
+              providerTools: roundTools.providerTools,
+            }),
+            effectiveSignal,
+          );
+          throwIfStopped();
+          if (!Array.isArray(nextProviderTools)) throw error;
+          if (!nextProviderTools.length) throw error;
+          const nextSignature = webSearchProviderToolSignature(nextProviderTools);
+          if (!nextSignature || attemptedWebSearchSignatures.has(nextSignature)) throw error;
+          roundTools = normalizeRoundTools({
+            functionTools: roundTools.functionTools,
+            providerTools: nextProviderTools,
+          });
+          attemptedWebSearchSignatures.add(nextSignature);
+        }
+      }
 
       if (!isPlainObject(result)) {
         throw kernelError('模型返回结构无效，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
@@ -929,6 +1035,7 @@ async function runAgentKernel({
         && preparedCalls.length > 1
         && preparedCalls.length <= maxToolActions - toolCalls
         && preparedCalls.every(item => item.reusable && !item.selector)
+        && preparedCalls.every(item => item.name !== contract.AGENT_TOOL_NAMES.webSearch)
         && new Set(preparedCalls.map(item => item.duplicateKey)).size === preparedCalls.length
         && preparedCalls.every(item => !callAttempts.has(item.duplicateKey));
       if (parallelReadBatch) {
@@ -973,6 +1080,14 @@ async function runAgentKernel({
           };
           if (stopBatch) {
             skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '前序调用已停止，本次操作未执行。'));
+            continue;
+          }
+          if (item.name === contract.AGENT_TOOL_NAMES.webSearch && webSearchCalls >= MAX_WEB_SEARCH_CALLS) {
+            skipCall(orchestratorToolFailure(
+              'AGENT_WEB_SEARCH_LIMIT_REACHED',
+              '本任务已经调用过联网搜索，不能再次搜索。请直接基于已返回的搜索结果回答；不要重复搜索或编造来源。',
+            ));
+            stopBatch = true;
             continue;
           }
 
@@ -1031,6 +1146,7 @@ async function runAgentKernel({
           const attempt = previous || { reusable: item.reusable, selector: item.selector, failures: 0 };
           attempt.round = round;
           callAttempts.set(item.duplicateKey, attempt);
+          if (item.name === contract.AGENT_TOOL_NAMES.webSearch) webSearchCalls += 1;
           toolCalls += 1;
           const outcome = await dispatchTool(item, attempt, round);
           if (outcome.kind === 'aborted') {

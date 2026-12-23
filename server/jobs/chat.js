@@ -9,6 +9,7 @@ const { DEFAULT_CONTEXT_WINDOW_TOKENS, applyContextBudgetToOpenAiPayload } = req
 const { safeLog, redactUrl } = require('../logging/safe-log');
 const { limiter, withLimiter } = require('../concurrency');
 const { extractResponsesStreamDelta, extractResponsesSources, webSourcesMarkdown } = require('../proxy/responses-stream');
+const agentContract = require('../../shared/agent-contract');
 const executionProtocolValidator = require('../validators/dispatch-contract.validator');
 const { assertJobOwnedBy, assertRequestPrincipal, bindJobOwner, findOwnedJob, jobOwnedBy, jobOwnerScope } = require('../security/job-ownership');
 const { JOB_RESPONSE_HEADERS, sendJobNotFound } = require('./http-contract');
@@ -35,13 +36,20 @@ function elapsedSince(startedAt) {
 
 function normalizeWebSearchJobError(job = {}, error = null) {
   const message = String(error?.message || error || '').trim();
-  const usesWebSearch = Array.isArray(job?.payload?.tools)
-    && job.payload.tools.some(tool => tool?.type === 'web_search');
+  const toolTypes = Array.isArray(job?.payload?.tools)
+    ? job.payload.tools.map(tool => String(tool?.type || '')).filter(Boolean)
+    : [];
+  const usesWebSearch = toolTypes.some(type => agentContract.isWebSearchProviderType(type));
   if (!usesWebSearch) return message;
-  if (/(?:web_search|web search|tool).*(?:not supported|unsupported|unknown|invalid|not available)|(?:not supported|unsupported|unknown).*(?:web_search|web search|tool)/i.test(message)) {
-    return '当前 Endpoint 或模型不支持 Responses API 的 web_search 工具，请更换支持联网搜索的模型或服务。';
+  const usesDeepSeekWebTools = toolTypes.some(type => agentContract.isDeepSeekWebProviderType(type));
+  if (/(?:web_search|web search|deepseek_web_search|deepseek_read_url|tool).*(?:not supported|unsupported|unknown|invalid|not available)|(?:not supported|unsupported|unknown).*(?:web_search|web search|deepseek_web_search|deepseek_read_url|tool)/i.test(message)) {
+    return usesDeepSeekWebTools
+      ? '当前 Endpoint 或模型不支持 Responses API 的 DeepSeek 联网工具，请更换支持联网搜索的模型或服务。'
+      : '当前 Endpoint 或模型不支持 Responses API 的 web_search 工具，请更换支持联网搜索的模型或服务。';
   }
-  return message || '联网搜索请求失败，请检查当前 Endpoint 是否支持 Responses API 的 web_search 工具。';
+  return message || (usesDeepSeekWebTools
+    ? '联网搜索请求失败，请检查当前 Endpoint 是否支持 Responses API 的 DeepSeek 联网工具。'
+    : '联网搜索请求失败，请检查当前 Endpoint 是否支持 Responses API 的 web_search 工具。');
 }
 
 function makeChatJob(jobId, baseUrl, apiKey, payload, { stream = true, extraHeaders = {}, api = 'chat', executionContract = null, submissionId = '' } = {}) {

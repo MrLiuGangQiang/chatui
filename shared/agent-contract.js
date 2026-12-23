@@ -15,6 +15,7 @@
   const AGENT_MAX_MODEL_ROUNDS = 24;
   const AGENT_MAX_TOOL_CALLS = 32;
   const AGENT_MAX_TOOL_ACTIONS = 32;
+  const AGENT_WEB_SEARCH_MAX_CALLS = 1;
   const AGENT_MCP_TOOL_BATCH_SIZE = 128;
   const AGENT_READY_TOOL_NAME = 'chatui_ready_to_answer';
   const AGENT_MCP_TOOLS_PER_TURN = 128;
@@ -29,6 +30,10 @@
   const AGENT_MAX_MCP_CLIENT_TOKENS = 64;
   const AGENT_MAX_MCP_CLIENT_TOKEN_LENGTH = 4096;
   const AGENT_MAX_RESOURCES = 64;
+  const AGENT_IMAGE_PER_CALL_DEFAULT = 1;
+  const AGENT_IMAGE_PER_CALL_MAX = 4;
+  const AGENT_IMAGE_TASK_MAX = 16;
+  const AGENT_IMAGE_TASK_MAX_BYTES = 64 * 1024 * 1024;
   const AGENT_MAX_TRACE_STEPS = 64;
   const AGENT_MAX_MESSAGES = 512;
   const AGENT_MAX_EVENT_TEXT = 240;
@@ -46,6 +51,23 @@
   const AGENT_MESSAGE_ROLES = Object.freeze(['system', 'user', 'assistant']);
   const AGENT_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
   const AGENT_CAPABILITIES = Object.freeze(['chat', 'mcp', 'image', 'web_search']);
+  const AGENT_WEB_SEARCH_PROVIDER_TYPES = Object.freeze([
+    'web_search',
+    'web_search_preview',
+    'deepseek_web_search',
+    'deepseek_read_url',
+  ]);
+  const AGENT_WEB_SEARCH_METHODS = Object.freeze({
+    WEB_SEARCH: 'web_search',
+    DEEPSEEK_WEB: 'deepseek_web',
+  });
+  const AGENT_WEB_SEARCH_METHOD_TOOLS = Object.freeze({
+    web_search: Object.freeze([Object.freeze({ type: 'web_search' })]),
+    deepseek_web: Object.freeze([
+      Object.freeze({ type: 'deepseek_web_search' }),
+      Object.freeze({ type: 'deepseek_read_url' }),
+    ]),
+  });
   const AGENT_EVENT_TYPES = Object.freeze([
     'stage',
     'tool_started',
@@ -70,6 +92,7 @@
     mcpSelectServer: 'mcp_select_server',
     imageGenerate: 'image_generate',
     imageEdit: 'image_edit',
+    webSearch: 'search_web',
   });
   const AGENT_ERROR_MESSAGES = Object.freeze({
     misunderstood: 'AI 没理解这条请求，请重试；如果还无法理解，请切换更强模型。',
@@ -206,6 +229,7 @@
     const type = typeof tool.type === 'string' ? tool.type.trim() : '';
     if (!type) return null;
     if (type === 'web_search' || type === 'web_search_preview') return { type: 'web_search' };
+    if (isDeepSeekWebProviderType(type)) return { type };
     if (type !== 'function') return null;
     if (typeof tool.name !== 'string' || !tool.name.trim() || !isPlainObject(tool.inputSchema)) return null;
     return {
@@ -214,6 +238,48 @@
       description: typeof tool.description === 'string' ? tool.description.trim() : '',
       parameters: tool.inputSchema,
     };
+  }
+
+  function isWebSearchProviderType(value = '') {
+    const type = typeof value === 'string' ? value.trim() : '';
+    return AGENT_WEB_SEARCH_PROVIDER_TYPES.includes(type);
+  }
+
+  function isDeepSeekWebProviderType(value = '') {
+    const type = typeof value === 'string' ? value.trim() : '';
+    return type === 'deepseek_web_search' || type === 'deepseek_read_url';
+  }
+
+  function webSearchMethodForTools(tools = []) {
+    const list = Array.isArray(tools) ? tools : [];
+    const types = list.map(tool => (typeof tool === 'string' ? tool : tool?.type)).filter(Boolean);
+    if (types.some(type => type === 'deepseek_web_search' || type === 'deepseek_read_url')) {
+      return AGENT_WEB_SEARCH_METHODS.DEEPSEEK_WEB;
+    }
+    if (types.some(type => type === 'web_search' || type === 'web_search_preview')) {
+      return AGENT_WEB_SEARCH_METHODS.WEB_SEARCH;
+    }
+    return '';
+  }
+
+  function webSearchProviderToolCandidates(model = '') {
+    const modelName = String(model ?? '').trim().toLowerCase();
+    const methods = modelName.startsWith('deepseek')
+      ? [AGENT_WEB_SEARCH_METHODS.DEEPSEEK_WEB, AGENT_WEB_SEARCH_METHODS.WEB_SEARCH]
+      : [AGENT_WEB_SEARCH_METHODS.WEB_SEARCH, AGENT_WEB_SEARCH_METHODS.DEEPSEEK_WEB];
+    return methods.map(method => ({
+      method,
+      tools: AGENT_WEB_SEARCH_METHOD_TOOLS[method].map(tool => ({ ...tool })),
+    }));
+  }
+
+  function webSearchProviderTools(model = '') {
+    return webSearchProviderToolCandidates(model)[0].tools;
+  }
+
+  function searchModelFor(request = {}) {
+    const model = isPlainObject(request?.model) ? request.model : {};
+    return stringValue(model.search) || stringValue(model.agent) || stringValue(model.chat);
   }
 
   function responsesToolsByteLength(functionTools = [], providerTools = []) {
@@ -457,8 +523,9 @@
     };
     const chatModel = readModelField('chat');
     const explicitAgentModel = readModelField('agent');
+    const searchModel = readModelField('search');
     const imageModel = readModelField('image');
-    if (chatModel === null || explicitAgentModel === null || imageModel === null) return null;
+    if (chatModel === null || explicitAgentModel === null || searchModel === null || imageModel === null) return null;
     const agentModel = explicitAgentModel || chatModel;
     if (!agentModel) return null;
     if (!Array.isArray(value.messages) || !value.messages.length || value.messages.length > AGENT_MAX_MESSAGES) return null;
@@ -489,6 +556,7 @@
       model: Object.freeze({
         ...(chatModel ? { chat: chatModel } : {}),
         ...(explicitAgentModel || agentModel !== chatModel ? { agent: agentModel } : {}),
+        ...(searchModel ? { search: searchModel } : {}),
         ...(imageModel ? { image: imageModel } : {}),
       }),
       messages: Object.freeze(messages.map(message => Object.freeze(message))),
@@ -657,6 +725,7 @@
     AGENT_MAX_MODEL_ROUNDS,
     AGENT_MAX_TOOL_CALLS,
     AGENT_MAX_TOOL_ACTIONS,
+    AGENT_WEB_SEARCH_MAX_CALLS,
     AGENT_MCP_TOOL_BATCH_SIZE,
     AGENT_MCP_TOOLS_PER_TURN,
     AGENT_MCP_TIMEOUT_DEFAULT_MS,
@@ -668,6 +737,10 @@
     AGENT_RUN_TIMEOUT_DEFAULT_MS,
     AGENT_RUN_TIMEOUT_MAX_MS,
     AGENT_MAX_RESOURCES,
+    AGENT_IMAGE_PER_CALL_DEFAULT,
+    AGENT_IMAGE_PER_CALL_MAX,
+    AGENT_IMAGE_TASK_MAX,
+    AGENT_IMAGE_TASK_MAX_BYTES,
     AGENT_MAX_TRACE_STEPS,
     AGENT_MAX_MESSAGES,
     AGENT_MAX_EVENT_TEXT,
@@ -680,6 +753,9 @@
     AGENT_MESSAGE_ROLES,
     AGENT_REASONING_EFFORTS,
     AGENT_CAPABILITIES,
+    AGENT_WEB_SEARCH_PROVIDER_TYPES,
+    AGENT_WEB_SEARCH_METHODS,
+    AGENT_WEB_SEARCH_METHOD_TOOLS,
     AGENT_EVENT_TYPES,
     AGENT_STAGES,
     AGENT_STAGE_KEYS,
@@ -694,6 +770,12 @@
     assertAgentToolDescriptor,
     serializedResponsesTool,
     responsesToolsByteLength,
+    isWebSearchProviderType,
+    isDeepSeekWebProviderType,
+    webSearchMethodForTools,
+    webSearchProviderTools,
+    webSearchProviderToolCandidates,
+    searchModelFor,
     normalizeReasoningOptions,
     normalizeAgentRunRequest,
     assertAgentRunRequest,

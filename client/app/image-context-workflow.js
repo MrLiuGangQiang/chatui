@@ -162,12 +162,15 @@
       const taskLineage = taskContinuity.normalizeOptionalImageTaskLineage(
         context.taskLineage ?? context.task_lineage,
       );
+      const imageTaskLimitValue = Number(context.imageTaskLimit ?? context.image_task_limit);
+      const imageTaskLimit = Number.isSafeInteger(imageTaskLimitValue) && imageTaskLimitValue > 0 ? imageTaskLimitValue : 0;
       return {
         ...(context.schema_version || context.schemaVersion ? { schema_version: context.schema_version || context.schemaVersion } : {}),
         ...(context.resultId || context.result_id ? { resultId: context.resultId || context.result_id } : {}),
         prompt: context.prompt || '',
         routePrompt: context.routePrompt || context.route_prompt || '',
         resolvedGoal: context.resolvedGoal || context.resolved_goal || context.routePrompt || context.route_prompt || context.prompt || '',
+        ...(imageTaskLimit ? { imageTaskLimit } : {}),
         ...(taskState ? { taskState } : {}),
         ...(taskLineage ? { taskLineage } : {}),
         content: context.content || '',

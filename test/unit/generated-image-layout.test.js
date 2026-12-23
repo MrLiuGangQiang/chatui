@@ -28,6 +28,51 @@ function renderFiveImages() {
   });
 }
 
+function renderImageSet(count, options = {}) {
+  const images = Array.from({ length: count }, (_, index) => ({
+    src: `indexeddb://progress-${index + 1}`,
+    width: 512,
+    height: 512,
+  }));
+  return imageResultWorkflow.renderImageResultHtml(images, {
+    escapeHtml: value => String(value ?? ''),
+    downloadAllImagesButtonHtml: () => '',
+    ...options,
+  });
+}
+
+function testAgentImageProgressShowsGeneratedCountAndLimitState() {
+  const partialHtml = renderImageSet(8, { taskLimit: 16 });
+  const partialDom = new JSDOM(`<main>${partialHtml}</main>`, { virtualConsole: new VirtualConsole() });
+  try {
+    const progress = partialDom.window.document.querySelector('.image-task-progress');
+    assert.ok(progress, 'Agent image results with a task limit must render a budget hint');
+    assert.strictEqual(progress.dataset.generatedCount, '8');
+    assert.strictEqual(progress.dataset.imageLimit, '16');
+    assert.match(progress.textContent, /已生成\s*8\s*\/\s*16\s*张/);
+    assert.match(progress.textContent, /单任务上限\s*16\s*张/);
+    assert.strictEqual(progress.classList.contains('is-limit'), false);
+  } finally {
+    partialDom.window.close();
+  }
+
+  const fullHtml = renderImageSet(16, { taskLimit: 16 });
+  const fullDom = new JSDOM(`<main>${fullHtml}</main>`, { virtualConsole: new VirtualConsole() });
+  try {
+    const progress = fullDom.window.document.querySelector('.image-task-progress');
+    assert.ok(progress);
+    assert.ok(progress.classList.contains('is-limit'), 'the budget hint must switch to the reached state at 16/16');
+    assert.match(progress.textContent, /已生成\s*16\s*\/\s*16\s*张/);
+    assert.match(progress.textContent, /已达到单任务上限/);
+    assert.match(progress.textContent, /新建一条消息继续生成/);
+  } finally {
+    fullDom.window.close();
+  }
+
+  const plainHtml = renderImageSet(1);
+  assert.ok(!plainHtml.includes('image-task-progress'), 'non-Agent image results must not invent a 16-image task cap');
+}
+
 function testGeneratedImageGridUsesUniformHeightAndAdaptiveWidth() {
   const css = buildCssBundle();
   const html = renderFiveImages();
@@ -75,6 +120,7 @@ function testStableImageBoxKeepsGeneratedHeightUniform() {
 }
 
 module.exports = [
+  testAgentImageProgressShowsGeneratedCountAndLimitState,
   testGeneratedImageGridUsesUniformHeightAndAdaptiveWidth,
   testStableImageBoxKeepsGeneratedHeightUniform,
 ];

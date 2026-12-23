@@ -225,6 +225,43 @@
 .route-execution-preview-copy>span{overflow:hidden!important;color:var(--msg-text-muted, #64748b)!important;font-size:12px!important;line-height:1.35!important;text-overflow:ellipsis!important;white-space:nowrap!important;}
 .route-execution-preview-detail{margin:0!important;color:var(--msg-text-faint, #94a3b8)!important;font-size:12px!important;line-height:1.35!important;}
 
+/* Per-task image budget for Agent image batches; colors follow the active skin. */
+.image-task-progress{
+  display:flex!important;
+  flex-wrap:wrap!important;
+  align-items:center!important;
+  justify-content:space-between!important;
+  gap:4px 12px!important;
+  width:100%!important;
+  max-width:100%!important;
+  margin-top:8px!important;
+  padding:7px 10px!important;
+  border:1px solid var(--skin-border,var(--msg-line,#dbe2db))!important;
+  border-radius:9px!important;
+  background:var(--skin-surface-soft,var(--msg-surface-subtle,#f6f8f4))!important;
+  color:var(--skin-text,var(--msg-text-body,#1e293b))!important;
+  font-size:12px!important;
+  line-height:1.45!important;
+  font-variant-numeric:tabular-nums!important;
+}
+.image-task-progress-count{
+  color:var(--skin-text,var(--msg-text-heading,#334155))!important;
+  font-weight:600!important;
+  white-space:nowrap!important;
+}
+.image-task-progress-note{
+  color:var(--skin-muted,var(--msg-text-muted,#64748b))!important;
+  text-align:right!important;
+}
+.image-task-progress.is-limit{
+  border-color:color-mix(in srgb,var(--skin-warning,#b45309) 34%,var(--skin-border,#dbe2db))!important;
+  background:color-mix(in srgb,var(--skin-warning,#b45309) 9%,var(--skin-surface,#fff))!important;
+}
+.image-task-progress.is-limit .image-task-progress-note{
+  color:var(--skin-warning,#b45309)!important;
+  font-weight:600!important;
+}
+
 /* Image grids: user uploads and assistant image results share row-first wrapping layout. */
 .user-attachment-preview-grid,
 .generated-image-grid{

@@ -62,6 +62,7 @@ function testActiveTextCallsitesKeepResponsesPrimaryWithoutIntentRouteFallback()
     'server/jobs/chat.js',
     'server/logging/request-trace.js',
     'server/proxy/openai.js',
+    'server/services/agent/responses-driver.service.js',
     'server/validators/dispatch-contract.validator.js',
     'shared/config/context-budget.js',
   ];
@@ -73,7 +74,7 @@ function testActiveTextCallsitesKeepResponsesPrimaryWithoutIntentRouteFallback()
   ].filter(relativePath => source(relativePath).includes('/chat/completions'))
     .sort();
   assert.deepStrictEqual(actualLegacyChatCompletionFiles, expectedLegacyChatCompletionFiles,
-    'only existing proxy/job compatibility boundaries may retain /chat/completions; active execution must stay Responses-only');
+    'only existing proxy/job boundaries and the DeepSeek native web-search transport may retain /chat/completions; ordinary agent execution must stay on Responses');
 
   const chatWorkflow = source('client/app/chat-workflow.js');
   const captionWorkflow = source('client/app/image-caption-workflow.js');

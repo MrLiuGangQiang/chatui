@@ -660,6 +660,18 @@ function imageResource(id, overrides = {}) {
   };
 }
 
+function existingImageArtifacts(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `existing_img_${index + 1}`,
+    filename: `existing-${index + 1}.png`,
+    mime: 'image/png',
+    kind: 'image',
+    width: 1,
+    height: 1,
+    byteLength: 1,
+  }));
+}
+
 function makeImageJobRunner(captured) {
   return async (job, options) => {
     captured.push({
@@ -699,6 +711,17 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
   assert.ok(generateDescriptor.description.includes('不得因历史消息或历史图片而调用'));
   assert.ok(editDescriptor.description.includes('仅当最后一条用户消息明确要求编辑图片时调用'));
   assert.ok(editDescriptor.description.includes('不得因历史消息或历史图片而调用'));
+  for (const descriptor of [generateDescriptor, editDescriptor]) {
+    assert.ok(descriptor.description.includes('1-4'), 'image tool descriptions must state the per-call quantity range');
+    assert.ok(descriptor.description.includes('16'), 'image tool descriptions must state the per-task image limit');
+    assert.ok(descriptor.description.includes(`如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张`),
+      'image tool descriptions must make the over-limit rule explicit before the first call');
+    assert.ok(descriptor.description.includes(`必须告知“单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张”`));
+    assert.ok(descriptor.description.includes('不得在过程说明、计划或最终回答中承诺或描述超过'));
+    assert.ok(descriptor.description.includes('过程说明中的数量与批次必须与实际调用一致'));
+    assert.ok(descriptor.inputSchema.properties.count.description.includes('不得超过剩余额度'));
+    assert.strictEqual(descriptor.inputSchema.properties.count.maximum, contract.AGENT_IMAGE_PER_CALL_MAX);
+  }
   const result = await adapter.execute({ name: 'image_generate', args: { prompt: '画一只猫', count: 2 } });
   assert.strictEqual(captured.length, 2);
   assert.ok(captured[0].job.payload.prompt.includes('画一只猫'));
@@ -714,6 +737,14 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
   assert.ok(!result.content.includes(PNG_BASE64));
   assert.ok(!result.content.includes('http'));
   assert.ok(!JSON.stringify(result.display).includes(PNG_BASE64));
+  assert.match(result.display.label, /本次 2 张/);
+  const output = JSON.parse(result.content);
+  assert.strictEqual(output.generatedCount, 2);
+  assert.strictEqual(output.taskGeneratedCount, 2);
+  assert.strictEqual(output.taskLimit, contract.AGENT_IMAGE_TASK_MAX);
+  assert.strictEqual(output.remainingCount, 14);
+  assert.match(output.budgetNotice, /2 \/ 16 张/);
+  assert.match(output.budgetNotice, /剩余 14 张/);
 }
 
 async function testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem() {
@@ -813,6 +844,119 @@ async function testImageToolRejectsInvalidParametersResourcesAndProviderCapabili
   const chatAdapter = createImageToolAdapter({ request: chatRequest, resources: [], artifacts: [], upstream: {} });
   assert.deepStrictEqual(chatAdapter.listTools(), []);
   await expectReject(chatAdapter.execute({ name: 'image_generate', args: { prompt: 'x' } }), error => error.code === 'AGENT_MODE_FORBIDDEN');
+}
+
+async function testImageToolReportsTaskLimitAndStopsBeforeExceedingIt() {
+  const overBudgetCaptured = [];
+  const nearLimitAdapter = createImageToolAdapter({
+    request: makeRequest(),
+    resources: [],
+    artifacts: existingImageArtifacts(13),
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(overBudgetCaptured),
+  });
+  await expectReject(
+    nearLimitAdapter.execute({ name: 'image_generate', args: { prompt: '画四张', count: 4 } }),
+    error => {
+      assert.strictEqual(error.code, 'AGENT_IMAGE_LIMIT_EXCEEDED');
+      assert.strictEqual(error.fatal, false);
+      assert.match(error.toolMessage, /13\/16/);
+      assert.match(error.toolMessage, /仅剩 3 张/);
+      assert.match(error.toolMessage, /本次未生成/);
+      assert.match(error.toolTraceSummary, /本次请求 4 张/);
+      return true;
+    },
+  );
+  assert.strictEqual(overBudgetCaptured.length, 0, 'an over-budget call must stop before starting upstream image jobs');
+
+  const captured = [];
+  const delivered = [];
+  const artifacts = existingImageArtifacts(14);
+  const adapter = createImageToolAdapter({
+    request: makeRequest(),
+    resources: [],
+    artifacts,
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: staged => delivered.push(...staged),
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  const completed = await adapter.execute({ name: 'image_generate', args: { prompt: '最后两张', count: 2 } });
+  assert.strictEqual(captured.length, 2);
+  assert.strictEqual(delivered.length, 2);
+  assert.match(completed.display.label, /本次 2 张/);
+  const completedOutput = JSON.parse(completed.content);
+  assert.strictEqual(completedOutput.taskGeneratedCount, 16);
+  assert.strictEqual(completedOutput.remainingCount, 0);
+  assert.strictEqual(completedOutput.limitReached, true);
+  assert.match(completedOutput.budgetNotice, /16 \/ 16 张，已达到单任务上限/);
+  assert.match(completedOutput.budgetNotice, /不要再调用图片工具/);
+  assert.match(completed.display.summary, /16 \/ 16/);
+  await expectReject(
+    adapter.execute({ name: 'image_generate', args: { prompt: '还能再画吗', count: 1 } }),
+    error => {
+      assert.strictEqual(error.code, 'AGENT_IMAGE_LIMIT_EXCEEDED');
+      assert.strictEqual(error.fatal, false);
+      assert.match(error.toolMessage, /16\/16/);
+      assert.match(error.toolMessage, /新建一条消息/);
+      assert.match(error.toolTraceSummary, /已生成 16 \/ 16 张/);
+      return true;
+    },
+  );
+  assert.strictEqual(captured.length, 2, 'a full task must not call upstream again');
+}
+
+async function testImageLimitReturnsToModelInsteadOfFailingAgentJob() {
+  const captured = [];
+  const artifacts = existingImageArtifacts(16);
+  const request = makeRequest({ messages: [{ role: 'user', content: '再生成四张图片' }] });
+  const adapter = createImageToolAdapter({
+    request,
+    resources: [],
+    artifacts,
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  let toolOutput = '';
+  const result = await runAgentKernel({
+    request,
+    toolRuntime: {
+      listTools() { return { functionTools: adapter.listTools(), providerTools: [] }; },
+      execute(call) { return adapter.execute(call); },
+    },
+    driver: {
+      createSession: () => ({
+        async runTurn({ round, functionOutputs }) {
+          if (round === 1) {
+            return {
+              text: '',
+              functionCalls: [{ callId: 'img_over', name: 'image_generate', arguments: '{"prompt":"再画四张","count":4}' }],
+              streamedText: false,
+            };
+          }
+          toolOutput = functionOutputs?.[0]?.output || '';
+          return {
+            text: '已生成 16 / 16 张，已达到单任务上限，请新建一条消息继续生成。',
+            functionCalls: [],
+            streamedText: false,
+          };
+        },
+        close() {},
+      }),
+    },
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.toolCalls, 1);
+  assert.strictEqual(captured.length, 0, 'limit checks must stop before any upstream image request');
+  assert.ok(toolOutput.includes('AGENT_IMAGE_LIMIT_EXCEEDED'));
+  assert.ok(toolOutput.includes('16/16'));
+  const step = result.trace.steps.find(item => item.id === 'tool-img_over');
+  assert.strictEqual(step.status, 'failed');
+  assert.strictEqual(step.label, '生成图片（本次 4 张）');
+  assert.match(step.summary, /已达单任务上限/);
+  assert.match(result.text, /16 \/ 16/);
 }
 
 function testImageMimeDetectionUsesMagicBytesAndRejectsInvalidOrGuessedInput() {
@@ -1063,5 +1207,7 @@ module.exports = [
   testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem,
   testImageToolEditMapsTargetReferenceStyleAndMaskRoles,
   testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities,
+  testImageToolReportsTaskLimitAndStopsBeforeExceedingIt,
+  testImageLimitReturnsToModelInsteadOfFailingAgentJob,
   testImageMimeDetectionUsesMagicBytesAndRejectsInvalidOrGuessedInput,
 ];

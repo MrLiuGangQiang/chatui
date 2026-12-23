@@ -23,7 +23,7 @@ function normalizeWebSource(value = {}) {
   if (!/^https?:\/\//i.test(url)) return null;
   return {
     url,
-    title: String(value?.title || value?.name || value?.domain || url).replace(/\s+/g, ' ').trim().slice(0, 240),
+    title: String(value?.title || value?.name || value?.site_name || value?.domain || url).replace(/\s+/g, ' ').trim().slice(0, 240),
   };
 }
 
@@ -44,7 +44,7 @@ function extractResponsesSources(value = null) {
       seenUrls.add(source.url);
       found.push(source);
     }
-    for (const key of ['annotation', 'annotations', 'source', 'sources', 'action', 'item', 'output', 'content', 'response']) {
+    for (const key of ['annotation', 'annotations', 'citation', 'citations', 'source', 'sources', 'action', 'item', 'output', 'content', 'response', 'page', 'pages', 'url_citation']) {
       if (Object.prototype.hasOwnProperty.call(node, key)) visit(node[key], depth + 1);
     }
   };
@@ -78,7 +78,6 @@ function extractResponsesStreamDelta(event) {
   const done = type === 'response.completed';
   if (/\.done$/i.test(type) || done) return { content: '', reasoning: '', sources: extractResponsesSources(event), done };
   const isReasoning = /reasoning/i.test(type);
-  const isSummary = /summary/i.test(type);
   const content = normalizeContentText(
     (!isReasoning ? event?.delta : '') ||
     (!isReasoning ? event?.text : '') ||
@@ -86,7 +85,7 @@ function extractResponsesStreamDelta(event) {
     (!isReasoning ? event?.response?.output_text?.delta : '') ||
     ''
   );
-  const reasoningDelta = isReasoning && isSummary ? (event?.delta || event?.text || event?.content || event?.output_text || '') : '';
+  const reasoningDelta = isReasoning ? (event?.delta || event?.text || event?.content || event?.output_text || '') : '';
   const reasoning = normalizeReasoningText(
     event?.summary_text_delta ||
     event?.reasoning_summary_text_delta ||

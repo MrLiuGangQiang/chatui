@@ -86,10 +86,25 @@
     return visible.map((item, index) => imageItemHtml(item, index, options)).join('');
   }
 
-  function renderImageResultHtml(images = [], { escapeHtml = value => String(value || ''), downloadAllImagesButtonHtml = () => '', transparentPixel = FALLBACK_TRANSPARENT_PIXEL } = {}) {
+  function imageTaskLimitNumber(value = 0) {
+    const limit = Math.floor(Number(value) || 0);
+    return Number.isSafeInteger(limit) && limit > 0 ? limit : 0;
+  }
+
+  function imageTaskProgressHtml(generatedCount = 0, taskLimit = 0, escapeHtml = value => String(value || '')) {
+    const limit = imageTaskLimitNumber(taskLimit);
+    if (!limit) return '';
+    const generated = Math.max(0, Math.floor(Number(generatedCount) || 0));
+    const reached = generated >= limit;
+    const note = reached ? '已达到单任务上限，请新建一条消息继续生成' : `单任务上限 ${limit} 张`;
+    return `<div class="image-task-progress${reached ? ' is-limit' : ''}" data-image-task-progress="1" data-generated-count="${generated}" data-image-limit="${limit}" role="status" aria-live="polite"><span class="image-task-progress-count">已生成 ${generated} / ${limit} 张</span><span class="image-task-progress-note">${escapeHtml(note)}</span></div>`;
+  }
+
+  function renderImageResultHtml(images = [], { escapeHtml = value => String(value || ''), downloadAllImagesButtonHtml = () => '', transparentPixel = FALLBACK_TRANSPARENT_PIXEL, taskLimit = 0 } = {}) {
     const visible = (Array.isArray(images) ? images : []).filter(item => String(item?.src || item?.persistedSrc || '').startsWith('indexeddb://'));
     if (!visible.length) return '';
     const actions = downloadAllImagesButtonHtml();
+    const progress = imageTaskProgressHtml(visible.length, taskLimit, escapeHtml);
     // A single image uses the same reserved-slot geometry as a multi-image
     // batch, so its pending card and completed thumbnail have identical layout.
     if (visible.length === 1) {
@@ -98,10 +113,10 @@
         escapeHtml,
         transparentPixel,
       });
-      return `${grid}${actions ? `<div class="image-download-row">${actions}</div>` : ''}`;
+      return `${progress}${grid}${actions ? `<div class="image-download-row">${actions}</div>` : ''}`;
     }
     const items = imageItemsHtml(visible, { escapeHtml, transparentPixel });
-    return `<div class="generated-image-grid" data-generated-images="1">${items}</div>${actions ? `<div class="image-download-row">${actions}</div>` : ''}`;
+    return `${progress}<div class="generated-image-grid" data-generated-images="1">${items}</div>${actions ? `<div class="image-download-row">${actions}</div>` : ''}`;
   }
 
   function batchStatusHtml(statusHtml = '', complete = false) {
@@ -379,6 +394,7 @@
       escapeHtml: deps.escapeHtml,
       downloadAllImagesButtonHtml: deps.downloadAllImagesButtonHtml,
       transparentPixel: root?.ChatUIApp?.imageStore?.TRANSPARENT_PIXEL || FALLBACK_TRANSPARENT_PIXEL,
+      taskLimit: imageTaskLimitNumber(imageContext?.imageTaskLimit ?? imageContext?.image_task_limit),
       ...options,
     });
   }
@@ -402,6 +418,7 @@
       throw new TypeError('Task continuity protocol is unavailable');
     }
     const taskState = taskContinuity.normalizeOptionalTaskContinuity(options.taskState);
+    const imageTaskLimit = imageTaskLimitNumber(options.imageTaskLimit ?? options.image_task_limit);
     const extracted = deps.extractImageResult(result);
     const fileNames = root?.ChatUIFileNames || (typeof window !== 'undefined' ? window.ChatUIFileNames : null);
     if (extracted && extracted.kind === 'empty') return { html: '没有返回图片数据', raw: extracted.raw, metaText: elapsedText ? `RT ${elapsedText}` : '' };
@@ -534,6 +551,7 @@
       escapeHtml: deps.escapeHtml,
       downloadAllImagesButtonHtml: deps.downloadAllImagesButtonHtml,
       transparentPixel: root?.ChatUIApp?.imageStore?.TRANSPARENT_PIXEL || FALLBACK_TRANSPARENT_PIXEL,
+      taskLimit: imageTaskLimit,
     });
     return {
       raw: storedImages.map(item => item.raw).join('\n'),
@@ -544,6 +562,7 @@
         prompt: options.prompt || '',
         routePrompt: options.routePrompt || '',
         resolvedGoal: options.resolvedGoal || options.routePrompt || options.prompt || '',
+        ...(imageTaskLimit ? { imageTaskLimit } : {}),
         ...(taskState ? { taskState } : {}),
         ...(taskLineage ? { taskLineage } : {}),
         mode: 'image',

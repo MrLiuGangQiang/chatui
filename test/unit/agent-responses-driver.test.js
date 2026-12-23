@@ -64,6 +64,17 @@ function mockUpstreamHandler(responses, calls) {
   };
 }
 
+function testBuildAgentInputIncludesCurrentDateAndBuiltinSearchGuidance() {
+  const input = buildAgentInput(makeRequest(), { now: new Date('2026-12-23T04:00:00Z') });
+  const systemMessage = input.find(message => message.role === 'system');
+  const systemText = typeof systemMessage?.content === 'string'
+    ? systemMessage.content
+    : JSON.stringify(systemMessage?.content || '');
+  assert.ok(systemText.includes('2026-12-23'));
+  assert.match(systemText, /search_web/);
+  assert.match(systemText, /必须调用/);
+}
+
 function testResponsesPayloadBuildsMultimodalInputAndTools() {
   const request = makeRequest({
     model: { chat: 'qwen-plus', image: 'image-test' },
@@ -112,13 +123,13 @@ function testResponsesPayloadBuildsMultimodalInputAndTools() {
 }
 
 function testResponsesPayloadPrefersDedicatedAgentModel() {
-  const request = makeRequest({ model: { chat: 'chat-fallback', agent: 'qwen-plus' } });
+  const request = makeRequest({ model: { chat: 'chat-fallback', agent: 'qwen-plus', search: 'search-only' } });
   const payload = buildResponsesPayload({
     request,
     input: buildAgentInput(request),
     tools: [],
   });
-  assert.strictEqual(payload.model, 'qwen-plus', 'Agent model must win over the chat fallback');
+  assert.strictEqual(payload.model, 'qwen-plus', 'Agent model must win over the chat fallback and must not use the search-only model');
   assert.deepStrictEqual(payload.reasoning, { effort: 'none' });
   assert.strictEqual(Object.hasOwn(payload, 'enable_thinking'), false);
   assert.strictEqual(Object.hasOwn(payload, 'thinking'), false);
@@ -272,6 +283,17 @@ function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
   assert.ok(input[0].content.includes('"source":"history"'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('仅当最后一条用户消息明确要求生成或编辑图片时'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('不得仅因历史中出现过生图、改图或查询请求就重复执行它们'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`每次调用都必须按用户要求设置 count（1-${contract.AGENT_IMAGE_PER_CALL_MAX}`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`用户未指定数量时设为 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`单个 Agent 任务累计最多 ${contract.AGENT_IMAGE_TASK_MAX} 张`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('每次调用生成或编辑了多少张'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`已生成 X / ${contract.AGENT_IMAGE_TASK_MAX} 张`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`该上限从第一次调用前就生效（第 1 轮按已生成 0 / ${contract.AGENT_IMAGE_TASK_MAX} 张`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`必须直接说明“单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张”`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes(`不得在过程说明、计划或最终回答中承诺或描述超过 ${contract.AGENT_IMAGE_TASK_MAX} 张的总量`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不得说“分 5 批生成 20 张”'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('过程说明中的数量与批次必须与实际调用一致'));
   assert.strictEqual(lastUser.role, 'user');
   assert.ok(Array.isArray(lastUser.content), 'history-only turns must keep a clear current-turn boundary');
   const lastText = lastUser.content
@@ -670,6 +692,165 @@ function testResponsesDriverRecordsNativeWebSearchAndAppendsSources() {
   });
 }
 
+async function testResponsesDriverStreamsDeepSeekWebSearchReasoningAndSources() {
+  const calls = [];
+  const deepSeekSources = [
+    { type: 'url', url: 'https://example.com/a', title: '来源 A', site_name: '站点 A' },
+    { type: 'url', url: 'https://example.com/b', title: '', site_name: '站点 B' },
+  ];
+  const stream = [
+    sseEvent({
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: {
+        id: 'srvtoolu_1',
+        type: 'web_search_call',
+        status: 'in_progress',
+        kind: 'search',
+        action: { type: 'search', queries: ['郑州漫想谷 郑州城发安居'], sources: deepSeekSources },
+      },
+    }),
+    sseEvent({ type: 'response.web_search_call.in_progress', output_index: 0 }),
+    sseEvent({ type: 'response.web_search_call.searching', output_index: 0 }),
+    sseEvent({ type: 'response.web_search_call.completed', output_index: 0 }),
+    sseEvent({
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: {
+        id: 'srvtoolu_1',
+        type: 'web_search_call',
+        status: 'completed',
+        kind: 'search',
+        action: { type: 'search', sources: deepSeekSources },
+      },
+    }),
+    sseEvent({
+      type: 'response.output_item.added',
+      output_index: 1,
+      item: { id: 'rs_1', type: 'reasoning', status: 'in_progress', summary: [], content: [] },
+    }),
+    sseEvent({ type: 'response.reasoning_text.delta', output_index: 1, item_id: 'rs_1', delta: '先核对公开信息。' }),
+    sseEvent({ type: 'response.reasoning_text.done', output_index: 1, item_id: 'rs_1', text: '先核对公开信息。' }),
+    sseEvent({ type: 'response.output_text.delta', output_index: 2, item_id: 'msg_1', delta: '两家公司存在业务合作。' }),
+    sseEvent({
+      type: 'response.output_text.annotation.added',
+      output_index: 2,
+      item_id: 'msg_1',
+      annotation: { type: 'url_citation', url: 'https://example.com/c', title: '公开报道' },
+    }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [
+          {
+            id: 'srvtoolu_1',
+            type: 'web_search_call',
+            status: 'completed',
+            kind: 'search',
+            action: { type: 'search', sources: deepSeekSources },
+          },
+          {
+            id: 'rs_1',
+            type: 'reasoning',
+            summary: [],
+            content: [{ type: 'reasoning_text', text: '先核对公开信息。' }],
+          },
+          {
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            content: [{
+              type: 'output_text',
+              text: '两家公司存在业务合作。',
+              annotations: [{ type: 'url_citation', url: 'https://example.com/c', title: '公开报道' }],
+            }],
+          },
+        ],
+      },
+    }),
+  ].join('');
+  const driver = createResponsesDriver({
+    baseUrl: 'https://ingress.example/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], calls),
+  });
+  const nativeTools = [];
+  let reasoning = '';
+  const session = driver.createSession({
+    request: makeRequest({ model: { chat: 'deepseek-pro', image: 'image-test' } }),
+    onNativeTool: tool => nativeTools.push(tool),
+    onReasoningDelta: delta => { reasoning += delta; },
+  });
+  const functionTool = {
+    name: 'lookup',
+    title: '查询',
+    description: '查询内部信息',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  };
+  const result = await session.runTurn({
+    round: 1,
+    tools: [functionTool],
+    providerTools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+  });
+
+  assert.strictEqual(calls[0].body.model, 'deepseek-pro');
+  assert.deepStrictEqual(
+    calls[0].body.tools.map(tool => tool.type),
+    ['function', 'deepseek_web_search', 'deepseek_read_url'],
+    'DeepSeek web tools may coexist with function tools but not with OpenAI web_search',
+  );
+  assert.ok(!calls[0].body.tools.some(tool => tool.type === 'web_search'));
+  assert.ok(nativeTools.some(tool => tool.id === 'srvtoolu_1' && tool.type === 'web_search' && tool.phase === 'running'));
+  assert.strictEqual(
+    nativeTools.filter(tool => tool.id === 'srvtoolu_1' && tool.phase === 'completed').length,
+    1,
+    'streaming lifecycle and completed output must not duplicate the search step',
+  );
+  assert.ok(reasoning.includes('先核对公开信息。'));
+  assert.strictEqual(result.reasoning, '先核对公开信息。');
+  assert.deepStrictEqual(result.sources, [
+    { url: 'https://example.com/a', title: '来源 A' },
+    { url: 'https://example.com/b', title: '站点 B' },
+    { url: 'https://example.com/c', title: '公开报道' },
+  ]);
+  assert.ok(result.text.includes('### 来源'));
+  assert.ok(result.text.includes('[站点 B](https://example.com/b)'));
+}
+
+function testResponseNormalizationReadsDeepSeekReasoningTextAndSources() {
+  const normalized = normalizeResponseObject({
+    status: 'completed',
+    output: [
+      {
+        id: 'srvtoolu_2',
+        type: 'web_search_call',
+        status: 'completed',
+        kind: 'search',
+        action: {
+          type: 'search',
+          sources: [{ type: 'url', url: 'https://example.com/deepseek', title: '', site_name: 'DeepSeek 来源' }],
+        },
+      },
+      {
+        id: 'rs_2',
+        type: 'reasoning',
+        summary: [],
+        content: [{ type: 'reasoning_text', text: '逐步核对。' }],
+      },
+      {
+        id: 'msg_2',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: '结论。' }],
+      },
+    ],
+  }, { offeredWebSearch: true });
+
+  assert.strictEqual(normalized.reasoning, '逐步核对。');
+  assert.deepStrictEqual(normalized.nativeTools, [{ id: 'srvtoolu_2', type: 'web_search', phase: 'completed' }]);
+  assert.deepStrictEqual(normalized.sources, [{ url: 'https://example.com/deepseek', title: 'DeepSeek 来源' }]);
+}
+
 async function testResponsesDriverEmitsStreamingTextBeforeCompletion() {
   let releaseCompletion;
   const completionGate = new Promise(resolve => { releaseCompletion = resolve; });
@@ -868,7 +1049,57 @@ function testResponsesDriverFailsClosedWithoutRetryWhenWebSearchRejected() {
   );
 }
 
-function testResponsesDriverDoesNotGuessWebSearchRejectionFromMessageText() {
+function testResponsesDriverClassifiesKnownDeepSeekWebToolRejection() {
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({
+        error: {
+          message: 'tools: other tools cannot be used together with `deepseek_web_search`, `deepseek_read_url`, `safety_check` or `title` yet',
+        },
+      }, 500),
+    ], calls),
+  });
+  const session = driver.createSession({
+    request: makeRequest({ model: { chat: 'deepseek-flash', image: 'image-test' } }),
+  });
+  return session.runTurn({
+    round: 1,
+    providerTools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+  }).then(
+    () => { throw new Error('expected DeepSeek web tool rejection'); },
+    error => {
+      assert.strictEqual(error.code, 'AGENT_WEB_SEARCH_UNSUPPORTED');
+      assert.match(error.message, /联网搜索/);
+      assert.strictEqual(calls.length, 1, 'a rejected web tool request must not be retried automatically');
+    },
+  );
+}
+
+function testResponsesDriverMarksGenericWebSearchCandidateFailures() {
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({ error: { message: 'gateway internal error' } }, 500),
+    ], calls),
+  });
+  return driver.createSession({ request: makeRequest() }).runTurn({
+    round: 1,
+    providerTools: [{ type: 'web_search' }],
+  }).then(
+    () => { throw new Error('expected upstream failure'); },
+    error => {
+      assert.strictEqual(error.code, 'AGENT_UPSTREAM_UNAVAILABLE');
+      assert.strictEqual(error.webSearchCandidateFailed, true,
+        'a server-side rejection of one offered search method must remain eligible for the next candidate');
+      assert.strictEqual(calls.length, 1);
+    },
+  );
+}
+
+function testResponsesDriverClassifiesExplicitWebSearchMessageRejection() {
   const calls = [];
   const driver = createResponsesDriver({
     baseUrl: 'https://api.example.com/v1',
@@ -878,10 +1109,14 @@ function testResponsesDriverDoesNotGuessWebSearchRejectionFromMessageText() {
   });
   const session = driver.createSession({ request: makeRequest() });
   return session.runTurn({ round: 1, providerTools: [{ type: 'web_search' }] }).then(
-    () => { throw new Error('expected upstream rejection'); },
+    () => { throw new Error('expected web search rejection'); },
     error => {
-      assert.strictEqual(error.code, 'AGENT_UPSTREAM_REJECTED', 'classification must rely on structured code/param, not message text');
-      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(
+        error.code,
+        'AGENT_WEB_SEARCH_UNSUPPORTED',
+        'explicit provider messages that name an offered web tool and reject it must trigger candidate fallback',
+      );
+      assert.strictEqual(calls.length, 1, 'the driver reports the rejection and leaves ordered fallback to the kernel');
     },
   );
 }
@@ -937,6 +1172,8 @@ function testResponsesToolDescriptionPreservesLargeSelectorCatalog() {
   assert.ok(AGENT_SYSTEM_PROMPT.includes('不要连续空轮询'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('调用工具前不要输出任何过渡、预告或计划文字'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('只有准备给出最终回答时才输出面向用户的正文'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('若模型通道仍产生过程说明（commentary）'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不得承诺超过上限或尚未执行的数量'));
 }
 
 function testResponsesDriverFinalizeTurnDisablesToolsAndAddsNotice() {
@@ -1730,6 +1967,7 @@ module.exports = [
   testAgentKernelExecutesImageToolFromStreamedDsmlCall,
   testAgentKernelRejectsUnofferedDsmlToolCall,
   testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped,
+  testBuildAgentInputIncludesCurrentDateAndBuiltinSearchGuidance,
   testResponsesPayloadBuildsMultimodalInputAndTools,
   testResponsesPayloadPrefersDedicatedAgentModel,
   testResponsesPayloadSetsRequiredToolChoiceForToolPhase,
@@ -1747,12 +1985,16 @@ module.exports = [
   testResponsesDriverResolvesPhaseByOutputIndexWhenDeltaOmitsItemId,
   testResponsesDriverExcludesCommentaryFromCompletedOutputText,
   testResponsesDriverRecordsNativeWebSearchAndAppendsSources,
+  testResponsesDriverStreamsDeepSeekWebSearchReasoningAndSources,
+  testResponseNormalizationReadsDeepSeekReasoningTextAndSources,
   testResponsesDriverEmitsStreamingTextBeforeCompletion,
   testResponsesDriverReportsFunctionCallBeforeCompletion,
   testResponsesDriverPreservesUpstreamStreamingAndNonStreamingModes,
   testResponsesDriverSanitizesUpstreamAuthErrors,
   testResponsesDriverFailsClosedWithoutRetryWhenWebSearchRejected,
-  testResponsesDriverDoesNotGuessWebSearchRejectionFromMessageText,
+  testResponsesDriverClassifiesKnownDeepSeekWebToolRejection,
+  testResponsesDriverMarksGenericWebSearchCandidateFailures,
+  testResponsesDriverClassifiesExplicitWebSearchMessageRejection,
   testResponsesDriverHonorsAbortSignal,
   testResponsesToolDescriptionPreservesLargeSelectorCatalog,
   testResponsesDriverFinalizeTurnDisablesToolsAndAddsNotice,

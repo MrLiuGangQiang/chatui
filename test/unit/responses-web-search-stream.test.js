@@ -3,6 +3,7 @@
 const assert = require('assert');
 const {
   createResponsesCompactStreamNormalizer,
+  extractResponsesSources,
 } = require('../../server/proxy/responses-stream');
 
 function sse(data, event = '') {
@@ -59,7 +60,57 @@ function testResponsesCompactStreamRejectsMalformedJsonInsteadOfEmittingDone() {
   assert.throws(() => normalizer.push('data: {bad json}\n\n'), error => error.code === 'RESPONSES_STREAM_INVALID_EVENT');
 }
 
+function testResponsesSourcesIncludeDeepSeekActionsPagesAndNestedCitations() {
+  const sources = extractResponsesSources({
+    output: [
+      {
+        type: 'web_search_call',
+        id: 'srvtoolu_1',
+        status: 'completed',
+        action: {
+          type: 'search',
+          sources: [
+            { type: 'url', url: 'https://example.com/a', title: '来源 A' },
+            { type: 'url', url: 'https://example.com/b', title: '', site_name: '站点 B' },
+          ],
+        },
+        page: { url: 'https://example.com/page', title: '已读页面' },
+      },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{
+          type: 'output_text',
+          text: '结论',
+          annotations: [{
+            type: 'url_citation',
+            url_citation: { type: 'url_citation', url: 'https://example.com/cite', title: '引用来源' },
+          }],
+        }],
+      },
+    ],
+  });
+  assert.deepStrictEqual(sources, [
+    { url: 'https://example.com/a', title: '来源 A' },
+    { url: 'https://example.com/b', title: '站点 B' },
+    { url: 'https://example.com/page', title: '已读页面' },
+    { url: 'https://example.com/cite', title: '引用来源' },
+  ]);
+}
+
+function testResponsesCompactStreamExtractsDeepSeekReasoningText() {
+  const normalizer = createResponsesCompactStreamNormalizer({ startedAt: 100, now: () => 120 });
+  const upstream = [
+    sse({ type: 'response.reasoning_text.delta', delta: '先核对公开信息。' }),
+    sse({ type: 'response.completed', response: {} }),
+  ].join('');
+  const updates = compactUpdates(normalizer.push(upstream) + normalizer.end());
+  assert.strictEqual(updates.map(update => update.r || '').join(''), '先核对公开信息。');
+}
+
 module.exports = [
   testResponsesCompactStreamRejectsMalformedJsonInsteadOfEmittingDone,
   testResponsesCompactStreamAppendsUniqueWebSearchSourcesBeforeDone,
+  testResponsesSourcesIncludeDeepSeekActionsPagesAndNestedCitations,
+  testResponsesCompactStreamExtractsDeepSeekReasoningText,
 ];

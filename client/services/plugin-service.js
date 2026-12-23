@@ -4,6 +4,7 @@
   const SELECTED_TOOLS_KEY = 'chatui.plugins.selected-tools.v3';
   const ENABLED_PLUGINS_KEY = 'chatui.plugins.enabled.v3';
   const CLIENT_TOKENS_KEY = 'chatui.plugins.client-tokens.v1';
+  const WEB_SEARCH_ENABLED_KEY = 'chatui.tools.web-search-enabled.v1';
   const MAX_ENABLED_PLUGIN_IDS = 64;
   const MAX_CLIENT_TOKENS = 64;
   const MAX_CLIENT_TOKEN_LENGTH = 4096;
@@ -87,6 +88,23 @@
   function saveSelectedToolIds(ids = [], storage = root?.localStorage) {
     const normalized = normalizeIdList(ids);
     try { storage?.setItem?.(SELECTED_TOOLS_KEY, JSON.stringify(normalized)); } catch {}
+    return normalized;
+  }
+
+  function webSearchEnabled(storage = root?.localStorage) {
+    let raw;
+    try { raw = storage?.getItem?.(WEB_SEARCH_ENABLED_KEY); } catch { return true; }
+    if (raw === null || raw === undefined || raw === '') return true;
+    let value = raw;
+    try { value = JSON.parse(raw); } catch {}
+    if (value === false || value === 0) return false;
+    if (typeof value === 'string' && /^(?:false|0|off|disabled)$/i.test(value.trim())) return false;
+    return true;
+  }
+
+  function saveWebSearchEnabled(enabled, storage = root?.localStorage) {
+    const normalized = enabled !== false;
+    try { storage?.setItem?.(WEB_SEARCH_ENABLED_KEY, JSON.stringify(normalized)); } catch {}
     return normalized;
   }
 
@@ -286,6 +304,9 @@
     SELECTED_TOOLS_KEY,
     ENABLED_PLUGINS_KEY,
     CLIENT_TOKENS_KEY,
+    WEB_SEARCH_ENABLED_KEY,
+    webSearchEnabled,
+    saveWebSearchEnabled,
     enabledPluginIds,
     saveEnabledPluginIds,
     hasSelectedToolPreference,

@@ -2,7 +2,7 @@
   'use strict';
 
   const DEFAULT_BASE_URL = 'https://ingress.lfans.cn/v1';
-  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', agentModel: '', imageModel: '', imageSize: 'auto', webSearchEnabled: false, systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
+  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', agentModel: '', searchModel: '', imageModel: '', imageSize: 'auto', systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
 
   function createConfigWorkflow(deps = {}) {
     const { state, getElement, localStorage, document, window, setTimeout, renderModelOptions, updateCustomSelect, enhanceConfigSelects, closeAllCustomSelects, saveSessionsMeta, toast, renderSessionModelArea = () => {} } = deps;
@@ -51,34 +51,35 @@
       if(legacyApiKey)delete stored.apiKey;
       const config={...defaults,...stored,apiKey:persistedApiKey||legacyApiKey};
       if(config.apiKey&&!readPersistedApiKey())writePersistedApiKey(config.apiKey);
-      const baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt"),webSearchEl=getElement("webSearchEnabled");
+      const baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt");
       if(baseEl){baseEl.value=config.baseUrl||defaults.baseUrl;baseEl.readOnly=!1}
       if(apiEl)apiEl.value=config.apiKey||"";
       if(sizeEl){sizeEl.value=config.imageSize||defaults.imageSize;updateCustomSelect(sizeEl)}
-      if(webSearchEl)webSearchEl.checked=config.webSearchEnabled===true;
       if(systemEl)systemEl.value=config.systemPrompt||"";
       if(styleEl)styleEl.value=config.imageStylePrompt||"";
       state.models=Array.isArray(config.models)?config.models:[];
       state.modelMeta=normalizeModelMeta(state.models,config.modelMeta||{});
-      const availableModels=new Set(state.models),chatModel=availableModels.has(config.chatModel)?config.chatModel:"",imageModel=availableModels.has(config.imageModel)?config.imageModel:"",storedAgentModel=String(config.agentModel||"").trim(),agentModel=availableModels.has(storedAgentModel)?storedAgentModel:"";
+      const availableModels=new Set(state.models),chatModel=availableModels.has(config.chatModel)?config.chatModel:"",imageModel=availableModels.has(config.imageModel)?config.imageModel:"",storedAgentModel=String(config.agentModel||"").trim(),agentModel=availableModels.has(storedAgentModel)?storedAgentModel:"",storedSearchModel=String(config.searchModel||"").trim(),searchModel=availableModels.has(storedSearchModel)?storedSearchModel:"";
       renderModelOptions(chatModel,imageModel);
       const agentEl=getElement("agentModel");
       if(agentEl){agentEl.value=agentModel;updateCustomSelect(agentEl)}
-      if(legacyApiKey||hadLegacyRouteModel||config.chatModel!==chatModel||config.imageModel!==imageModel||storedAgentModel!==agentModel)saveConfig(!0);
+      const searchEl=getElement("searchModel");
+      if(searchEl){searchEl.value=searchModel;updateCustomSelect(searchEl)}
+      if(legacyApiKey||hadLegacyRouteModel||config.chatModel!==chatModel||config.imageModel!==imageModel||storedAgentModel!==agentModel||storedSearchModel!==searchModel)saveConfig(!0);
       void loadPublicContext()
     }
 
     function getConfig(){
-      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),agentEl=getElement("agentModel"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt"),webSearchEl=getElement("webSearchEnabled");
+      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),agentEl=getElement("agentModel"),searchEl=getElement("searchModel"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt");
       const storedModels=Array.isArray(stored.models)?stored.models:[],models=Array.isArray(state.models)&&state.models.length?state.models:storedModels,context=state.publicContext&&"object"==typeof state.publicContext?state.publicContext:stored.context&&"object"==typeof stored.context?stored.context:{};
       return{
         baseUrl:(baseEl?.value.trim()||DEFAULT_BASE_URL).replace(/\/+$/, ""),
         apiKey:String(apiEl?apiEl.value:readPersistedApiKey()||"").trim(),
         chatModel:String(chatEl?chatEl.value:stored.chatModel||"").trim(),
         agentModel:String(agentEl?agentEl.value:stored.agentModel||"").trim(),
+        searchModel:String(searchEl?searchEl.value:stored.searchModel||"").trim(),
         imageModel:String(imageEl?imageEl.value:stored.imageModel||"").trim(),
         imageSize:String(sizeEl?sizeEl.value:stored.imageSize||defaults.imageSize).trim()||defaults.imageSize,
-        webSearchEnabled:webSearchEl ? webSearchEl.checked===true : stored.webSearchEnabled===true,
         systemPrompt:String(systemEl?systemEl.value:stored.systemPrompt||"").trim(),
         imageStylePrompt:String(styleEl?styleEl.value:stored.imageStylePrompt||"").trim(),
         models,
@@ -94,11 +95,12 @@
 
     function saveConfig(e=!1){
       cleanupLegacyConfigCache();
-      const previous=readJsonStorage(CONFIG_KEY,{}),config=getConfig(),chatModelChanged=String(previous.chatModel||"").trim()!==config.chatModel,agentModelChanged=String(previous.agentModel||"").trim()!==config.agentModel;
-      if((chatModelChanged||agentModelChanged)&&hasBusySession()){
+      const previous=readJsonStorage(CONFIG_KEY,{}),config=getConfig(),chatModelChanged=String(previous.chatModel||"").trim()!==config.chatModel,agentModelChanged=String(previous.agentModel||"").trim()!==config.agentModel,searchModelChanged=String(previous.searchModel||"").trim()!==config.searchModel;
+      if((chatModelChanged||agentModelChanged||searchModelChanged)&&hasBusySession()){
         restoreSavedModel("chatModel",previous);
         restoreSavedModel("agentModel",previous);
-        toast?.(agentModelChanged&&!chatModelChanged?"\u4efb\u52a1\u8fdb\u884c\u4e2d\uff0c\u8bf7\u505c\u6b62\u6216\u7b49\u5f85\u6240\u6709\u4efb\u52a1\u5b8c\u6210\u540e\u518d\u5207\u6362 Agent \u6a21\u578b":"\u4efb\u52a1\u8fdb\u884c\u4e2d\uff0c\u8bf7\u505c\u6b62\u6216\u7b49\u5f85\u6240\u6709\u4efb\u52a1\u5b8c\u6210\u540e\u518d\u5207\u6362\u804a\u5929\u6a21\u578b");
+        restoreSavedModel("searchModel",previous);
+        toast?.(searchModelChanged&&!agentModelChanged&&!chatModelChanged?"任务进行中，请停止或等待所有任务完成后再切换搜索模型":agentModelChanged&&!chatModelChanged?"任务进行中，请停止或等待所有任务完成后再切换 Agent 模型":"任务进行中，请停止或等待所有任务完成后再切换聊天模型");
         return!1
       }
       writePersistedApiKey(config.apiKey);
@@ -106,9 +108,9 @@
         baseUrl:config.baseUrl,
         chatModel:config.chatModel,
         agentModel:config.agentModel,
+        searchModel:config.searchModel,
         imageModel:config.imageModel,
         imageSize:config.imageSize,
-        webSearchEnabled:config.webSearchEnabled===true,
         systemPrompt:config.systemPrompt,
         imageStylePrompt:config.imageStylePrompt,
         models:Array.isArray(state.models)?state.models:[],

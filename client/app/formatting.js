@@ -293,32 +293,42 @@
     return '<span class="intent-reasoning-pulse" aria-hidden="true"></span>';
   }
 
-  function intentReasoningHtml(trace = {}, { collapsed = false, currentStatus = '', variant = '' } = {}) {
+  function intentReasoningHtml(trace = {}, { collapsed = false, currentStatus = '', headerTitle = '', variant = '' } = {}) {
     const steps = Array.isArray(trace?.steps) ? trace.steps : [];
     const humanize = executionStatus.humanizeStatusText || (value => String(value || ''));
     const terminal = ['ready', 'failed', 'cancelled'].includes(String(trace?.status || ''));
     const derivedStatus = traceStatusTitle(trace);
     const suppliedStatus = boundedDisplayText(currentStatus, 80);
+    const suppliedHeader = boundedDisplayText(headerTitle, 80);
     const title = terminal
       ? derivedStatus
-      : (suppliedStatus && !steps.length ? suppliedStatus : derivedStatus);
+      : (suppliedHeader || (suppliedStatus && !steps.length ? suppliedStatus : derivedStatus));
     const current = currentTraceStep(trace);
     const progressText = String(trace?.progressText || '');
-    const progressHtml = progressText
-      ? `<div class="intent-reasoning-progress-text" data-intent-progress-text="true">${escapeHtml(progressText)}</div>`
+    const progressStepIndex = progressText
+      ? steps.findIndex(step => String(step?.stage || '') === 'understand' || String(step?.id || '') === 'stage-understand')
+      : -1;
+    const progressBody = progressText ? escapeHtml(progressText) : '';
+    const stepProgressHtml = progressText
+      ? `<span class="intent-reasoning-progress-text intent-reasoning-step-progress" data-intent-progress-text="true">${progressBody}</span>`
+      : '';
+    const outerProgressHtml = progressText && progressStepIndex < 0
+      ? `<div class="intent-reasoning-progress-text" data-intent-progress-text="true">${progressBody}</div>`
       : '';
     const stepSummaries = [];
-    const rows = steps.map(step => {
+    const rows = steps.map((step, index) => {
       const status = ['running', 'completed', 'failed', 'pending'].includes(String(step?.status || ''))
         ? String(step.status)
         : 'completed';
       const { title: stepTitle, detail: stepDetail } = stepDisplayParts(step, humanize);
       const isCurrent = !terminal && step === current;
       const isRunning = status === 'running';
+      const hasProgress = progressStepIndex === index;
       const marker = isRunning ? intentReasoningRunningMarker() : intentReasoningMarker(status);
       const statusText = stepStatusLabel(status);
       const classes = [
         'intent-reasoning-step',
+        hasProgress ? 'has-progress' : '',
         isCurrent ? 'is-current' : '',
         isRunning ? 'is-running-step' : '',
         status === 'failed' ? 'is-failed' : '',
@@ -334,7 +344,7 @@
       const detail = stepDetail
         ? `<span class="intent-reasoning-step-detail" title="${escapeAttr(stepDetail)}">${escapeHtml(stepDetail)}</span>`
         : '';
-      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${statusBadge}</span></div>`;
+      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${statusBadge}${hasProgress ? stepProgressHtml : ''}</span></div>`;
     }).join('');
     const scrollable = steps.length > 5;
     const stepsClass = `intent-reasoning-steps${scrollable ? ' is-scrollable' : ''}`;
@@ -358,7 +368,7 @@
       terminalClass,
     ].filter(Boolean).join(' ');
     return {
-      html: `<details class="${surfaceClasses}" data-intent-reasoning="true" data-step-count="${steps.length}"${collapsed ? '' : ' open'}>${summary}${progressHtml}<div class="${stepsClass}" role="list" data-step-count="${steps.length}"${stepsAttrs}>${rows}</div></details>`,
+      html: `<details class="${surfaceClasses}" data-intent-reasoning="true" data-step-count="${steps.length}"${collapsed ? '' : ' open'}>${summary}${outerProgressHtml}<div class="${stepsClass}" role="list" data-step-count="${steps.length}"${stepsAttrs}>${rows}</div></details>`,
       text: [progressText, ...stepSummaries].filter(Boolean).join('\n'),
     };
   }

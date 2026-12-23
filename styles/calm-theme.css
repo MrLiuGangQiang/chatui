@@ -651,6 +651,16 @@ body,
 .intent-reasoning-progress-text:empty {
   display: none;
 }
+.intent-reasoning-step-content > .intent-reasoning-step-progress {
+  grid-column: 1 / -1;
+  display: block;
+  height: auto;
+  max-height: 36px;
+  margin: 1px 0 0;
+  padding: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
 .intent-reasoning-steps {
   position: relative;
   margin: 0;
@@ -721,6 +731,17 @@ body,
 .intent-reasoning-step:only-child::before {
   display: none;
 }
+/* A progress-bearing row is taller, so keep the rail pinned to the marker center (4px padding + 10px). */
+.intent-reasoning-step.has-progress {
+  --intent-reasoning-marker-center: 14px;
+  align-items: start !important;
+}
+.intent-reasoning-step.has-progress:first-child::before {
+  top: var(--intent-reasoning-marker-center);
+}
+.intent-reasoning-step.has-progress:last-child::before {
+  bottom: calc(100% - var(--intent-reasoning-marker-center));
+}
 .intent-reasoning-marker {
   position: relative;
   z-index: 2;
@@ -780,6 +801,9 @@ body,
   gap: 12px;
   width: 100%;
   min-width: 0;
+}
+.intent-reasoning-step.has-progress .intent-reasoning-step-content {
+  row-gap: 2px;
 }
 .intent-reasoning-step-main {
   display: flex;

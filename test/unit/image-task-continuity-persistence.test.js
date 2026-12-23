@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const contract = require('../../shared/agent-contract');
 const taskContinuity = require('../../shared/task-continuity');
 const coreAttachments = require('../../client/core/attachments');
 const imageGenerationService = require('../../client/services/image-generation-service');
@@ -140,6 +141,38 @@ async function testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePrev
   assert.strictEqual(persisted.taskLineage.entries.length, 2);
 }
 
+async function testAgentImageTaskLimitSurvivesStorageAndCanonicalRendering() {
+  const deps = imageResultDeps();
+  const rendered = await imageResultWorkflow.imageResultToHtml({
+    kind: 'image',
+    images: [
+      { src: 'data:image/png;base64,first' },
+      { src: 'data:image/png;base64,second' },
+    ],
+  }, '', {
+    resultId: 'imgres-agent-limit',
+    prompt: '生成两张图',
+    imageTaskLimit: contract.AGENT_IMAGE_TASK_MAX,
+  }, deps);
+  assert.strictEqual(rendered.imageContext.imageTaskLimit, contract.AGENT_IMAGE_TASK_MAX);
+  assert.match(rendered.html, /已生成\s*2\s*\/\s*16\s*张/);
+
+  const persisted = coreAttachments.normalizeImageContextForStorage(
+    contextWorkflow().normalizeImageContextForStorage(rendered.imageContext),
+  );
+  assert.strictEqual(persisted.imageTaskLimit, contract.AGENT_IMAGE_TASK_MAX);
+
+  const canonical = messageRecords.normalizeCanonicalMessage(completedResultMessage(persisted, '生成两张图'), {
+    sessionId: 'task-state-session',
+    sequence: 2,
+  });
+  const restored = JSON.parse(canonical.imageContext);
+  assert.strictEqual(restored.imageTaskLimit, contract.AGENT_IMAGE_TASK_MAX);
+  const restoredHtml = imageResultWorkflow.renderImageResultContext(restored, {}, deps);
+  assert.match(restoredHtml, /已生成\s*2\s*\/\s*16\s*张/);
+  assert.match(restoredHtml, /单任务上限\s*16\s*张/);
+}
+
 async function testCorruptTaskStateFailsAtEveryPersistenceBoundary() {
   const corrupt = { schema_version: 'task_continuity.v1', goal_mode: 'amend', segments: [] };
   assert.throws(() => imageGenerationService.createImageContext({ prompt: 'x', taskState: corrupt }),
@@ -155,5 +188,6 @@ async function testCorruptTaskStateFailsAtEveryPersistenceBoundary() {
 module.exports = [
   testTaskStateSurvivesGenerationStorageAndResultLineage,
   testHeterogeneousBatchKeepsChildTaskStatesWithoutInventingOnePreviousTask,
+  testAgentImageTaskLimitSurvivesStorageAndCanonicalRendering,
   testCorruptTaskStateFailsAtEveryPersistenceBoundary,
 ];

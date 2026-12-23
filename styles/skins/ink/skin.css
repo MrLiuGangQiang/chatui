@@ -322,13 +322,16 @@ html[data-skin="ink"] .user-attachment-image:hover {
 }
 
 /* Image preview controls stay legible on the translucent modal. */
-html[data-skin="ink"] .image-preview-action {
+html[data-skin="ink"] .image-preview-action,
+html[data-skin="ink"] .image-preview-close {
   background: var(--skin-surface) !important;
   color: var(--skin-muted-strong) !important;
 }
 
 html[data-skin="ink"] .image-preview-action:hover,
-html[data-skin="ink"] .image-preview-action:focus-visible {
+html[data-skin="ink"] .image-preview-action:focus-visible,
+html[data-skin="ink"] .image-preview-close:hover,
+html[data-skin="ink"] .image-preview-close:focus-visible {
   background: var(--skin-surface-hover) !important;
   color: var(--skin-text) !important;
 }

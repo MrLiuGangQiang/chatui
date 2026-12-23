@@ -22,7 +22,7 @@ function testConfigDialogKeepsOnlyOperationalCopy() {
 
   assert.ok(index.includes('id="systemPrompt" rows="4"'));
   assert.ok(index.includes('id="imageStylePrompt" rows="4"'));
-  assert.ok(index.includes('flat-theme.css?v=2.2.15-session-action-icons'));
+  assert.ok(index.includes('flat-theme.css?v=2.2.19-config-layout'));
 }
 
 function testBackupActionsLiveInsideConnectionCard() {
@@ -41,6 +41,20 @@ function testBackupActionsLiveInsideConnectionCard() {
   assert.ok(!index.includes('backup-config-card'), 'backup controls should not occupy a separate card');
 }
 
+function testConnectionBackupActionsShareTheConnectionHeader() {
+  const index = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
+  const headerStart = index.indexOf('<div class="config-section-title connection-section-head">');
+  const formStart = index.indexOf('<form class="api-key-form"', headerStart);
+  const exportButton = index.indexOf('id="exportBackupBtn"');
+  const importButton = index.indexOf('id="importBackupBtn"');
+
+  assert.ok(headerStart >= 0 && formStart > headerStart, 'connection header should precede the credential fields');
+  assert.ok(exportButton > headerStart && exportButton < formStart,
+    'export backup should share the connection header instead of leaving empty space below the fields');
+  assert.ok(importButton > headerStart && importButton < formStart,
+    'import backup should share the connection header');
+}
+
 function testConfigDialogUsesCompactResponsiveLayout() {
   // The repository canonicalizes source to LF, but editors can leave CRLF in
   // the working tree. Normalize before asserting exact selector formatting so
@@ -48,16 +62,22 @@ function testConfigDialogUsesCompactResponsiveLayout() {
   const css = fs.readFileSync(path.join(__dirname, '../../styles/flat-theme.css'), 'utf8').replace(/\r\n?/g, '\n');
 
   assert.ok(css.includes('#configModal .config-dialog{\n  min-height:auto!important'));
-  assert.ok(css.includes('#configModal .config-grid{\n  gap:8px!important'));
+  assert.ok(css.includes('#configModal .config-grid{\n  grid-template-columns:minmax(0,1fr)!important'));
+  assert.ok(css.includes('container-type:inline-size!important'));
+  assert.ok(css.includes('#configModal .connection-config-card{\n  display:grid!important'));
+  assert.ok(css.includes('grid-template-areas:"head head" "url key" "status status"!important'));
+  assert.ok(css.includes('#configModal .connection-backup-actions{\n  display:flex!important'));
+  assert.ok(css.includes('#configModal .model-config-layout{\n  display:grid!important'));
+  assert.ok(css.includes('grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)!important'));
+  assert.ok(css.includes('#configModal .image-model-group{\n  grid-template-columns:repeat(2,minmax(0,1fr))!important'));
+  assert.ok(css.includes('@container (max-width:800px)'));
+  assert.ok(css.includes('@container (max-width:560px)'));
   assert.ok(css.includes('#configModal .prompt-config-layout textarea{\n  min-height:92px!important'));
-  assert.ok(css.includes('grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr)!important'));
-  assert.ok(css.includes('#configModal .connection-config-card{\n  display:flex!important'));
-  assert.ok(css.includes('#configModal .connection-backup-actions{\n  margin-top:auto!important'));
-  assert.ok(css.includes('#configModal .connection-backup-actions{\n    display:grid!important'));
 }
 
 module.exports = [
   testConfigDialogKeepsOnlyOperationalCopy,
   testBackupActionsLiveInsideConnectionCard,
+  testConnectionBackupActionsShareTheConnectionHeader,
   testConfigDialogUsesCompactResponsiveLayout
 ];

@@ -100,6 +100,21 @@ function testLegacyThinkingFieldsAreIgnoredByBrowserParser() {
   );
 }
 
+function testDeepSeekReasoningTextDeltaIsParsedByBrowserReasoning() {
+  const event = { type: 'response.reasoning_text.delta', delta: '先分析问题。' };
+  assert.deepStrictEqual(
+    coreReasoning.extractResponsesStreamDelta(event),
+    { content: '', reasoning: '先分析问题。' },
+  );
+  const workflow = reasoning.createReasoningWorkflow({
+    state: { reasoningMode: true, reasoningType: 'high' },
+  });
+  assert.deepStrictEqual(
+    workflow.extractResponsesStreamDelta(event),
+    { content: '', reasoning: '先分析问题。' },
+  );
+}
+
 function testIsReasoningControlLockedFallsBackWhenDepsLacksSessionBusy() {
   // Regression: the with() removal wrote deps.isSessionBusy, but production's
   // createReasoningWorkflow deps do not include isSessionBusy (only tests pass
@@ -125,4 +140,5 @@ module.exports = [
   testReasoningControlDisplaysReadableEffortLabels,
   testIsReasoningControlLockedFallsBackWhenDepsLacksSessionBusy,
   testLegacyThinkingFieldsAreIgnoredByBrowserParser,
+  testDeepSeekReasoningTextDeltaIsParsedByBrowserReasoning,
 ];

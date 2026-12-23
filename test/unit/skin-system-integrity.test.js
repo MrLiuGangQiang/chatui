@@ -349,6 +349,17 @@ function testInkSkinKeepsImagePreviewActionsLegibleOnPaper() {
   assert.match(hover, /color:\s*var\(--skin-text\)\s*!important/,
     'ink preview hover must darken the glyph rather than fading into the paper');
 
+  const closeIdle = declarationsFor('html[data-skin="ink"] .image-preview-close');
+  assert.match(closeIdle, /background:\s*var\(--skin-surface\)\s*!important/,
+    'ink preview close must share the same paper shell as edit/copy/download');
+  assert.match(closeIdle, /color:\s*var\(--skin-muted-strong\)\s*!important/,
+    'ink preview close foreground must match the shared preview action chrome');
+  const closeHover = declarationsFor('html[data-skin="ink"] .image-preview-close:hover');
+  assert.match(closeHover, /background:\s*var\(--skin-surface-hover\)\s*!important/,
+    'ink preview close hover must match the other preview buttons');
+  assert.match(closeHover, /color:\s*var\(--skin-text\)\s*!important/,
+    'ink preview close hover must use the same high-contrast ink foreground');
+
   const editPath = declarationsFor('html[data-skin="ink"] .image-preview-edit svg path');
   assert.match(editPath, /stroke:\s*currentColor\s*!important/,
     'ink preview edit glyph must follow the preview action foreground');

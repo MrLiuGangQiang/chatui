@@ -187,7 +187,7 @@ async function testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt() {
     assert.ok(job.artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')), 'completed job artifacts must be metadata only');
     assert.strictEqual(job.request, null);
     assert.deepStrictEqual(job.resources, []);
-    assert.ok(job.agentTrace.steps.some(step => step.label === '生成图片'));
+    assert.ok(job.agentTrace.steps.some(step => step.label === '生成图片（本次 1 张）'));
     assert.strictEqual(responseTurn, 2, 'a completed image answer must not be generated a second time');
     assert.strictEqual(upstreamCalls.filter(url => url.endsWith('/images/generations')).length, 1);
 

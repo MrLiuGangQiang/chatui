@@ -19,6 +19,7 @@
   const MAX_HISTORY_CHARS = 160000;
   const MAX_RESOURCE_TEXT_CHARS = 60000;
   const MAX_AGENT_RESOURCES = Math.max(1, Number(contract.AGENT_MAX_RESOURCES) || 64);
+  const MAX_AGENT_IMAGE_TASK = Math.max(1, Number(contract.AGENT_IMAGE_TASK_MAX) || 16);
   const MAX_HISTORY_IMAGE_RESOURCES = 12;
   const MAX_HISTORY_IMAGE_LOOKBACK = 12;
   const MAX_HISTORY_FILE_LOOKBACK = 16;
@@ -87,6 +88,12 @@
       || /任务不存在|任务已失效|已重启/.test(String(error?.message || ''));
   }
 
+  function agentImageLimitError(context = {}) {
+    const generated = Array.isArray(context?.liveImages) ? context.liveImages.length : 0;
+    if (generated < MAX_AGENT_IMAGE_TASK) return null;
+    return terminalJobError(`已生成 ${generated} / ${MAX_AGENT_IMAGE_TASK} 张，已达到单任务上限，请新建一条消息继续生成`);
+  }
+
   function normalizeTrace(trace = {}) {
     if (typeof contract.normalizeTrace === 'function') return contract.normalizeTrace(trace);
     const source = isPlainObject(trace) ? trace : {};
@@ -135,7 +142,7 @@
     });
   }
 
-  function traceDisplayTitle(trace = {}) {
+  function traceDisplayTitle(trace = {}, options = {}) {
     const normalized = normalizeTrace(trace);
     if (normalized.status === 'ready') return '已完成处理';
     if (normalized.status === 'failed') return '处理未完成';
@@ -143,12 +150,18 @@
     const derived = typeof formattingFallback.traceStatusTitle === 'function'
       ? formattingFallback.traceStatusTitle(normalized)
       : '';
-    return text(derived) || text(normalized.title) || WAITING_TEXT;
+    const title = text(derived) || text(normalized.title) || WAITING_TEXT;
+    const limit = Math.max(0, Math.floor(Number(options?.imageProgress?.limit) || 0));
+    if (!limit || normalized.status !== 'running') return title;
+    const runningStep = [...normalized.steps].reverse().find(step => step?.status === 'running');
+    if (runningStep?.capability !== 'image') return title;
+    const generated = Math.max(0, Math.min(limit, Math.floor(Number(options?.imageProgress?.generated) || 0)));
+    return `${title}(${generated}/${limit})`;
   }
 
   function traceToHtml(trace = {}, deps = {}, options = {}) {
     const normalized = normalizeTrace(trace);
-    const title = traceDisplayTitle(normalized);
+    const title = traceDisplayTitle(normalized, options);
     const renderer = typeof deps.intentReasoningHtml === 'function'
       ? deps.intentReasoningHtml
       : formattingFallback.intentReasoningHtml || root?.ChatUIAppFormatting?.intentReasoningHtml;
@@ -157,6 +170,7 @@
         const rendered = renderer(normalized, {
           collapsed: options.collapsed === true,
           currentStatus: title,
+          headerTitle: title,
           variant: options.variant || '',
         });
         if (rendered?.html) return String(rendered.html);
@@ -960,6 +974,21 @@
       clientTokens,
     };
   }
+  function resolveWebSearchEnabled(deps = {}) {
+    const workflow = deps.pluginWorkflow || registry?.get?.('pluginWorkflow') || null;
+    if (workflow && typeof workflow.webSearchEnabled === 'function') {
+      try { return workflow.webSearchEnabled() !== false; } catch { return true; }
+    }
+    const service = deps.pluginService || registry?.get?.('pluginService') || null;
+    if (service && typeof service.webSearchEnabled === 'function') {
+      try {
+        const browserLocalStorage = root?.window === root ? root.localStorage : null;
+        return service.webSearchEnabled(deps.localStorage || browserLocalStorage) !== false;
+      } catch { return true; }
+    }
+    return true;
+  }
+
   async function buildAgentRequest(options = {}, deps = {}) {
     const config = typeof deps.getConfig === 'function' ? (deps.getConfig() || {}) : (options.config || {});
     const state = deps.state || options.state || {};
@@ -982,6 +1011,7 @@
       || chatModel,
     );
     const explicitAgentModel = Boolean(sessionAgentOverride || configuredAgentModel);
+    const searchModel = text(config.searchModel);
     if (!text(config.baseUrl)) {
       const error = new Error('请先在设置里填写接口地址');
       error.code = 'AGENT_BASE_URL_REQUIRED';
@@ -1019,13 +1049,14 @@
       model: {
         ...(chatModel ? { chat: chatModel } : {}),
         ...(explicitAgentModel || agentModel !== chatModel ? { agent: agentModel } : {}),
+        ...(searchModel ? { search: searchModel } : {}),
         ...(imageModel ? { image: imageModel } : {}),
       },
       messages,
       resources: resources.resources,
       mode: resolveMode(options, deps),
       capabilities: {
-        webSearch: config.webSearchEnabled === true,
+        webSearch: resolveWebSearchEnabled(deps),
         images: Boolean(imageModel),
         mcp,
       },
@@ -1045,7 +1076,7 @@
         throw error;
       }
     }
-    return { request: normalized, config, session, chatModel, agentModel, imageModel, resources: resources.resources, messages };
+    return { request: normalized, config, session, chatModel, agentModel, searchModel, imageModel, resources: resources.resources, messages };
   }
 
   function createTextScheduler(apply, options = {}) {
@@ -1437,17 +1468,24 @@
       }
       const signature = traceSignature(trace);
       const structureSignature = traceStructureSignature(trace);
+      const imageProgress = {
+        generated: Array.isArray(context?.liveImages) ? context.liveImages.length : 0,
+        limit: MAX_AGENT_IMAGE_TASK,
+      };
+      const headerTitle = traceDisplayTitle(trace, { imageProgress });
       if (host.dataset?.traceStructureSignature === structureSignature && host.firstElementChild) {
         const progressText = String(trace?.progressText || '');
         const progress = host.querySelector?.('.intent-reasoning-progress-text');
         if (progress && progress.textContent !== progressText) progress.textContent = progressText;
+        const titleNode = host.querySelector?.('.intent-reasoning-title');
+        if (titleNode && titleNode.textContent !== headerTitle) titleNode.textContent = headerTitle;
         if (host.dataset) host.dataset.traceSignature = signature;
         return true;
       }
       if (host.dataset?.traceSignature !== signature || !host.firstElementChild) {
         const previousDetails = host.querySelector?.('details');
         const wasOpen = previousDetails ? previousDetails.open : null;
-        host.innerHTML = traceToHtml(trace, deps, { variant: 'tool' });
+        host.innerHTML = traceToHtml(trace, deps, { variant: 'tool', imageProgress });
         const nextDetails = host.querySelector?.('details');
         if (nextDetails && wasOpen !== null) nextDetails.open = wasOpen;
         if (host.dataset) {
@@ -1554,6 +1592,9 @@
       saveAgentSnapshot(context);
       context.liveImageHtml = buildLiveImageHtml(context);
       refreshLiveAgentDisplay(context);
+      if (context.lastTrace && context.processStarted && context.answerStarted !== true && !String(context.lastContent || '').trim()) {
+        renderLiveToolTrace(context.lastTrace, context);
+      }
     }
 
     function queueLiveArtifacts(job, context) {
@@ -2068,6 +2109,7 @@
               resolvedGoal: context.promptText || context.rawPromptText || '',
               sessionId: context.sessionId,
               resultId: `agent_${String(context.jobId || Date.now()).replace(/[^A-Za-z0-9_-]+/g, '_')}`,
+              imageTaskLimit: MAX_AGENT_IMAGE_TASK,
             },
           );
         } catch (error) {
@@ -2452,7 +2494,8 @@
           if (typeof deps.clearAgentJob === 'function') deps.clearAgentJob(sessionId, jobId);
         }
         if (terminal && !recovered) disposeRemoteAgentJob(jobId);
-        throw error;
+        const limitError = missing && !recovered ? agentImageLimitError(context) : null;
+        throw limitError || error;
       } finally {
         state.followingAgentJobs?.delete?.(jobId);
       }
@@ -2656,7 +2699,7 @@
             taskOutcome = 'failed';
             taskError = error;
             const displayError = missingAfterRecovery
-              ? terminalJobError('恢复任务不存在或已失效，已停止恢复，请重新发送')
+              ? (agentImageLimitError(context) || terminalJobError('恢复任务不存在或已失效，已停止恢复，请重新发送'))
               : error;
             const node = resolveNode(context);
             if (typeof deps.showRunError === 'function') {

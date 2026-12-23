@@ -1315,6 +1315,38 @@ async function testAgentKernelRecordsNativeWebSearchTrace() {
   assert.ok(events.some(event => event.type === 'tool_finished' && event.capability === 'web_search'));
 }
 
+async function testAgentKernelRecordsDeepSeekNativeWebSearchTrace() {
+  const events = [];
+  let offeredProviderTools = null;
+  const result = await runAgentKernel({
+    request: makeRequest({ model: { chat: 'deepseek-pro', image: 'test-image' } }),
+    driver: fakeDriver(async ({ onNativeTool, providerTools }) => {
+      offeredProviderTools = providerTools;
+      onNativeTool({ id: 'ds_1', type: 'web_search', phase: 'running' });
+      onNativeTool({ id: 'ds_1', type: 'web_search', phase: 'completed' });
+      return { text: '搜索完成。', nativeTools: [{ id: 'ds_1', type: 'web_search', phase: 'completed' }], functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools() {
+        return {
+          functionTools: [],
+          providerTools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+        };
+      },
+      async execute() { throw new Error('no local tools'); },
+    },
+    onEvent: event => events.push(event),
+  });
+
+  assert.deepStrictEqual(offeredProviderTools, [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }]);
+  const step = result.trace.steps.find(item => item.id === 'native-ds_1');
+  assert.ok(step);
+  assert.strictEqual(step.capability, 'web_search');
+  assert.strictEqual(step.toolName, 'web_search');
+  assert.strictEqual(step.status, 'completed');
+  assert.ok(events.some(event => event.type === 'tool_finished' && event.capability === 'web_search'));
+}
+
 async function testAgentKernelProjectsMcpServerAndToolIdentityIntoWaitingTrace() {
   const events = [];
   const traces = [];
@@ -1549,6 +1581,99 @@ async function testAgentKernelDoesNotAutoRepeatStateChangingToolCalls() {
   assert.ok(repeatOutput.includes('AGENT_REPEATED_TOOL_CALL'));
 }
 
+async function testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLimitFailure() {
+  const imageTool = tool('image_generate', {
+    title: '生成图片',
+    description: '生成图片',
+    capability: 'image',
+    toolName: 'image_generate',
+    risk: 'write',
+    effect: 'state_change',
+    cachePolicy: 'never',
+  });
+  const traces = [];
+  const events = [];
+  let turn = 0;
+  const success = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '生成三张图片' }] }),
+    driver: fakeDriver(async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          functionCalls: [{ callId: 'img_ok', name: 'image_generate', arguments: '{"prompt":"画猫","count":3}' }],
+          streamedText: false,
+        };
+      }
+      return { text: '已生成 3 / 16 张。', functionCalls: [], streamedText: false };
+    }),
+    toolRuntime: {
+      listTools() { return [imageTool]; },
+      async execute() {
+        return {
+          content: '{"ok":true}',
+          display: {
+            capability: 'image',
+            label: '生成图片（本次 3 张）',
+            summary: '本次生成 3 张，任务累计已生成 3 / 16 张',
+          },
+        };
+      },
+    },
+    onEvent: event => events.push(event),
+    onTrace: trace => traces.push(trace),
+  });
+  assert.strictEqual(success.status, 'done');
+  const runningTrace = traces.find(trace => trace.steps.some(step => step.id === 'tool-img_ok' && step.status === 'running'));
+  assert.ok(runningTrace, 'the running image call must publish its quantity immediately');
+  const runningStep = runningTrace.steps.find(step => step.id === 'tool-img_ok');
+  assert.strictEqual(runningStep.capability, 'image');
+  assert.strictEqual(runningStep.label, '生成图片（本次 3 张）');
+  assert.strictEqual(runningStep.summary, '正在生成 3 张图片');
+  const finished = events.find(event => event.type === 'tool_finished' && event.callId === 'img_ok');
+  assert.strictEqual(finished.label, '生成图片（本次 3 张）');
+
+  const failedTraces = [];
+  const failedEvents = [];
+  turn = 0;
+  const limited = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '继续生成四张图片' }] }),
+    driver: fakeDriver(async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          functionCalls: [{ callId: 'img_limit', name: 'image_generate', arguments: '{"prompt":"再画四张","count":4}' }],
+          streamedText: false,
+        };
+      }
+      return { text: '已生成 16 / 16 张，请新建消息继续。', functionCalls: [], streamedText: false };
+    }),
+    toolRuntime: {
+      listTools() { return [imageTool]; },
+      async execute() {
+        const error = new Error('图片达到上限');
+        error.code = 'AGENT_IMAGE_LIMIT_EXCEEDED';
+        error.statusCode = 413;
+        error.fatal = false;
+        error.toolMessage = '当前任务已生成 16/16 张，已达到单任务上限。';
+        error.toolTraceSummary = '已生成 16 / 16 张，已达单任务上限，请新建消息继续';
+        throw error;
+      },
+    },
+    onEvent: event => failedEvents.push(event),
+    onTrace: trace => failedTraces.push(trace),
+  });
+  assert.strictEqual(limited.status, 'done');
+  const failedStep = limited.trace.steps.find(step => step.id === 'tool-img_limit');
+  assert.strictEqual(failedStep.status, 'failed');
+  assert.strictEqual(failedStep.label, '生成图片（本次 4 张）', 'limit failure must keep the per-call quantity label');
+  assert.match(failedStep.summary, /16 \/ 16/);
+  assert.ok(failedEvents.some(event => event.type === 'tool_failed'
+    && event.callId === 'img_limit'
+    && event.label === '生成图片（本次 4 张）'));
+}
+
 async function testAgentKernelAllowsEmptyFinalTextOnlyWhenArtifactsExist() {
   let turn = 0;
   let finalAllowEmpty = false;
@@ -1679,6 +1804,190 @@ async function testAgentKernelAccumulatesUsageAcrossModelRounds() {
   });
 }
 
+async function testAgentKernelFallsBackToNextWebSearchProviderToolsInSameRound() {
+  const deepSeekTools = [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }];
+  const offered = [];
+  const accepted = [];
+  const result = await runAgentKernel({
+    request: makeRequest({ model: { chat: 'deepseek-pro', image: 'test-image' } }),
+    driver: fakeDriver(async ({ providerTools, onNativeTool }) => {
+      offered.push(providerTools);
+      if (offered.length === 1) {
+        throw Object.assign(new Error('当前联网方式不支持'), { code: 'AGENT_WEB_SEARCH_UNSUPPORTED', statusCode: 400 });
+      }
+      onNativeTool({ id: 'ws_fallback', type: 'web_search', phase: 'running' });
+      onNativeTool({ id: 'ws_fallback', type: 'web_search', phase: 'completed' });
+      return {
+        text: '搜索完成。',
+        functionCalls: [],
+        nativeTools: [{ id: 'ws_fallback', type: 'web_search', phase: 'completed' }],
+      };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [], providerTools: deepSeekTools }),
+      execute: async () => { throw new Error('no local tools'); },
+      nextWebSearchProviderTools: ({ providerTools }) => {
+        assert.deepStrictEqual(providerTools, deepSeekTools);
+        return [{ type: 'web_search' }];
+      },
+      markWebSearchAccepted: ({ providerTools }) => { accepted.push(providerTools); },
+    },
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.rounds, 1, 'search fallback must retry the same model round');
+  assert.deepStrictEqual(offered, [deepSeekTools, [{ type: 'web_search' }]]);
+  assert.deepStrictEqual(accepted, [[{ type: 'web_search' }]], 'only the accepted fallback may be cached');
+  assert.strictEqual(result.text, '搜索完成。');
+}
+
+async function testAgentKernelStopsAfterAllWebSearchCandidatesFail() {
+  let turns = 0;
+  let fallbackCalls = 0;
+  let accepted = 0;
+  const firstTools = [{ type: 'web_search' }];
+  const secondTools = [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }];
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest({ model: { chat: 'gpt-5', image: 'test-image' } }),
+      driver: fakeDriver(async () => {
+        turns += 1;
+        throw Object.assign(new Error('unsupported web tool'), {
+          code: 'AGENT_WEB_SEARCH_UNSUPPORTED',
+          statusCode: 400,
+        });
+      }),
+      toolRuntime: {
+        listTools: () => ({ functionTools: [], providerTools: firstTools }),
+        execute: async () => { throw new Error('no local tools'); },
+        nextWebSearchProviderTools: () => {
+          fallbackCalls += 1;
+          return fallbackCalls === 1 ? secondTools : [];
+        },
+        markWebSearchAccepted: () => { accepted += 1; },
+      },
+    }),
+    error => error.code === 'AGENT_WEB_SEARCH_UNSUPPORTED',
+  );
+  assert.strictEqual(turns, 2, 'every configured search method must be attempted before reporting unsupported');
+  assert.strictEqual(fallbackCalls, 1);
+  assert.strictEqual(accepted, 0, 'failed methods must never be cached as supported');
+}
+
+async function testAgentKernelRetriesNextWebSearchAfterGenericProviderFailure() {
+  const deepSeekTools = [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }];
+  const offered = [];
+  const accepted = [];
+  const result = await runAgentKernel({
+    request: makeRequest({ model: { chat: 'deepseek-pro', image: 'test-image' } }),
+    driver: fakeDriver(async ({ providerTools }) => {
+      offered.push(providerTools);
+      if (offered.length === 1) {
+        throw Object.assign(new Error('HTTP 500'), {
+          code: 'AGENT_UPSTREAM_UNAVAILABLE',
+          statusCode: 502,
+          webSearchCandidateFailed: true,
+        });
+      }
+      return {
+        text: '第二个搜索方式成功。',
+        functionCalls: [],
+        nativeTools: [{ id: 'ws_2', type: 'web_search', phase: 'completed' }],
+      };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [], providerTools: deepSeekTools }),
+      execute: async () => { throw new Error('no local tools'); },
+      nextWebSearchProviderTools: () => [{ type: 'web_search' }],
+      markWebSearchAccepted: ({ providerTools }) => { accepted.push(providerTools); },
+    },
+  });
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.rounds, 1);
+  assert.deepStrictEqual(offered, [deepSeekTools, [{ type: 'web_search' }]]);
+  assert.deepStrictEqual(accepted, [[{ type: 'web_search' }]]);
+}
+
+async function testAgentKernelPreservesUpstreamErrorWhenAllSearchCandidatesFail() {
+  let turns = 0;
+  let fallbackCalls = 0;
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest({ model: { chat: 'gpt-5', image: 'test-image' } }),
+      driver: fakeDriver(async () => {
+        turns += 1;
+        throw Object.assign(new Error('HTTP 502 upstream unavailable'), {
+          code: 'AGENT_UPSTREAM_UNAVAILABLE',
+          statusCode: 502,
+          webSearchCandidateFailed: true,
+        });
+      }),
+      toolRuntime: {
+        listTools: () => ({ functionTools: [], providerTools: [{ type: 'web_search' }] }),
+        execute: async () => { throw new Error('no local tools'); },
+        nextWebSearchProviderTools: () => {
+          fallbackCalls += 1;
+          return [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }];
+        },
+      },
+    }),
+    error => error.code === 'AGENT_UPSTREAM_UNAVAILABLE' && !/联网搜索/.test(error.message),
+  );
+  assert.strictEqual(turns, 2);
+  assert.strictEqual(fallbackCalls, 1, 'generic upstream outages must not be mislabeled as an unsupported search method');
+}
+
+async function testAgentKernelDoesNotFallbackAfterSearchOutputStarted() {
+  let fallbackCalls = 0;
+  const events = [];
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest({ model: { chat: 'deepseek-pro', image: 'test-image' } }),
+      driver: fakeDriver(async ({ onTextDelta }) => {
+        onTextDelta('搜索到一半');
+        throw Object.assign(new Error('late rejection'), {
+          code: 'AGENT_WEB_SEARCH_UNSUPPORTED',
+          statusCode: 400,
+        });
+      }),
+      toolRuntime: {
+        listTools: () => ({ functionTools: [], providerTools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }] }),
+        execute: async () => { throw new Error('no local tools'); },
+        nextWebSearchProviderTools: () => {
+          fallbackCalls += 1;
+          return [{ type: 'web_search' }];
+        },
+      },
+      onEvent: event => events.push(event),
+    }),
+    error => error.code === 'AGENT_WEB_SEARCH_UNSUPPORTED',
+  );
+  assert.strictEqual(fallbackCalls, 0, 'visible partial output must never be replayed through a second search request');
+  assert.ok(events.some(event => event.type === 'text_delta' && event.delta === '搜索到一半'));
+}
+
+async function testAgentKernelDoesNotFallbackForNonSearchErrors() {
+  let fallbackCalls = 0;
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest({ model: { chat: 'deepseek-pro', image: 'test-image' } }),
+      driver: fakeDriver(async () => {
+        throw Object.assign(new Error('auth failed'), { code: 'AGENT_UPSTREAM_AUTH_FAILED', statusCode: 401 });
+      }),
+      toolRuntime: {
+        listTools: () => ({ functionTools: [], providerTools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }] }),
+        execute: async () => { throw new Error('no local tools'); },
+        nextWebSearchProviderTools: () => {
+          fallbackCalls += 1;
+          return [{ type: 'web_search' }];
+        },
+      },
+    }),
+    error => error.code === 'AGENT_UPSTREAM_AUTH_FAILED',
+  );
+  assert.strictEqual(fallbackCalls, 0, 'auth, rate-limit, timeout, and network failures must not be misread as search incompatibility');
+}
+
 module.exports = [
   testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff,
   testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate,
@@ -1713,6 +2022,7 @@ module.exports = [
   testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection,
   testAgentKernelLetsModelRecoverAfterRepeatedMcpSelection,
   testAgentKernelRecordsNativeWebSearchTrace,
+  testAgentKernelRecordsDeepSeekNativeWebSearchTrace,
   testAgentKernelDemotesUnphasedTextWhenNativeWebSearchStarts,
   testAgentKernelAccumulatesUsageAcrossModelRounds,
   testAgentKernelProjectsMcpServerAndToolIdentityIntoWaitingTrace,
@@ -1732,5 +2042,12 @@ module.exports = [
   testAgentKernelToolTimeoutReturnsNonFatalFailureToModel,
   testAgentKernelRejectsUnexpectedNativeWebSearch,
   testAgentKernelDoesNotAutoRepeatStateChangingToolCalls,
+  testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLimitFailure,
   testAgentKernelAllowsEmptyFinalTextOnlyWhenArtifactsExist,
+  testAgentKernelFallsBackToNextWebSearchProviderToolsInSameRound,
+  testAgentKernelStopsAfterAllWebSearchCandidatesFail,
+  testAgentKernelRetriesNextWebSearchAfterGenericProviderFailure,
+  testAgentKernelPreservesUpstreamErrorWhenAllSearchCandidatesFail,
+  testAgentKernelDoesNotFallbackAfterSearchOutputStarted,
+  testAgentKernelDoesNotFallbackForNonSearchErrors,
 ];

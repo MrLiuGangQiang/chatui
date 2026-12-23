@@ -16,7 +16,7 @@ function createStorage(initial = {}) {
 
 function createConfigHarness(stored = {}, extraDeps = {}) {
   const storage = createStorage({ config: JSON.stringify(stored) });
-  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
+  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'searchModel', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
     .map(id => [id, { value: id === 'baseUrl' ? 'https://gateway.example/v1' : '' }]));
   const workflow = configModule.createConfigWorkflow({
     state: { models: [], modelMeta: {}, sessions: [], activeSessionId: '' },
@@ -75,15 +75,35 @@ function testAgentModelPersistsIndependentlyFromChatModel() {
     'changing the chat model must not overwrite the dedicated Agent model');
 }
 
+function testSearchModelPersistsIndependentlyFromChatAndAgentModels() {
+  const { workflow, storage, elements } = createConfigHarness({
+    chatModel: 'chat-main',
+    agentModel: 'agent-main',
+    searchModel: 'search-main',
+  });
+  elements.get('chatModel').value = 'chat-main';
+  elements.get('agentModel').value = 'agent-main';
+  elements.get('searchModel').value = 'search-main';
+  assert.strictEqual(workflow.getConfig().searchModel, 'search-main');
+  workflow.saveConfig(true);
+  const persisted = JSON.parse(storage.getItem('config'));
+  assert.strictEqual(persisted.searchModel, 'search-main');
+  elements.get('chatModel').value = 'chat-next';
+  elements.get('agentModel').value = 'agent-next';
+  assert.strictEqual(workflow.getConfig().searchModel, 'search-main',
+    'changing chat or Agent models must not overwrite the dedicated search model');
+}
+
 function testAgentModelLoadsAfterModelOptionsRender() {
   const storage = createStorage({
     config: JSON.stringify({
       chatModel: 'chat-main',
       agentModel: 'agent-main',
-      models: ['chat-main', 'agent-main'],
+      searchModel: 'search-main',
+      models: ['chat-main', 'agent-main', 'search-main'],
     }),
   });
-  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
+  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'searchModel', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
     .map(id => [id, { value: id === 'baseUrl' ? 'https://gateway.example/v1' : '' }]));
   const workflow = configModule.createConfigWorkflow({
     state: { models: [], modelMeta: {}, sessions: [], activeSessionId: '' },
@@ -97,6 +117,7 @@ function testAgentModelLoadsAfterModelOptionsRender() {
       elements.get('chatModel').value = chatModel;
       elements.get('imageModel').value = imageModel;
       elements.get('agentModel').value = '';
+      elements.get('searchModel').value = '';
     },
     updateCustomSelect() {},
     enhanceConfigSelects() {},
@@ -108,7 +129,10 @@ function testAgentModelLoadsAfterModelOptionsRender() {
   assert.strictEqual(elements.get('chatModel').value, 'chat-main');
   assert.strictEqual(elements.get('agentModel').value, 'agent-main',
     'stored Agent model must be restored after model options are rendered');
+  assert.strictEqual(elements.get('searchModel').value, 'search-main',
+    'stored search model must be restored after model options are rendered');
   assert.strictEqual(workflow.getConfig().agentModel, 'agent-main');
+  assert.strictEqual(workflow.getConfig().searchModel, 'search-main');
 }
 
 function testBusySessionBlocksAgentModelChange() {
@@ -124,6 +148,22 @@ function testBusySessionBlocksAgentModelChange() {
   assert.strictEqual(workflow.saveConfig(true), false);
   assert.strictEqual(elements.get('agentModel').value, 'agent-main');
   assert.strictEqual(JSON.parse(storage.getItem('config')).agentModel, 'agent-main');
+}
+
+function testBusySessionBlocksSearchModelChange() {
+  const { workflow, storage, elements } = createConfigHarness(
+    { chatModel: 'chat-main', agentModel: 'agent-main', searchModel: 'search-main' },
+    {
+      state: { models: [], modelMeta: {}, sessions: [{ id: 'session-busy' }], activeSessionId: 'session-busy' },
+      isSessionBusy: () => true,
+    },
+  );
+  elements.get('chatModel').value = 'chat-main';
+  elements.get('agentModel').value = 'agent-main';
+  elements.get('searchModel').value = 'search-next';
+  assert.strictEqual(workflow.saveConfig(true), false);
+  assert.strictEqual(elements.get('searchModel').value, 'search-main');
+  assert.strictEqual(JSON.parse(storage.getItem('config')).searchModel, 'search-main');
 }
 
 function testClearingDefaultSystemPromptPersistsAsEmpty() {
@@ -146,7 +186,7 @@ function testClearingApiKeyRemovesThePersistedKey() {
     config: JSON.stringify({ systemPrompt: 'x' }),
     'config:api-key': 'sk-stale-secret',
   });
-  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
+  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'searchModel', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
     .map(id => [id, { value: id === 'baseUrl' ? 'https://gateway.example/v1' : '' }]));
   const workflow = configModule.createConfigWorkflow({
     state: { models: [], modelMeta: {}, sessions: [], activeSessionId: '' },
@@ -261,8 +301,10 @@ module.exports = [
   testLegacyDirectModeIsIgnoredAndRemovedFromPersistedConfiguration,
   testLegacyRouteModelIsRemovedFromPersistedConfiguration,
   testAgentModelPersistsIndependentlyFromChatModel,
+  testSearchModelPersistsIndependentlyFromChatAndAgentModels,
   testAgentModelLoadsAfterModelOptionsRender,
   testBusySessionBlocksAgentModelChange,
+  testBusySessionBlocksSearchModelChange,
   testClearingDefaultSystemPromptPersistsAsEmpty,
   testClearingApiKeyRemovesThePersistedKey,
 

@@ -1014,6 +1014,53 @@ async function testRunAgentJobPassesContextWindowToResponsesDriver() {
   assert.strictEqual(job.status, 'done');
 }
 
+async function testRunAgentJobWiresGlobalWebSearchCapabilityWithEndpoint() {
+  const request = makeRequest({
+    model: { chat: 'deepseek-pro' },
+    capabilities: { webSearch: true, images: false, mcp: { enabled: false } },
+  });
+  const job = createAgentJob('agentjob-websearch0001', {
+    request,
+    baseUrl: 'https://endpoint.example/v1',
+    apiKey: '',
+    extraHeaders: {},
+  });
+  const capability = {
+    async resolve() { return null; },
+    async remember() { return true; },
+    async forget() { return true; },
+  };
+  const errorLog = { log() {} };
+  let runtimeBaseUrl = '';
+  let runtimeCapability = null;
+  let runtimeErrorLog = null;
+  let acceptedTools = null;
+  await runAgentJob(job, {
+    webSearchCapability: capability,
+    errorLog,
+    createDriver: () => fakeDriver(async () => ({
+      text: '完成',
+      functionCalls: [],
+      nativeTools: [{ id: 'ws_1', type: 'web_search', phase: 'completed' }],
+    })),
+    createRuntime: ({ baseUrl, webSearchCapability, errorLog: runtimeLog }) => {
+      runtimeBaseUrl = baseUrl;
+      runtimeCapability = webSearchCapability;
+      runtimeErrorLog = runtimeLog;
+      return {
+        listTools: () => ({ functionTools: [], providerTools: [{ type: 'web_search' }] }),
+        execute: async () => { throw new Error('unused'); },
+        markWebSearchAccepted: ({ providerTools }) => { acceptedTools = providerTools; },
+      };
+    },
+  });
+  assert.strictEqual(job.status, 'done');
+  assert.strictEqual(runtimeBaseUrl, 'https://endpoint.example/v1', 'runtime cache selection must use the request endpoint');
+  assert.strictEqual(runtimeCapability, capability, 'the shared Redis capability service must reach the runtime');
+  assert.strictEqual(runtimeErrorLog, errorLog, 'candidate search diagnostics must reach the runtime logger');
+  assert.deepStrictEqual(acceptedTools, [{ type: 'web_search' }], 'a successful response must confirm the selected search method');
+}
+
 module.exports = [
   testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot,
   testRunAgentJobAppliesTextResetBeforeReplacementAnswer,
@@ -1033,4 +1080,5 @@ module.exports = [
   testRunAgentJobDropsPartialArtifactsOnFailure,
   testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout,
   testRunAgentJobPassesContextWindowToResponsesDriver,
+  testRunAgentJobWiresGlobalWebSearchCapabilityWithEndpoint,
 ];

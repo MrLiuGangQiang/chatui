@@ -147,6 +147,8 @@ function createPluginWorkflowFixture(initialSelected = [], panelPlugins = PANEL_
     selectionStored: options.selectionStored === true || initialSelected.length > 0,
     enabled: Array.isArray(options.enabled) ? [...options.enabled] : null,
     savedEnabled: [],
+    savedWebSearch: [],
+    webSearchEnabled: options.webSearchEnabled !== false,
     clientTokens: {},
     lastRunOptions: null,
   };
@@ -181,6 +183,12 @@ function createPluginWorkflowFixture(initialSelected = [], panelPlugins = PANEL_
       return normalized;
     },
     clearClientToken: connectionId => { delete state.clientTokens[connectionId]; },
+    webSearchEnabled: () => state.webSearchEnabled !== false,
+    saveWebSearchEnabled: enabled => {
+      state.webSearchEnabled = enabled !== false;
+      state.savedWebSearch.push(state.webSearchEnabled);
+      return state.webSearchEnabled;
+    },
     listPlugins: typeof options.listPlugins === 'function'
       ? options.listPlugins
       : async () => panelPlugins.map(plugin => ({
@@ -1187,9 +1195,10 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
       'the configuration entry must keep the responsive left-toolbar button sizing');
     assert.strictEqual(configButton.classList.contains('mcp-config-btn'), true);
     assert.strictEqual(configButton.textContent.trim(), '', 'the MCP configuration entry must be icon-only');
-    assert.strictEqual(configButton.querySelectorAll('svg path').length, 3,
-      'the configuration entry must use the official three-stroke MCP mark');
-    assert.strictEqual(configButton.getAttribute('aria-label'), 'MCP 配置');
+    assert.strictEqual(configButton.querySelectorAll('svg path').length, 1,
+      'the tools entry must use a single wrench icon instead of the MCP mark');
+    assert.strictEqual(configButton.querySelector('svg').getAttribute('viewBox'), '0 0 24 24');
+    assert.strictEqual(configButton.getAttribute('aria-label'), '工具');
     assert.strictEqual(configButton.getAttribute('aria-haspopup'), 'dialog');
     assert.strictEqual(configButton.getAttribute('aria-controls'), 'pluginPanel');
     assert.strictEqual(configButton.getAttribute('aria-expanded'), 'false');
@@ -1199,6 +1208,10 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
     assert.strictEqual((html.match(/id="mcpConfigBtn"/g) || []).length, 1);
     assert.strictEqual(html.includes('id="mcpToggleBtn"'), false);
     assert.strictEqual(html.includes('id="pluginBtn"'), false);
+    assert.strictEqual(html.includes('id="webSearchEnabled"'), false,
+      'the settings modal must not retain a separate web search toggle');
+    assert.strictEqual(fs.readFileSync(path.join(__dirname, '../../client/app/config-workflow.js'), 'utf8')
+      .includes('webSearchEnabled'), false);
   } finally {
     dom.window.close();
   }
@@ -1211,11 +1224,13 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
     const badge = document.getElementById('mcpConfigCount');
     assert.strictEqual(configButton.disabled, false);
     assert.strictEqual(configButton.classList.contains('has-tools'), true);
-    assert.strictEqual(configButton.title, 'MCP 配置（已启用 2 个 MCP 服务，已选 1 个工具）');
-    assert.strictEqual(configButton.getAttribute('aria-label'), 'MCP 配置（已启用 2 个 MCP 服务，已选 1 个工具）');
+    assert.strictEqual(configButton.title, '工具（联网搜索已开启，已启用 2 个 MCP 服务，已选 1 个 MCP 工具）');
+    assert.strictEqual(configButton.getAttribute('aria-label'), '工具（联网搜索已开启，已启用 2 个 MCP 服务，已选 1 个 MCP 工具）');
     assert.strictEqual(configButton.dataset.mcpServiceCount, '2');
+    assert.strictEqual(configButton.dataset.webSearchEnabled, 'true');
+    assert.strictEqual(configButton.dataset.toolCount, '3');
     assert.strictEqual(badge.hidden, false);
-    assert.strictEqual(badge.textContent, '2');
+    assert.strictEqual(badge.textContent, '3');
     assert.strictEqual(configButton.getAttribute('aria-expanded'), 'false');
     assert.strictEqual(typeof workflow.isMcpEnabled, 'undefined',
       'the workflow must not expose a global MCP switch');
@@ -1232,11 +1247,12 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
     assert.deepStrictEqual(state.savedEnabled.at(-1), ['client-one'],
       'each MCP must remain individually switchable from the configuration dialog');
     assert.deepStrictEqual(workflow.selectedToolIds(), []);
-    assert.strictEqual(configButton.classList.contains('has-tools'), false);
-    assert.strictEqual(configButton.title, 'MCP 配置（已启用 1 个 MCP 服务）');
+    assert.strictEqual(configButton.classList.contains('has-tools'), true,
+      'default-on web search keeps the tools entry active even without selected MCP tools');
+    assert.strictEqual(configButton.title, '工具（联网搜索已开启，已启用 1 个 MCP 服务）');
     assert.strictEqual(configButton.dataset.mcpServiceCount, '1');
     assert.strictEqual(badge.hidden, false);
-    assert.strictEqual(badge.textContent, '1');
+    assert.strictEqual(badge.textContent, '2');
 
     const reenabledSwitch = document.querySelector('#pluginList .plugin-row[data-plugin-id="mcp-server-one"] input[role="switch"]');
     reenabledSwitch.checked = true;
@@ -1245,7 +1261,7 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
     assert.deepStrictEqual(workflow.selectedToolIds(), ['server-one:search']);
     assert.strictEqual(configButton.classList.contains('has-tools'), true);
     assert.strictEqual(configButton.dataset.mcpServiceCount, '2');
-    assert.strictEqual(badge.textContent, '2');
+    assert.strictEqual(badge.textContent, '3');
 
     document.getElementById('pluginPanelClose').click();
     assert.strictEqual(document.getElementById('pluginModal').getAttribute('aria-hidden'), 'true');
@@ -1258,7 +1274,7 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
     assert.match(composerCss, /\.mcp-config-count\{\s*position:absolute!important;/);
     assert.match(composerCss, /\.mcp-config-count\[hidden\]\{[\s\S]*?display:none!important;/);
     assert.match(composerCss, /\.composer-actions \.composer-action-left \.mcp-config-btn\.has-tools\{/);
-    assert.match(composerCss, /stroke-width:11\.0667!important/);
+    assert.match(composerCss, /stroke-width:1\.8!important/);
     assert.ok(!/\.mcp-toggle-btn/.test(composerCss), 'retired MCP toggle styles must be removed');
     assert.ok(!/\.session-plugin-entry|\.session-plugin-btn|\.plugin-count/.test(pluginsCss),
       'retired sidebar plugin entry styles must be removed');
@@ -1284,30 +1300,31 @@ async function testMcpConfigBadgeShowsEnabledServiceCount() {
     };
 
     assert.strictEqual(badge.hidden, false, 'badge is shown when MCP services are enabled');
-    assert.strictEqual(badge.textContent, '2', 'badge counts enabled MCP services');
+    assert.strictEqual(badge.textContent, '3', 'badge counts web search plus enabled MCP services');
     assert.strictEqual(button.dataset.mcpServiceCount, '2');
     button.click();
 
     changeSwitch('mcp-server-one', false);
     assert.strictEqual(badge.hidden, false);
-    assert.strictEqual(badge.textContent, '1', 'badge keeps counting enabled services even when no tools are selected');
+    assert.strictEqual(badge.textContent, '2', 'badge keeps counting search plus enabled services even when no MCP tools are selected');
     assert.strictEqual(button.dataset.mcpServiceCount, '1');
-    assert.strictEqual(button.title, 'MCP 配置（已启用 1 个 MCP 服务）');
+    assert.strictEqual(button.title, '工具（联网搜索已开启，已启用 1 个 MCP 服务）');
 
     changeSwitch('mcp-client-one', false);
-    assert.strictEqual(badge.hidden, true, 'badge hides when no MCP service is enabled');
-    assert.strictEqual(badge.textContent, '');
+    assert.strictEqual(badge.hidden, false, 'web search keeps the badge visible when no MCP service is enabled');
+    assert.strictEqual(badge.textContent, '1');
     assert.strictEqual(button.dataset.mcpServiceCount, '0');
-    assert.strictEqual(button.title, 'MCP 配置');
+    assert.strictEqual(button.dataset.toolCount, '1');
+    assert.strictEqual(button.title, '工具（联网搜索已开启）');
 
     changeSwitch('mcp-server-one', true);
     assert.strictEqual(badge.hidden, false);
-    assert.strictEqual(badge.textContent, '1', 'badge updates when a service is re-enabled');
+    assert.strictEqual(badge.textContent, '2', 'badge updates when a service is re-enabled');
     assert.strictEqual(button.dataset.mcpServiceCount, '1');
 
     changeSwitch('mcp-client-one', true);
-    assert.strictEqual(badge.textContent, '2', 'badge reflects all re-enabled MCP services');
-    assert.strictEqual(button.getAttribute('aria-label'), 'MCP 配置（已启用 2 个 MCP 服务，已选 1 个工具）');
+    assert.strictEqual(badge.textContent, '3', 'badge reflects search plus all re-enabled MCP services');
+    assert.strictEqual(button.getAttribute('aria-label'), '工具（联网搜索已开启，已启用 2 个 MCP 服务，已选 1 个 MCP 工具）');
   } finally {
     dom.window.close();
   }
@@ -1320,8 +1337,8 @@ async function testEmptyMcpCatalogDoesNotShowStaleSelectedTools() {
   try {
     await workflow.loadPlugins();
     const button = document.getElementById('mcpConfigBtn');
-    assert.strictEqual(button.classList.contains('has-tools'), false);
-    assert.strictEqual(button.title, 'MCP 配置');
+    assert.strictEqual(button.classList.contains('has-tools'), true);
+    assert.strictEqual(button.title, '工具（联网搜索已开启）');
     assert.deepStrictEqual(workflow.selectedToolIds(), []);
     assert.deepStrictEqual(workflow.selectedToolIds({ strict: true }), []);
 
@@ -1329,7 +1346,7 @@ async function testEmptyMcpCatalogDoesNotShowStaleSelectedTools() {
     assert.match(document.getElementById('pluginList').textContent, /尚未配置 MCP 或 HTTP 插件。/);
     assert.strictEqual(
       document.getElementById('pluginSelectionSummary').textContent.trim(),
-      '未选择工具，将保持普通对话',
+      '联网搜索已开启',
       'an empty MCP catalog must not display persisted selections as active tools',
     );
     assert.deepStrictEqual(state.selected, staleSelection,
@@ -1347,8 +1364,8 @@ async function testPluginPanelShowsMcpListAndToolsView() {
   const modal = document.getElementById('pluginModal');
 
   assert.deepStrictEqual(workflow.selectedToolIds(), ['server-one:search'], 'only non-destructive, authorized default tools may be selected by default');
-  assert.strictEqual(button.title, 'MCP 配置（已启用 2 个 MCP 服务，已选 1 个工具）');
-  assert.strictEqual(document.getElementById('mcpConfigCount').textContent, '2');
+  assert.strictEqual(button.title, '工具（联网搜索已开启，已启用 2 个 MCP 服务，已选 1 个 MCP 工具）');
+  assert.strictEqual(document.getElementById('mcpConfigCount').textContent, '3');
 
   button.click();
   assert.strictEqual(modal.getAttribute('aria-hidden'), 'false');
@@ -1438,8 +1455,8 @@ async function testPluginToolViewSaveAndCancelReturnToList() {
     assert.deepStrictEqual(state.selected, ['server-one:search', 'server-one:delete'], 'save must persist only the edited connection tools');
     assert.strictEqual(serverRow().querySelector('.plugin-tool-selected').textContent, '已选 2 个');
     assert.strictEqual(serverRow().querySelector('.plugin-tool-selected').title, '当前已选 2 / 2 个工具');
-    assert.strictEqual(document.getElementById('mcpConfigBtn').title, 'MCP 配置（已启用 2 个 MCP 服务，已选 2 个工具）');
-    assert.strictEqual(document.getElementById('mcpConfigCount').textContent, '2');
+    assert.strictEqual(document.getElementById('mcpConfigBtn').title, '工具（联网搜索已开启，已启用 2 个 MCP 服务，已选 2 个 MCP 工具）');
+    assert.strictEqual(document.getElementById('mcpConfigCount').textContent, '3');
   } finally {
     fixture.dom.window.close();
   }
@@ -1468,8 +1485,8 @@ async function testPluginToolViewMatchesServerCardsAndCloseReturnsToList() {
     document.getElementById('mcpConfigBtn').click();
     const modal = document.getElementById('pluginModal');
     const closeButton = document.getElementById('pluginPanelClose');
-    assert.strictEqual(closeButton.getAttribute('aria-label'), '关闭 MCP 与插件');
-    assert.strictEqual(closeButton.title, '关闭 MCP 与插件');
+    assert.strictEqual(closeButton.getAttribute('aria-label'), '关闭工具');
+    assert.strictEqual(closeButton.title, '关闭工具');
 
     document.querySelector('#pluginList .plugin-row[data-plugin-id="mcp-card"] [data-plugin-action="show-tools"]').click();
     assert.strictEqual(document.getElementById('pluginListView').hidden, true);
@@ -1515,7 +1532,7 @@ async function testPluginToolViewMatchesServerCardsAndCloseReturnsToList() {
     firstInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     assert.strictEqual(cards[0].classList.contains('is-selected'), false);
     assert.strictEqual(cards[1].classList.contains('is-selected'), true);
-    assert.match(document.getElementById('pluginSelectionSummary').textContent, /已选工具：1 个/);
+    assert.match(document.getElementById('pluginSelectionSummary').textContent, /已选 MCP 工具：1 个/);
     document.getElementById('pluginToolsSelectAll').click();
     assert.ok(cards.every(card => card.classList.contains('is-selected') && card.querySelector('input').checked));
 
@@ -1548,7 +1565,7 @@ async function testPluginToolViewMatchesServerCardsAndCloseReturnsToList() {
     document.getElementById('pluginToolsClear').click();
     visible = [...document.querySelectorAll('#pluginToolList .plugin-tool-row')];
     assert.strictEqual(visible[0].querySelector('input').checked, false, 'bulk clear must act on the visible search result');
-    assert.match(document.getElementById('pluginSelectionSummary').textContent, /已选工具：2 个/);
+    assert.match(document.getElementById('pluginSelectionSummary').textContent, /已选 MCP 工具：2 个/);
     search.value = '';
     search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     assert.deepStrictEqual(
@@ -1572,7 +1589,7 @@ async function testPluginToolViewMatchesServerCardsAndCloseReturnsToList() {
     assert.strictEqual(modal.getAttribute('aria-hidden'), 'false', 'closing the tool view must keep the MCP dialog open');
     assert.strictEqual(document.getElementById('pluginListView').hidden, false);
     assert.strictEqual(document.getElementById('pluginToolsView').hidden, true);
-    assert.strictEqual(closeButton.getAttribute('aria-label'), '关闭 MCP 与插件');
+    assert.strictEqual(closeButton.getAttribute('aria-label'), '关闭工具');
 
     document.querySelector('#pluginList .plugin-row[data-plugin-id="mcp-card"] [data-plugin-action="show-tools"]').click();
     document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -1663,17 +1680,20 @@ async function testPluginPanelMatchesConnectionCardLayout() {
     document.getElementById('mcpConfigBtn').click();
 
     const header = document.querySelector('.plugin-dialog-head');
-    assert.ok(header.querySelector('.plugin-dialog-mark svg'), 'dialog header must lead with an MCP mark');
+    assert.ok(header.querySelector('.plugin-dialog-mark svg'), 'dialog header must lead with a tools mark');
     assert.strictEqual(header.querySelector('.plugin-dialog-kicker'), null, 'dialog header must not keep the retired English kicker');
-    assert.strictEqual(document.getElementById('pluginPanelTitle').textContent.trim(), 'MCP 与插件');
-    assert.match(document.getElementById('pluginPanelDescription').textContent, /选择需要启用的工具/);
+    assert.strictEqual(document.getElementById('pluginPanelTitle').textContent.trim(), '工具');
+    assert.match(document.getElementById('pluginPanelDescription').textContent, /选择需要启用的全局工具/);
     const closeButton = document.getElementById('pluginPanelClose');
     assert.ok(closeButton.querySelector('svg'), 'close control must render a line icon');
     assert.strictEqual(closeButton.textContent.trim(), '', 'close control must not render a text glyph');
 
-    const listHead = document.querySelector('#pluginListView .plugin-list-head');
+    const builtinHead = document.querySelector('#pluginListView .plugin-builtin-head');
+    assert.ok(builtinHead, 'built-in tools must have their own section header');
+    assert.strictEqual(builtinHead.querySelector('.plugin-list-title')?.textContent.trim(), '内置工具');
+    const listHead = document.querySelector('#pluginListView .plugin-connections-head');
     assert.ok(listHead, 'connection list must have a section header');
-    assert.strictEqual(listHead.querySelector('.plugin-list-title')?.textContent.trim(), '已配置的连接');
+    assert.strictEqual(listHead.querySelector('.plugin-list-title')?.textContent.trim(), 'MCP 与插件');
     assert.ok(listHead.querySelector('#pluginListSummary'), 'connection summary must sit beside the section title');
 
     const rows = [...document.querySelectorAll('#pluginList .plugin-row')];
@@ -1721,7 +1741,7 @@ async function testPluginPanelMatchesConnectionCardLayout() {
 
     const footer = document.querySelector('.plugin-dialog-footer');
     assert.ok(footer.querySelector('.plugin-selection-icon svg'), 'footer must render the selected-tools icon tile');
-    assert.strictEqual(document.getElementById('pluginSelectionSummary').textContent.trim(), '已选工具：3 个');
+    assert.strictEqual(document.getElementById('pluginSelectionSummary').textContent.trim(), '联网搜索已开启 · 已选 MCP 工具：3 个');
     assert.strictEqual(document.getElementById('pluginPanelCancel').textContent.trim(), '取消');
     assert.strictEqual(document.getElementById('pluginPanelSave').textContent.trim(), '保存');
     assert.ok(document.getElementById('pluginListSummary').textContent.includes('共 2 个连接'));
@@ -2052,8 +2072,8 @@ async function testPluginEnableSwitchAndClientTokenSetting() {
   switchInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   assert.deepStrictEqual(state.savedEnabled.at(-1), ['client-one']);
   assert.deepStrictEqual(state.selected, []);
-  assert.strictEqual(button.title, 'MCP 配置（已启用 1 个 MCP 服务）');
-  assert.strictEqual(document.getElementById('mcpConfigCount').textContent, '1');
+  assert.strictEqual(button.title, '工具（联网搜索已开启，已启用 1 个 MCP 服务）');
+  assert.strictEqual(document.getElementById('mcpConfigCount').textContent, '2');
 }
 
 async function testPluginClientFirstAuthShowsOptionalTokenAndFallsBack() {
@@ -2298,6 +2318,9 @@ async function testPluginWorkflowRegistryExposesLoadedInstance() {
     assert.strictEqual(typeof workflow?.selectedToolIds, 'function', 'chat workflow must resolve the plugin workflow instance, not its factory');
     assert.strictEqual(typeof workflow?.ensureLoaded, 'function');
     assert.strictEqual(typeof workflow?.runPluginChat, 'function');
+    assert.strictEqual(typeof workflow?.webSearchEnabled, 'function');
+    assert.strictEqual(typeof workflow?.setWebSearchEnabled, 'function');
+    assert.strictEqual(workflow.webSearchEnabled(), true, 'the registered workflow must expose the default-on global search tool');
     assert.strictEqual(typeof workflow?.isMcpEnabled, 'undefined');
     assert.strictEqual(typeof workflow?.setMcpEnabled, 'undefined');
 
@@ -3208,6 +3231,74 @@ async function testBackendDefaultMcpSelectionUsesSafeAuthorizedTools() {
   assert.deepStrictEqual(service.defaultSelectedToolIds({ [clientPlugin.connectionId]: 'user-token' }), ['server:search', 'client:profile']);
 }
 
+function testWebSearchToolPreferenceDefaultsOnAndPersistsGlobally() {
+  const storage = createMemoryStorage();
+  assert.strictEqual(pluginService.WEB_SEARCH_ENABLED_KEY, 'chatui.tools.web-search-enabled.v1');
+  assert.strictEqual(pluginService.webSearchEnabled(storage), true, 'global web search must default on');
+  pluginService.saveWebSearchEnabled(false, storage);
+  assert.strictEqual(pluginService.webSearchEnabled(storage), false);
+  assert.strictEqual(storage.getItem(pluginService.WEB_SEARCH_ENABLED_KEY), 'false');
+  pluginService.saveWebSearchEnabled(true, storage);
+  assert.strictEqual(pluginService.webSearchEnabled(storage), true);
+  storage.setItem(pluginService.WEB_SEARCH_ENABLED_KEY, '{bad json');
+  assert.strictEqual(pluginService.webSearchEnabled(storage), true, 'malformed local state falls back to enabled');
+  assert.strictEqual(pluginService.webSearchEnabled({
+    getItem() { throw new Error('blocked'); },
+  }), true, 'storage read errors must not disable web search');
+  assert.strictEqual(pluginService.saveWebSearchEnabled(false, {
+    setItem() { throw new Error('blocked'); },
+  }), false);
+}
+
+async function testBuiltInWebSearchToolIsGlobalAndEnabledByDefault() {
+  const fixture = createPluginWorkflowFixture([], []);
+  const { dom, document, state, workflow } = fixture;
+  try {
+    await workflow.loadPlugins();
+    const builtinList = document.getElementById('builtinToolList');
+    const row = builtinList.querySelector('.plugin-builtin-row[data-builtin-tool="web-search"]');
+    assert.ok(row, 'the tools panel must render the built-in web search tool');
+    assert.strictEqual(row.querySelector('.plugin-name')?.textContent.trim(), '联网搜索');
+    assert.match(row.textContent, /自动适配当前 Endpoint 与模型/);
+    assert.strictEqual(typeof workflow.webSearchEnabled, 'function');
+    assert.strictEqual(typeof workflow.setWebSearchEnabled, 'function');
+    assert.strictEqual(workflow.webSearchEnabled(), true, 'web search must default on');
+    const enabledSwitch = row.querySelector('input[role="switch"]');
+    assert.strictEqual(enabledSwitch?.checked, true);
+    assert.strictEqual(enabledSwitch?.getAttribute('aria-label'), '是否启用联网搜索');
+
+    const button = document.getElementById('mcpConfigBtn');
+    const badge = document.getElementById('mcpConfigCount');
+    assert.strictEqual(button.title, '工具（联网搜索已开启）');
+    assert.strictEqual(badge.hidden, false);
+    assert.strictEqual(badge.textContent, '1');
+    assert.strictEqual(button.dataset.webSearchEnabled, 'true');
+
+    enabledSwitch.checked = false;
+    enabledSwitch.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.deepStrictEqual(state.savedWebSearch, [false], 'the switch must persist globally, not per session');
+    assert.strictEqual(workflow.webSearchEnabled(), false);
+    const disabledRow = document.querySelector('#builtinToolList .plugin-builtin-row[data-builtin-tool="web-search"]');
+    assert.strictEqual(disabledRow.querySelector('input[role="switch"]')?.checked, false);
+    assert.match(disabledRow.textContent, /已关闭/);
+    assert.strictEqual(button.title, '工具');
+    assert.strictEqual(button.dataset.webSearchEnabled, 'false');
+    assert.strictEqual(badge.hidden, true);
+    assert.strictEqual(document.getElementById('pluginSelectionSummary').textContent.trim(), '未选择工具，将保持普通对话');
+
+    const reenabledSwitch = disabledRow.querySelector('input[role="switch"]');
+    reenabledSwitch.checked = true;
+    reenabledSwitch.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    assert.deepStrictEqual(state.savedWebSearch, [false, true]);
+    assert.strictEqual(workflow.webSearchEnabled(), true);
+    assert.strictEqual(button.title, '工具（联网搜索已开启）');
+    assert.strictEqual(badge.hidden, false);
+    assert.strictEqual(badge.textContent, '1');
+  } finally {
+    dom.window.close();
+  }
+}
+
 module.exports = [
   testMcpServersConfigNormalizesAndRejectsLegacyShapes,
   testRichTextSanitizationAndMultilineNormalization,
@@ -3231,6 +3322,8 @@ module.exports = [
   testPluginEnablePreferenceFiltersSelectedTools,
   testPluginPreferenceDefaultsIgnoreLegacyVersions,
   testPluginServiceIgnoresRetiredGlobalMcpToggle,
+  testWebSearchToolPreferenceDefaultsOnAndPersistsGlobally,
+  testBuiltInWebSearchToolIsGlobalAndEnabledByDefault,
   testPluginConfigEntryReplacesGlobalToggleAndOpensPanel,
   testMcpConfigBadgeShowsEnabledServiceCount,
   testEmptyMcpCatalogDoesNotShowStaleSelectedTools,

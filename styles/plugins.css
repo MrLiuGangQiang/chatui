@@ -325,6 +325,33 @@ body.plugin-modal-open {
   box-shadow: 0 1px 4px rgba(15, 23, 42, .05);
 }
 
+.plugin-modal .plugin-icon svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.plugin-modal .plugin-builtin-head {
+  margin-bottom: 10px;
+}
+
+.plugin-modal .plugin-builtin-list {
+  margin-bottom: 22px;
+}
+
+.plugin-modal .plugin-builtin-row .plugin-icon {
+  background: color-mix(in srgb, var(--plugin-accent) 14%, var(--plugin-surface));
+  color: var(--plugin-accent);
+}
+
+.plugin-modal .plugin-builtin-row .plugin-tool-count {
+  white-space: normal;
+}
+
 .plugin-modal .plugin-info-copy {
   min-width: 0;
 }

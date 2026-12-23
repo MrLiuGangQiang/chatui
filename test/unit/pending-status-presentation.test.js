@@ -376,6 +376,19 @@ function testAgentWaitingPanelScrollsAfterFiveRows() {
   assert.match(css, /\.intent-reasoning-step:first-child::before\{\s*top:50%/);
   assert.match(css, /\.intent-reasoning-step:last-child::before\{\s*bottom:50%/);
   assert.match(css, /\.intent-reasoning-step:only-child::before\{\s*display:none/);
+  const stepProgressRule = css.match(/\.intent-reasoning-step-progress\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(stepProgressRule, /grid-column:1 \/ -1/);
+  assert.match(stepProgressRule, /display:block/);
+  assert.match(stepProgressRule, /height:auto/);
+  assert.match(stepProgressRule, /max-height:36px/);
+  assert.match(stepProgressRule, /margin:1px 0 0/);
+  assert.match(stepProgressRule, /padding:0/);
+  assert.match(css, /\.intent-reasoning-step\.has-progress\{--intent-reasoning-marker-center:14px;align-items:start !important;\}/);
+  assert.match(css, /\.intent-reasoning-step\.has-progress \.intent-reasoning-step-content\{row-gap:2px;\}/);
+  assert.match(css, /\.intent-reasoning-step\.has-progress:first-child::before\{top:var\(--intent-reasoning-marker-center\);\}/,
+    'an expanded first row must start its rail at the marker, not the row midpoint');
+  assert.match(css, /\.intent-reasoning-step\.has-progress:last-child::before\{bottom:calc\(100% - var\(--intent-reasoning-marker-center\)\);\}/,
+    'an expanded last row must end its rail at the marker, not the row midpoint');
   assert.match(css, /\.intent-reasoning-marker\{[^}]*justify-self:center/);
   assert.ok(!css.includes('@media (max-width:420px){.intent-reasoning-step-status,'),
     'phone rules must keep step status and detail visible');
@@ -520,6 +533,74 @@ function testAgentWaitingPanelEscapesMcpIdentityAndToolText() {
   }
 }
 
+function testWaitingNarrationNestsUnderUnderstandStep() {
+  const narration = '我会生成 20 张各不相同、彼此独立的龙形象图片。这需要分两批生成，每批 10 张。';
+  const nestedDom = new JSDOM('<body>' + formatting.intentReasoningHtml({
+    status: 'running',
+    progressText: narration,
+    steps: [
+      { id: 'stage-prepare', stage: 'prepare', status: 'completed', summary: '准备上下文' },
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      {
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'image',
+        label: '生成图片（本次 2 张）',
+        summary: '正在生成 2 张图片',
+      },
+    ],
+  }, { headerTitle: '正在生成图片(0/16)' }).html + '</body>');
+  try {
+    const document = nestedDom.window.document;
+    const trace = document.querySelector('.intent-reasoning-trace');
+    const rows = [...document.querySelectorAll('.intent-reasoning-step')];
+    const progressText = document.querySelector('.intent-reasoning-progress-text');
+    const understandRow = rows.find(row => row.querySelector('.intent-reasoning-step-title')?.textContent === '理解需求');
+    assert.deepStrictEqual(
+      rows.map(row => row.querySelector('.intent-reasoning-step-title').textContent),
+      ['准备上下文', '理解需求', '生成图片（本次 2 张）'],
+      'moving narration into the row must not change the timeline rows or their order',
+    );
+    assert.ok(understandRow, 'the understand row must remain rendered');
+    assert.ok(understandRow.classList.contains('has-progress'), 'the understand row must own the narration');
+    assert.strictEqual(progressText.parentElement, understandRow.querySelector('.intent-reasoning-step-content'),
+      'narration must sit inside the understand step content column');
+    assert.ok(progressText.classList.contains('intent-reasoning-step-progress'));
+    assert.ok(progressText.previousElementSibling?.classList.contains('intent-reasoning-step-status'),
+      'narration must render below the understand step header row');
+    assert.strictEqual(
+      [...trace.children].some(child => child.classList.contains('intent-reasoning-progress-text')),
+      false,
+      'narration must not float between the summary and the timeline',
+    );
+    assert.strictEqual(trace.querySelector('.intent-reasoning-title').textContent, '正在生成图片(0/16)',
+      'the header keeps the generation quota while narration moves into the row');
+    assert.strictEqual(progressText.textContent, narration);
+  } finally {
+    nestedDom.window.close();
+  }
+
+  const fallbackDom = new JSDOM('<body>' + formatting.intentReasoningHtml({
+    status: 'running',
+    progressText: '正在查询本周工单',
+    steps: [{
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'mcp',
+      label: '查询工单',
+      summary: '正在调用能力：查询工单',
+    }],
+  }).html + '</body>');
+  try {
+    const document = fallbackDom.window.document;
+    assert.ok(document.querySelector('.intent-reasoning-trace > .intent-reasoning-progress-text'),
+      'traces without an understand row keep the legacy narration slot');
+    assert.strictEqual(document.querySelector('.intent-reasoning-step.has-progress'), null);
+  } finally {
+    fallbackDom.window.close();
+  }
+}
+
 function testAgentWaitingStatusesAreClassifiedAsStatusCopy() {
   for (const status of [
     '正在选择 MCP 服务',
@@ -551,6 +632,7 @@ function testAgentTraceDoesNotDependOnLegacyIntentWorkflow() {
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
   testWaitingTraceStartsExpandedWithAllDetailsVisible,
+  testWaitingNarrationNestsUnderUnderstandStep,
   testImageCompletionMarkerIsStrippedFromVisibleText,
   testExecutionStatusUsesOperationSpecificLatestState,
   testHumanizeStatusTextHidesInternalIdentifiers,

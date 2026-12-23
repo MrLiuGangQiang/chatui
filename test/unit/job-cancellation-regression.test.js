@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const { Readable } = require('stream');
-const { ConcurrencyLimiter, limiter, withLimiter } = require('../../server/concurrency');
+const { ConcurrencyLimiter, imageLimiter, withLimiter } = require('../../server/concurrency');
 const { createImageJobHandlers, runImageJob } = require('../../server/jobs/image');
 const { createChatJobHandlers } = require('../../server/jobs/chat');
 const { createJobEvents } = require('../../server/jobs/events');
@@ -103,12 +103,12 @@ async function testQueuedImageJobStopNeverDispatchesUpstream() {
     errorLog: null,
     idempotencyTable: null,
   });
-  const previousRunning = limiter.running;
-  const previousQueue = [...limiter.queue];
+  const previousRunning = imageLimiter.running;
+  const previousQueue = [...imageLimiter.queue];
   let upstreamCalls = 0;
   try {
-    assert.strictEqual(limiter.pending, 0, 'the shared limiter must be idle before this regression test');
-    limiter.running = limiter.max;
+    assert.strictEqual(imageLimiter.pending, 0, 'the shared image limiter must be idle before this regression test');
+    imageLimiter.running = imageLimiter.max;
     await withPrivateFetch(async () => {
       upstreamCalls += 1;
       return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => '{"data":[]}' };
@@ -117,16 +117,16 @@ async function testQueuedImageJobStopNeverDispatchesUpstream() {
       const request = imageRequest('imgjob-queued-stop1', '排队后立即停止');
       await handlers.startImageJob(createJsonRequest(request, principal), response);
       assert.strictEqual(response.statusCode, 202);
-      assert.strictEqual(limiter.pending, 1);
+      assert.strictEqual(imageLimiter.pending, 1);
       events.abortJob(imageJobs, request.jobId, principal);
       await new Promise(resolve => setImmediate(resolve));
-      assert.strictEqual(limiter.pending, 0, 'stopping a queued job must remove its limiter waiter immediately');
+      assert.strictEqual(imageLimiter.pending, 0, 'stopping a queued job must remove its limiter waiter immediately');
       assert.strictEqual(imageJobs.get(request.jobId)?.error, '任务已停止');
       assert.strictEqual(upstreamCalls, 0);
     });
   } finally {
-    limiter.queue.splice(0, limiter.queue.length, ...previousQueue);
-    limiter.running = previousRunning;
+    imageLimiter.queue.splice(0, imageLimiter.queue.length, ...previousQueue);
+    imageLimiter.running = previousRunning;
   }
 }
 

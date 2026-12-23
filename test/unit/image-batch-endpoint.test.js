@@ -3,6 +3,7 @@
 const assert = require('assert');
 const { createJobStores, DEFAULT_RUNNING_TTL_MS } = require('../../server/jobs/store');
 const { createImageBatchJobHandlers } = require('../../server/jobs/image-batch');
+const { jobCancellationSignal } = require('../../server/jobs/cancellation');
 const { ConcurrencyLimiter } = require('../../server/concurrency');
 const imageBatchExecution = require('../../shared/image-batch-execution');
 const { makeDispatchContract } = require('../helpers/dispatch-contract-fixture');
@@ -69,7 +70,12 @@ function fakeRunner(job, { notifyJob }) {
   notifyJob(job);
 }
 
-function makeHandlers({ stores, runner = fakeRunner, imageLimiter, upstreamLimiter } = {}) {
+function makeHandlers({
+  stores,
+  runner = fakeRunner,
+  imageLimiter = new ConcurrencyLimiter(4, { maxQueue: 100 }),
+  upstreamLimiter = null,
+} = {}) {
   const { imageJobs, imageBatchJobs } = stores;
   return createImageBatchJobHandlers({
     imageJobs,
@@ -226,7 +232,11 @@ async function testImageBatchAbortCascadesToChildren() {
   let childJob = null;
   const runner = job => {
     childJob = job;
-    return new Promise(() => {});
+    return new Promise(resolve => {
+      const signal = jobCancellationSignal(job);
+      if (signal.aborted) return resolve(job);
+      signal.addEventListener('abort', () => resolve(job), { once: true });
+    });
   };
   const handlers = makeHandlers({ stores, runner });
   const principal = makeTestPrincipal();
@@ -240,6 +250,7 @@ async function testImageBatchAbortCascadesToChildren() {
   attachTestPrincipal(abortReq, principal);
   const abortRes = makeResponse();
   await handlers.abortImageBatchJob(stores.imageBatchJobs, body.batchId, abortReq.authPrincipal);
+  await new Promise(resolve => setImmediate(resolve));
   const parent = stores.imageBatchJobs.get(body.batchId);
   assert.strictEqual(parent.status, 'error');
   assert.strictEqual(parent.error, '任务已停止');
@@ -253,7 +264,11 @@ async function testImageBatchExpiryAbortsChildrenAndAggregatesError() {
   let childJob = null;
   const runner = job => {
     childJob = job;
-    return new Promise(() => {});
+    return new Promise(resolve => {
+      const signal = jobCancellationSignal(job);
+      if (signal.aborted) return resolve(job);
+      signal.addEventListener('abort', () => resolve(job), { once: true });
+    });
   };
   const handlers = makeHandlers({ stores, runner });
   const principal = makeTestPrincipal();
@@ -264,6 +279,7 @@ async function testImageBatchExpiryAbortsChildrenAndAggregatesError() {
   await until(() => !!childJob);
 
   stores.imageBatchJobs.sweep(Date.now() + DEFAULT_RUNNING_TTL_MS + 1000);
+  await new Promise(resolve => setImmediate(resolve));
   const parent = stores.imageBatchJobs.get(body.batchId);
   assert.strictEqual(parent.status, 'error');
   assert.match(parent.error, /超时/);

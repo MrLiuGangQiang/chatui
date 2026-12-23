@@ -44,12 +44,10 @@ function normalizeWebSearchJobError(job = {}, error = null) {
   const usesDeepSeekWebTools = toolTypes.some(type => agentContract.isDeepSeekWebProviderType(type));
   if (/(?:web_search|web search|deepseek_web_search|deepseek_read_url|tool).*(?:not supported|unsupported|unknown|invalid|not available)|(?:not supported|unsupported|unknown).*(?:web_search|web search|deepseek_web_search|deepseek_read_url|tool)/i.test(message)) {
     return usesDeepSeekWebTools
-      ? '当前 Endpoint 或模型不支持 Responses API 的 DeepSeek 联网工具，请更换支持联网搜索的模型或服务。'
-      : '当前 Endpoint 或模型不支持 Responses API 的 web_search 工具，请更换支持联网搜索的模型或服务。';
+      ? '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式，请联系管理员检查搜索配置，或在工具面板关闭联网搜索后重试。'
+      : '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式，请联系管理员检查搜索配置，或在工具面板关闭联网搜索后重试。';
   }
-  return message || (usesDeepSeekWebTools
-    ? '联网搜索请求失败，请检查当前 Endpoint 是否支持 Responses API 的 DeepSeek 联网工具。'
-    : '联网搜索请求失败，请检查当前 Endpoint 是否支持 Responses API 的 web_search 工具。');
+  return message || '联网搜索请求失败，请检查管理后台配置的搜索服务、模型与鉴权信息。';
 }
 
 function makeChatJob(jobId, baseUrl, apiKey, payload, { stream = true, extraHeaders = {}, api = 'chat', executionContract = null, submissionId = '' } = {}) {

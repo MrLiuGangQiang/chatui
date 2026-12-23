@@ -5759,164 +5759,425 @@ body.session-sidebar-collapsed{
   z-index:auto!important;
 }
 
-/* Backup actions use the same compact control system as the rest of the config dialog. */
-#configModal .backup-config-actions{
-  align-items:stretch!important;
-}
-#configModal .backup-config-actions .backup-export-btn,
-#configModal .backup-config-actions .backup-import-label{
-  display:inline-flex!important;
-  align-items:center!important;
-  justify-content:center!important;
-  min-width:118px!important;
-  height:38px!important;
-  min-height:38px!important;
-  padding:0 14px!important;
-  border-radius:8px!important;
-  box-sizing:border-box!important;
-  font:inherit!important;
-  font-size:13px!important;
-  font-weight:700!important;
-  line-height:1!important;
-  text-decoration:none!important;
-  box-shadow:none!important;
-  transition:background .15s,border-color .15s,color .15s!important;
-}
-#configModal .backup-config-actions .backup-export-btn{
-  border:1px solid var(--accent)!important;
-  background:var(--accent)!important;
-  color:var(--base-surface, #fff)!important;
-}
-#configModal .backup-config-actions .backup-import-label{
-  border:1px solid var(--border)!important;
-  background:var(--surface)!important;
-  color:var(--text)!important;
-}
-#configModal .backup-config-actions .backup-export-btn:hover{
-  background:var(--accent-hover)!important;
-  border-color:var(--accent-hover)!important;
-}
-#configModal .backup-config-actions .backup-import-label:hover{
-  background:var(--base-surface-subtle, #f1f5f9)!important;
-  border-color:var(--base-text-faint, #94a3b8)!important;
-  color:var(--text)!important;
-}
-#configModal .backup-config-actions .backup-import-label:focus-visible{
-  outline:3px solid var(--flat-r-3700-9900-23500-22, rgba(37,99,235,.22))!important;
-  outline-offset:2px!important;
-}
-@media (max-width:640px){
-  #configModal .backup-config-actions .backup-export-btn,
-  #configModal .backup-config-actions .backup-import-label{
-    width:100%!important;
-  }
-}
-
-/* Compact model configuration dialog. */
+/* Model configuration dialog: compact, flat and skin-aware. */
 #configModal .config-dialog{
+  --config-ui-font:var(--ink-font-ui, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif);
+  --config-card-bg:var(--skin-surface-soft, var(--base-surface-soft, #f8fafc));
+  --config-field-bg:var(--skin-surface, var(--surface, #fff));
+  --config-line:var(--skin-border, var(--border, #e2e8f0));
+  --config-line-strong:var(--skin-border-strong, var(--base-line-strong, #cbd5e1));
+  --config-text:var(--skin-text, var(--text, #0f172a));
+  --config-label:var(--skin-muted-strong, var(--muted, #64748b));
+  --config-accent:var(--skin-accent, var(--accent, #2563eb));
+  --config-accent-hover:var(--skin-accent-hover, var(--accent-hover, #1d4ed8));
+  --config-accent-soft:var(--skin-accent-soft, var(--accent-light, #eff6ff));
+  --config-accent-border:var(--skin-accent-border, var(--base-accent-border, #d9dffe));
   min-height:auto!important;
   max-height:calc(100dvh - 32px)!important;
+  border-color:var(--config-line)!important;
+  border-radius:14px!important;
+  background:var(--config-field-bg)!important;
+  box-shadow:var(--skin-shadow-lg, var(--shadow-md))!important;
+  color:var(--config-text)!important;
+  font-family:var(--config-ui-font)!important;
 }
 #configModal .config-hero{
   align-items:center!important;
-  padding:14px 18px!important;
+  height:52px!important;
+  min-height:52px!important;
+  padding:10px 16px!important;
+  overflow:hidden!important;
+  border-bottom:1px solid var(--config-line)!important;
+  background:var(--config-field-bg)!important;
 }
 #configModal .config-hero-copy{
   display:flex!important;
   align-items:center!important;
+  flex:0 0 auto!important;
+  min-width:0!important;
 }
 #configModal .config-hero h2{
-  font-size:19px!important;
+  margin:0!important;
+  color:var(--config-text)!important;
+  font-size:18px!important;
+  font-weight:700!important;
+  line-height:1.25!important;
+}
+#configModal .dialog-close{
+  flex:0 0 32px!important;
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  width:32px!important;
+  min-width:32px!important;
+  height:32px!important;
+  min-height:32px!important;
+  padding:0!important;
+  border:1px solid var(--config-line)!important;
+  border-radius:8px!important;
+  background:transparent!important;
+  color:var(--config-label)!important;
+  box-shadow:none!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:20px!important;
+  line-height:0!important;
+}
+#configModal .dialog-close:hover{
+  border-color:var(--config-line-strong)!important;
+  background:var(--skin-surface-hover, var(--base-surface-subtle, #f1f5f9))!important;
+  color:var(--config-text)!important;
+}
+#configModal .dialog-close:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--config-accent) 42%,transparent)!important;
+  outline-offset:2px!important;
 }
 #configModal .config-grid{
   grid-template-columns:minmax(0,1fr)!important;
-  gap:6px!important;
-  padding:8px 12px 10px!important;
+  gap:10px!important;
+  align-content:start!important;
+  padding:12px!important;
+  overflow-x:hidden!important;
   overflow-y:auto!important;
+  background:transparent!important;
   container-type:inline-size!important;
+}
+#configModal .config-primary-grid{
+  display:grid!important;
+  grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr)!important;
+  gap:10px!important;
+  align-items:stretch!important;
+  min-width:0!important;
 }
 #configModal .config-card{
   width:100%!important;
   min-width:0!important;
-  padding:10px 12px!important;
-  border-radius:10px!important;
+  padding:12px!important;
+  border:1px solid var(--config-line)!important;
+  border-radius:12px!important;
+  background:var(--config-card-bg)!important;
+  color:var(--config-text)!important;
+  box-shadow:none!important;
 }
-#configModal .config-card-wide{
-  grid-column:1/-1!important;
+#configModal .config-card::before{display:none!important;}
+#configModal .config-card-wide{grid-column:1/-1!important;}
+#configModal .config-primary-grid>.config-card:not(.connection-config-card),
+#configModal .prompt-config-card{
+  display:flex!important;
+  flex-direction:column!important;
+  gap:10px!important;
 }
 #configModal .config-section-title{
-  gap:8px!important;
-  min-height:32px!important;
-  margin-bottom:6px!important;
-}
-#configModal .config-section-icon{
-  width:28px!important;
-  height:28px!important;
-  border-radius:7px!important;
-}
-#configModal .config-section-title h3{
-  font-size:13px!important;
-}
-#configModal .config-card label{
-  margin-bottom:8px!important;
-}
-#configModal .config-card label:last-child{
-  margin-bottom:0!important;
-}
-#configModal .config-card label>span{
-  margin-bottom:4px!important;
-}
-#configModal .config-dialog input,
-#configModal .config-dialog select{
-  min-height:36px!important;
-  padding-top:7px!important;
-  padding-bottom:7px!important;
-}
-#configModal .connection-section-head{
-  display:flex!important;
   align-items:center!important;
-  flex-wrap:wrap!important;
-  min-height:34px!important;
+  gap:8px!important;
+  min-height:30px!important;
   margin:0!important;
 }
-#configModal .connection-section-head>div:first-of-type{
+#configModal .config-section-title>div:first-of-type{
+  flex:1 1 auto!important;
   min-width:0!important;
 }
-#configModal .connection-backup-actions{
-  display:flex!important;
-  grid-template-columns:none!important;
-  align-items:center!important;
-  flex:0 0 auto!important;
-  gap:6px!important;
-  margin:0 0 0 auto!important;
-  padding:0!important;
-  border:0!important;
-}
-#configModal .connection-backup-actions .backup-export-btn,
-#configModal .connection-backup-actions .backup-import-label{
+#configModal .config-section-icon{
   display:inline-flex!important;
   align-items:center!important;
   justify-content:center!important;
-  width:auto!important;
-  min-width:84px!important;
-  height:34px!important;
+  flex:0 0 28px!important;
+  width:28px!important;
+  min-width:28px!important;
+  height:28px!important;
+  min-height:28px!important;
+  padding:0!important;
+  border:1px solid var(--config-accent-border)!important;
+  border-radius:8px!important;
+  background:var(--config-accent-soft)!important;
+  color:var(--config-accent)!important;
+  box-shadow:none!important;
+  font-size:0!important;
+  line-height:0!important;
+}
+#configModal .config-section-icon svg{
+  display:block!important;
+  width:15px!important;
+  height:15px!important;
+  fill:none!important;
+  stroke:currentColor!important;
+  stroke-width:1.85!important;
+  stroke-linecap:round!important;
+  stroke-linejoin:round!important;
+}
+#configModal .config-section-title h3{
+  margin:0!important;
+  color:var(--config-text)!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:13px!important;
+  font-weight:700!important;
+  line-height:1.25!important;
+  letter-spacing:.01em!important;
+}
+#configModal .config-card label{
+  display:block!important;
+  position:relative!important;
+  min-width:0!important;
+  margin:0!important;
+  font-family:var(--config-ui-font)!important;
+}
+#configModal .config-card label>span{
+  display:block!important;
+  margin:0 0 4px!important;
+  color:var(--config-label)!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:12px!important;
+  font-weight:600!important;
+  line-height:1.3!important;
+  letter-spacing:.005em!important;
+}
+#configModal .config-required-mark{
+  display:inline-flex!important;
+  align-items:center!important;
+  margin-left:5px!important;
+  padding:1px 5px!important;
+  border-radius:999px!important;
+  background:var(--skin-danger-soft, #fff2f2)!important;
+  color:var(--skin-danger, var(--danger, #c93636))!important;
+  font-size:10px!important;
+  font-style:normal!important;
+  font-weight:700!important;
+  line-height:1.35!important;
+  letter-spacing:0!important;
+  vertical-align:middle!important;
+}
+#configModal .config-dialog input:not([type="checkbox"]),
+#configModal .config-dialog textarea,
+#configModal .config-dialog select,
+#configModal .config-dialog .custom-select-trigger{
+  box-sizing:border-box!important;
+  width:100%!important;
+  min-width:0!important;
+  min-height:36px!important;
+  border:1px solid var(--config-line-strong)!important;
+  border-radius:8px!important;
+  background:var(--config-field-bg)!important;
+  color:var(--config-text)!important;
+  box-shadow:none!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:13px!important;
+  font-weight:500!important;
+  line-height:1.4!important;
+  transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease!important;
+}
+#configModal .config-dialog input:not([type="checkbox"]),
+#configModal .config-dialog select{
+  height:36px!important;
+  padding:7px 10px!important;
+}
+#configModal .config-dialog textarea{
+  height:78px!important;
+  min-height:78px!important;
+  padding:8px 10px!important;
+  line-height:1.55!important;
+  resize:vertical!important;
+}
+#configModal .config-dialog input::placeholder,
+#configModal .config-dialog textarea::placeholder{
+  color:var(--skin-faint, var(--muted, #64748b))!important;
+  opacity:.88!important;
+}
+#configModal .config-dialog input:not([type="checkbox"]):focus,
+#configModal .config-dialog textarea:focus,
+#configModal .config-dialog select:focus,
+#configModal .config-dialog .custom-select.open .custom-select-trigger,
+#configModal .config-dialog .custom-select-trigger:focus-visible{
+  border-color:var(--config-accent)!important;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--config-accent) 16%,transparent)!important;
+  outline:none!important;
+}
+#configModal #apiKey[aria-invalid="true"]{
+  border-color:var(--skin-danger, var(--danger, #c93636))!important;
+}
+#configModal #apiKey[aria-invalid="true"]:focus{
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--skin-danger, var(--danger, #c93636)) 15%,transparent)!important;
+}
+#configModal .config-field-actions,
+#configModal .secret-field{
+  display:block!important;
+  position:relative!important;
+  width:100%!important;
+  min-width:0!important;
+}
+#configModal .config-dialog .config-field-actions input:not([type="checkbox"]){padding-right:44px!important;}
+#configModal .config-dialog .secret-field input:not([type="checkbox"]){padding-right:84px!important;}
+#configModal .config-copy-btn,
+#configModal .secret-toggle{
+  position:absolute!important;
+  top:50%!important;
+  right:auto!important;
+  bottom:auto!important;
+  left:auto!important;
+  z-index:2!important;
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  width:28px!important;
+  min-width:28px!important;
+  height:28px!important;
+  min-height:28px!important;
+  padding:0!important;
+  transform:translateY(-50%)!important;
+  border:0!important;
+  border-radius:6px!important;
+  background:transparent!important;
+  color:var(--config-label)!important;
+  box-shadow:none!important;
+}
+#configModal .config-field-actions .config-copy-btn,
+#configModal .secret-field .config-copy-btn{right:6px!important;}
+#configModal .secret-field .secret-toggle{right:42px!important;}
+#configModal .config-copy-btn:hover,
+#configModal .secret-toggle:hover{
+  background:var(--config-accent-soft)!important;
+  color:var(--config-accent-hover)!important;
+}
+#configModal .config-copy-btn:focus-visible,
+#configModal .secret-toggle:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--config-accent) 42%,transparent)!important;
+  outline-offset:1px!important;
+}
+#configModal .config-copy-btn svg,
+#configModal .secret-toggle svg{
+  width:16px!important;
+  height:16px!important;
+  fill:none!important;
+  stroke:currentColor!important;
+  stroke-width:1.8!important;
+  stroke-linecap:round!important;
+  stroke-linejoin:round!important;
+}
+#configModal .custom-select{
+  position:relative!important;
+  width:100%!important;
+  min-width:0!important;
+}
+#configModal .custom-select>select{
+  position:absolute!important;
+  inset:0!important;
+  opacity:0!important;
+  pointer-events:none!important;
+}
+#configModal .custom-select-trigger{
+  display:flex!important;
+  align-items:center!important;
+  justify-content:flex-start!important;
+  height:36px!important;
+  padding:0 34px 0 10px!important;
+  text-align:left!important;
+  cursor:pointer!important;
+  font-weight:600!important;
+}
+#configModal .custom-select-trigger:hover{
+  border-color:var(--config-accent-border)!important;
+}
+#configModal .custom-select-trigger svg{
+  position:absolute!important;
+  right:10px!important;
+  width:15px!important;
+  height:15px!important;
+  color:var(--config-label)!important;
+  transition:transform .16s ease,color .16s ease!important;
+}
+#configModal .custom-select-trigger svg path{
+  fill:none!important;
+  stroke:currentColor!important;
+  stroke-width:1.9!important;
+  stroke-linecap:round!important;
+  stroke-linejoin:round!important;
+}
+#configModal .custom-select.open .custom-select-trigger svg{
+  color:var(--config-accent)!important;
+  transform:rotate(180deg)!important;
+}
+#configModal .custom-select-value{
+  display:flex!important;
+  align-items:center!important;
+  gap:6px!important;
+  min-width:0!important;
+  overflow:hidden!important;
+}
+#configModal .custom-select-main-text{
+  min-width:0!important;
+  overflow:hidden!important;
+  text-overflow:ellipsis!important;
+  white-space:nowrap!important;
+}
+#configModal .custom-select-menu,
+body>.custom-select-menu.portal-menu{
+  padding:6px!important;
+  border:1px solid var(--skin-border-strong, var(--border, #d9dee8))!important;
+  border-radius:10px!important;
+  background:var(--skin-surface, var(--surface, #fff))!important;
+  background-image:none!important;
+  color:var(--skin-text, var(--text, #202329))!important;
+  box-shadow:var(--skin-shadow-lg, 0 14px 36px rgba(15,23,42,.14))!important;
+  font-family:var(--ink-font-ui, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif)!important;
+  backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;
+}
+#configModal .custom-select-menu{
+  max-height:250px!important;
+  overflow-y:auto!important;
+  overscroll-behavior:contain!important;
+}
+#configModal .custom-select-option,
+body>.custom-select-menu.portal-menu .custom-select-option{
+  display:flex!important;
+  align-items:center!important;
+  gap:7px!important;
+  width:100%!important;
   min-height:34px!important;
   margin:0!important;
-  padding:0 11px!important;
-  font-size:12px!important;
-  line-height:1!important;
+  padding:7px 9px!important;
+  border:0!important;
+  border-radius:7px!important;
+  background:transparent!important;
+  color:var(--skin-text, var(--text, #202329))!important;
+  box-shadow:none!important;
+  font-family:var(--ink-font-ui, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif)!important;
+  font-size:13px!important;
+  font-weight:500!important;
+  line-height:1.3!important;
+  text-align:left!important;
+}
+#configModal .custom-select-option:hover,
+body>.custom-select-menu.portal-menu .custom-select-option:hover{
+  background:var(--skin-surface-hover, var(--skin-accent-soft, var(--accent-light, #eff6ff)))!important;
+  color:var(--skin-text, var(--text, #202329))!important;
+}
+#configModal .custom-select-option.selected,
+body>.custom-select-menu.portal-menu .custom-select-option.selected{
+  background:var(--skin-accent-soft, var(--accent-light, #eff6ff))!important;
+  color:var(--skin-accent-hover, var(--accent-hover, #1d4ed8))!important;
+  font-weight:700!important;
+}
+#configModal .custom-select-option.selected::before,
+body>.custom-select-menu.portal-menu .custom-select-option.selected::before{
+  display:none!important;
 }
 #configModal .connection-config-card{
   display:grid!important;
-  grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr)!important;
-  grid-template-areas:"head head" "url key" "status status"!important;
-  gap:6px 10px!important;
-  align-items:end!important;
+  grid-template-columns:minmax(0,1fr)!important;
+  grid-template-areas:"head" "url" "key"!important;
+  gap:8px!important;
+  align-content:space-between!important;
+  align-items:stretch!important;
 }
-#configModal .connection-config-card>.connection-section-head{
-  grid-area:head!important;
+#configModal .connection-section-head,
+#configModal .model-section-head{
+  display:flex!important;
+  align-items:center!important;
+  gap:8px!important;
+  min-height:30px!important;
   margin:0!important;
+  flex-wrap:nowrap!important;
 }
+#configModal .connection-config-card>.connection-section-head{grid-area:head!important;}
 #configModal .connection-config-card>label{
   grid-area:url!important;
   min-width:0!important;
@@ -5932,82 +6193,530 @@ body.session-sidebar-collapsed{
   margin:0!important;
 }
 #configModal .backup-transfer-status{
-  grid-area:status!important;
+  grid-column:1/-1!important;
   margin:0!important;
+  color:var(--config-label)!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:12px!important;
+  line-height:1.45!important;
 }
-#configModal .backup-transfer-status:empty{
-  display:none!important;
+#configModal .backup-transfer-status:empty{display:none!important;}
+#configModal .backup-transfer-status:not(:empty){
+  padding:6px 8px!important;
+  border:1px solid var(--config-line)!important;
+  border-radius:7px!important;
+  background:var(--config-field-bg)!important;
 }
-#configModal .model-section-head{
-  min-height:34px!important;
-  margin:0 0 6px!important;
+#configModal .backup-transfer-status[data-status="success"]{color:var(--skin-success, var(--success, #087a57))!important;}
+#configModal .backup-transfer-status[data-status="error"]{color:var(--skin-danger, var(--danger, #c93636))!important;}
+#configModal .connection-backup-actions{
+  display:flex!important;
+  grid-template-columns:none!important;
+  align-items:center!important;
+  flex:0 0 auto!important;
+  gap:6px!important;
+  margin:0 0 0 auto!important;
+  padding:0!important;
+  border:0!important;
+  background:transparent!important;
+}
+#configModal .connection-backup-actions .backup-export-btn,
+#configModal .connection-backup-actions .backup-import-label{
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  width:auto!important;
+  min-width:68px!important;
+  height:30px!important;
+  min-height:30px!important;
+  margin:0!important;
+  padding:0 10px!important;
+  border-radius:7px!important;
+  box-sizing:border-box!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:12px!important;
+  font-weight:600!important;
+  line-height:1!important;
+  text-decoration:none!important;
+  box-shadow:none!important;
+  transition:background-color .15s ease,border-color .15s ease,color .15s ease!important;
+}
+#configModal .connection-backup-actions .backup-export-btn{
+  border:1px solid var(--config-accent-border)!important;
+  background:var(--config-accent-soft)!important;
+  color:var(--config-accent-hover)!important;
+}
+#configModal .connection-backup-actions .backup-import-label{
+  border:1px solid var(--config-line-strong)!important;
+  background:var(--config-field-bg)!important;
+  color:var(--config-text)!important;
+}
+#configModal .connection-backup-actions .backup-export-btn:hover{
+  border-color:var(--config-accent)!important;
+  background:var(--config-accent-border)!important;
+  color:var(--config-accent-hover)!important;
+}
+#configModal .connection-backup-actions .backup-import-label:hover{
+  border-color:var(--config-accent-border)!important;
+  background:var(--config-accent-soft)!important;
+  color:var(--config-accent-hover)!important;
+}
+#configModal .connection-backup-actions .backup-export-btn:focus-visible,
+#configModal .connection-backup-actions .backup-import-label:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--config-accent) 42%,transparent)!important;
+  outline-offset:2px!important;
 }
 #configModal .load-models-btn{
   display:inline-flex!important;
   align-items:center!important;
   justify-content:center!important;
-  min-height:34px!important;
+  flex:0 0 auto!important;
+  width:auto!important;
+  min-width:80px!important;
+  height:32px!important;
+  min-height:32px!important;
+  margin:0 0 0 auto!important;
   padding:0 12px!important;
+  border:0!important;
+  border-radius:7px!important;
+  background:var(--config-accent)!important;
+  color:var(--skin-accent-contrast, #fff)!important;
+  box-shadow:none!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:12px!important;
+  font-weight:600!important;
+  line-height:1!important;
 }
-#configModal .mini-status:empty{
+#configModal .load-models-btn:hover{background:var(--config-accent-hover)!important;}
+#configModal .load-models-btn:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--config-accent) 42%,transparent)!important;
+  outline-offset:2px!important;
+}
+#configModal .mini-status{
   display:none!important;
+  min-width:0!important;
+  color:var(--config-label)!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:12px!important;
+  font-weight:500!important;
+  line-height:1.35!important;
+  text-align:right!important;
+}
+#configModal .mini-status:empty{display:none!important;}
+#configModal .mini-status:not(:empty){
+  display:block!important;
+  flex:1 1 auto!important;
+  margin:0 4px 0 14px!important;
+  padding:0!important;
+  border:0!important;
+  border-radius:0!important;
+  background:transparent!important;
+  color:var(--config-label)!important;
+  white-space:nowrap!important;
+  overflow:hidden!important;
+  text-overflow:ellipsis!important;
 }
 #configModal .model-config-layout{
   display:grid!important;
-  grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)!important;
-  gap:6px!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  gap:12px!important;
   align-items:stretch!important;
+  min-width:0!important;
 }
 #configModal .model-config-group{
   display:grid!important;
-  grid-template-columns:repeat(3,minmax(0,1fr))!important;
-  gap:4px 7px!important;
-  align-items:end!important;
+  grid-template-columns:minmax(0,1fr)!important;
+  gap:8px!important;
+  align-content:start!important;
+  align-items:stretch!important;
   min-width:0!important;
-  padding:7px 8px!important;
-  border-radius:9px!important;
+  padding:0!important;
+  border:0!important;
+  border-radius:0!important;
+  background:transparent!important;
+  box-shadow:none!important;
 }
 #configModal .image-model-group{
-  grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  padding-left:12px!important;
+  border-left:1px solid var(--config-line)!important;
 }
 #configModal .model-group-head{
-  grid-column:1/-1!important;
-  padding-bottom:0!important;
+  display:flex!important;
+  align-items:center!important;
+  gap:6px!important;
+  min-width:0!important;
+  min-height:18px!important;
+  padding:0 0 6px!important;
+  border:0!important;
+  border-bottom:1px solid var(--config-line)!important;
+  background:transparent!important;
+  white-space:nowrap!important;
+}
+#configModal .model-group-head::before{
+  content:""!important;
+  flex:0 0 3px!important;
+  width:3px!important;
+  height:12px!important;
+  border-radius:2px!important;
+  background:var(--config-accent)!important;
+  opacity:.7!important;
+}
+#configModal .model-group-head strong{
+  color:var(--config-text)!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:12px!important;
+  font-weight:700!important;
+  line-height:1.25!important;
+  letter-spacing:.01em!important;
 }
 #configModal .model-config-group label{
+  display:block!important;
   min-width:0!important;
   margin:0!important;
 }
 #configModal .prompt-config-layout{
+  display:grid!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  gap:10px!important;
+  align-items:start!important;
+}
+.config-prompt-field{
+  --config-ui-font:var(--ink-font-ui, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif);
+  --config-card-bg:var(--skin-surface-soft, var(--base-surface-soft, #f8fafc));
+  --config-field-bg:var(--skin-surface, var(--surface, #fff));
+  --config-line:var(--skin-border, var(--border, #e2e8f0));
+  --config-line-strong:var(--skin-border-strong, var(--base-line-strong, #cbd5e1));
+  --config-text:var(--skin-text, var(--text, #0f172a));
+  --config-label:var(--skin-muted-strong, var(--muted, #64748b));
+  --config-accent:var(--skin-accent, var(--accent, #2563eb));
+  --config-accent-hover:var(--skin-accent-hover, var(--accent-hover, #1d4ed8));
+  --config-accent-soft:var(--skin-accent-soft, var(--accent-light, #eff6ff));
+  --config-accent-border:var(--skin-accent-border, var(--base-accent-border, #d9dffe));
+  display:flex!important;
+  flex-direction:column!important;
+  gap:6px!important;
+  min-width:0!important;
+  margin:0!important;
+  font-family:var(--config-ui-font)!important;
+}
+.config-prompt-field-head{
+  display:flex!important;
+  align-items:center!important;
+  justify-content:space-between!important;
   gap:8px!important;
+  min-width:0!important;
+  min-height:24px!important;
 }
-#configModal .prompt-config-layout textarea{
-  min-height:92px!important;
-  padding:8px 10px!important;
+.config-prompt-field-label{
+  display:block!important;
+  min-width:0!important;
+  margin:0!important;
+  color:var(--config-label)!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:12px!important;
+  font-weight:600!important;
+  line-height:1.3!important;
+  letter-spacing:.005em!important;
 }
-#configModal .config-dialog .dialog-actions{
+.config-prompt-fullscreen-btn{
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  flex:0 0 auto!important;
+  width:28px!important;
+  min-width:28px!important;
+  height:26px!important;
+  min-height:26px!important;
+  margin:0 0 0 auto!important;
+  padding:0!important;
+  border:1px solid transparent!important;
+  border-radius:6px!important;
+  background:transparent!important;
+  color:var(--config-label)!important;
+  box-shadow:none!important;
+  cursor:pointer!important;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease!important;
+}
+.config-prompt-fullscreen-btn:hover,
+.config-prompt-fullscreen-btn:focus-visible{
+  border-color:var(--config-accent-border)!important;
+  background:var(--config-accent-soft)!important;
+  color:var(--config-accent-hover)!important;
+  outline:none!important;
+}
+.config-prompt-fullscreen-btn:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--config-accent) 34%,transparent)!important;
+  outline-offset:1px!important;
+}
+.config-prompt-fullscreen-btn svg{
+  display:block!important;
+  flex:0 0 auto!important;
+  width:15px!important;
+  height:15px!important;
+  fill:none!important;
+  stroke:currentColor!important;
+  stroke-width:1.85!important;
+  stroke-linecap:round!important;
+  stroke-linejoin:round!important;
+}
+.config-prompt-field .config-prompt-fullscreen-btn .config-prompt-fullscreen-exit-icon{display:none!important;}
+.config-prompt-field.is-fullscreen .config-prompt-fullscreen-btn .config-prompt-fullscreen-enter-icon{display:none!important;}
+.config-prompt-field.is-fullscreen .config-prompt-fullscreen-btn .config-prompt-fullscreen-exit-icon{display:block!important;}
+.config-prompt-field .config-rich-editor{
+  display:flex!important;
+  flex-direction:column!important;
+  width:100%!important;
+  min-width:0!important;
+  overflow:hidden!important;
+  border:1px solid var(--config-line-strong)!important;
+  border-radius:8px!important;
+  background:var(--config-field-bg)!important;
+  box-shadow:none!important;
+  transition:border-color .15s ease,box-shadow .15s ease!important;
+}
+.config-prompt-field .config-rich-editor:hover{
+  border-color:var(--config-accent-border)!important;
+}
+.config-prompt-field .config-rich-editor:focus-within{
+  border-color:var(--config-accent)!important;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--config-accent) 16%,transparent)!important;
+}
+.config-prompt-field .config-rich-toolbar{
+  display:flex!important;
+  align-items:center!important;
+  flex-wrap:wrap!important;
+  flex:0 0 auto!important;
+  gap:3px!important;
+  margin:0!important;
+  padding:6px 7px!important;
+  border-bottom:1px solid var(--config-line)!important;
+  background:var(--config-card-bg)!important;
+}
+.config-prompt-field .config-rich-tool{
+  display:inline-flex!important;
+  align-items:center!important;
+  justify-content:center!important;
+  gap:3px!important;
+  width:auto!important;
+  min-width:28px!important;
+  height:26px!important;
+  min-height:26px!important;
+  margin:0!important;
+  padding:0 6px!important;
+  border:1px solid transparent!important;
+  border-radius:6px!important;
+  background:transparent!important;
+  color:var(--config-label)!important;
+  box-shadow:none!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:11px!important;
+  font-weight:600!important;
+  line-height:1!important;
+  text-decoration:none!important;
+  cursor:pointer!important;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease!important;
+}
+.config-prompt-field .config-rich-tool-text{
+  padding:0 8px!important;
+  white-space:nowrap!important;
+}
+.config-prompt-field .config-rich-tool:hover,
+.config-prompt-field .config-rich-tool:focus-visible{
+  border-color:var(--config-accent-border)!important;
+  background:var(--config-accent-soft)!important;
+  color:var(--config-accent-hover)!important;
+  outline:none!important;
+}
+.config-prompt-field .config-rich-tool:active{
+  background:var(--config-accent-border)!important;
+}
+.config-prompt-field .config-rich-toolbar-sep{
+  flex:0 0 1px!important;
+  width:1px!important;
+  height:16px!important;
+  margin:0 2px!important;
+  background:var(--config-line)!important;
+}
+.config-prompt-field .config-rich-content{
+  box-sizing:border-box!important;
+  width:100%!important;
+  height:148px!important;
+  min-height:148px!important;
+  max-height:360px!important;
   margin:0!important;
   padding:10px 12px!important;
+  overflow-x:hidden!important;
+  overflow-y:auto!important;
+  resize:vertical!important;
+  border:0!important;
+  border-radius:0!important;
+  background:var(--config-field-bg)!important;
+  color:var(--config-text)!important;
+  box-shadow:none!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:13px!important;
+  font-weight:500!important;
+  line-height:1.65!important;
+  outline:none!important;
+  white-space:pre-wrap!important;
+  overflow-wrap:anywhere!important;
+  word-break:break-word!important;
+}
+.config-prompt-field .config-rich-content:empty::before{
+  content:attr(data-placeholder);
+  color:var(--skin-faint, var(--config-label))!important;
+  opacity:.88!important;
+  pointer-events:none!important;
+}
+.config-prompt-field .config-rich-content p{margin:0 0 8px!important;}
+.config-prompt-field .config-rich-content p:last-child{margin-bottom:0!important;}
+.config-prompt-field .config-rich-content ul,
+.config-prompt-field .config-rich-content ol{
+  margin:6px 0!important;
+  padding-left:22px!important;
+}
+.config-prompt-field .config-rich-content ul{list-style:disc outside!important;}
+.config-prompt-field .config-rich-content ol{list-style:decimal outside!important;}
+.config-prompt-field .config-rich-content li{margin:2px 0!important;}
+.config-prompt-field .config-prompt-source{display:none!important;}
+body.config-prompt-fullscreen-open{overflow:hidden!important;}
+.config-prompt-field.is-fullscreen{
+  position:fixed!important;
+  inset:0!important;
+  z-index:240!important;
+  display:flex!important;
+  flex-direction:column!important;
+  gap:10px!important;
+  width:100vw!important;
+  height:100dvh!important;
+  min-height:0!important;
+  max-width:none!important;
+  max-height:none!important;
+  margin:0!important;
+  padding:max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))!important;
+  border:0!important;
+  border-radius:0!important;
+  background:var(--config-field-bg)!important;
+  color:var(--config-text)!important;
+  box-shadow:none!important;
+  overflow:hidden!important;
+}
+.config-prompt-field.is-fullscreen .config-prompt-field-head{
+  flex:0 0 auto!important;
+  min-height:42px!important;
+  padding-bottom:8px!important;
+  border-bottom:1px solid var(--config-line)!important;
+}
+.config-prompt-field.is-fullscreen .config-prompt-field-label{
+  color:var(--config-text)!important;
+  font-size:15px!important;
+}
+.config-prompt-field.is-fullscreen .config-prompt-fullscreen-btn{
+  width:32px!important;
+  min-width:32px!important;
+  height:30px!important;
+  min-height:30px!important;
+  padding:0!important;
+  border-color:var(--config-line)!important;
+}
+.config-prompt-field.is-fullscreen .config-prompt-fullscreen-btn svg{
+  width:14px!important;
+  height:14px!important;
+}
+.config-prompt-field.is-fullscreen .config-rich-editor{
+  flex:1 1 auto!important;
+  min-height:0!important;
+}
+.config-prompt-field.is-fullscreen .config-rich-toolbar{
+  gap:5px!important;
+  padding:8px 10px!important;
+}
+.config-prompt-field.is-fullscreen .config-rich-tool{
+  height:30px!important;
+  min-height:30px!important;
+  padding:0 8px!important;
+  font-size:12px!important;
+}
+.config-prompt-field.is-fullscreen .config-rich-tool-text{padding:0 10px!important;}
+.config-prompt-field.is-fullscreen .config-rich-content{
+  flex:1 1 auto!important;
+  height:auto!important;
+  min-height:0!important;
+  max-height:none!important;
+  padding:18px 20px!important;
+  font-size:14px!important;
+  line-height:1.75!important;
+  overflow-y:auto!important;
+  resize:none!important;
+}
+#configModal .config-dialog .dialog-actions{
+  flex:0 0 auto!important;
+  margin:0!important;
+  padding:10px 12px!important;
+  border-top:1px solid var(--config-line)!important;
+  border-radius:0!important;
+  background:var(--config-field-bg)!important;
+  box-shadow:none!important;
 }
 #configModal #saveConfigBtn{
   min-height:36px!important;
-  padding:0 16px!important;
+  padding:0 18px!important;
+  border:0!important;
+  border-radius:8px!important;
+  background:var(--config-accent)!important;
+  color:var(--skin-accent-contrast, #fff)!important;
+  box-shadow:none!important;
+  font-family:var(--config-ui-font)!important;
+  font-size:13px!important;
+  font-weight:600!important;
+  line-height:1!important;
+}
+#configModal #saveConfigBtn:hover{background:var(--config-accent-hover)!important;}
+#configModal #saveConfigBtn:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--config-accent) 42%,transparent)!important;
+  outline-offset:2px!important;
 }
 @container (max-width:800px){
-  #configModal .model-config-layout{
+  #configModal .config-primary-grid{
     grid-template-columns:minmax(0,1fr)!important;
+  }
+  #configModal .connection-config-card{
+    grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr)!important;
+    grid-template-areas:"head head" "url key"!important;
   }
 }
 @container (max-width:560px){
   #configModal .connection-config-card{
     grid-template-columns:minmax(0,1fr)!important;
-    grid-template-areas:"head" "url" "key" "status"!important;
+    grid-template-areas:"head" "url" "key"!important;
   }
-  #configModal .model-config-group{
+  #configModal .model-config-layout{
     grid-template-columns:minmax(0,1fr)!important;
+    gap:10px!important;
+  }
+  #configModal .image-model-group{
+    padding-top:10px!important;
+    padding-left:0!important;
+    border-top:1px solid var(--config-line)!important;
+    border-left:0!important;
   }
   #configModal .prompt-config-layout{
     grid-template-columns:minmax(0,1fr)!important;
+  }
+  #configModal .config-prompt-field .config-rich-content{
+    height:160px!important;
+    min-height:160px!important;
+  }
+}
+@container (max-width:320px){
+  #configModal .connection-section-head{flex-wrap:wrap!important;}
+  #configModal .connection-backup-actions{
+    width:100%!important;
+    margin-left:0!important;
+  }
+  #configModal .connection-backup-actions .backup-export-btn,
+  #configModal .connection-backup-actions .backup-import-label{
+    flex:1 1 0!important;
   }
 }
 @media (max-width:760px){
@@ -6015,25 +6724,47 @@ body.session-sidebar-collapsed{
     max-height:90dvh!important;
   }
   #configModal .config-hero{
-    padding:12px 14px!important;
+    padding:10px 14px!important;
   }
   #configModal .config-grid{
     padding:8px!important;
   }
+  #configModal .config-card{
+    padding:10px!important;
+  }
+  #configModal .config-dialog .dialog-actions{
+    padding:9px 10px calc(9px + env(safe-area-inset-bottom))!important;
+  }
 }
 @media (max-width:520px){
+  #configModal .config-dialog input:not([type="checkbox"]),
+  #configModal .config-dialog textarea,
+  #configModal .config-dialog .custom-select-trigger{
+    min-height:40px!important;
+    font-size:16px!important;
+  }
+  #configModal .config-dialog input:not([type="checkbox"]),
+  #configModal .config-dialog .custom-select-trigger{
+    height:40px!important;
+  }
   #configModal .connection-config-card{
     grid-template-columns:minmax(0,1fr)!important;
-    grid-template-areas:"head" "url" "key" "status"!important;
-  }
-  #configModal .model-config-layout{
-    grid-template-columns:minmax(0,1fr)!important;
-  }
-  #configModal .model-config-group{
-    grid-template-columns:minmax(0,1fr)!important;
+    grid-template-areas:"head" "url" "key"!important;
   }
   #configModal .prompt-config-layout{
     grid-template-columns:minmax(0,1fr)!important;
+  }
+  #configModal .config-prompt-field .config-rich-content{
+    height:160px!important;
+    min-height:160px!important;
+    font-size:16px!important;
+  }
+  .config-prompt-field.is-fullscreen{
+    padding:max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left))!important;
+  }
+  .config-prompt-field.is-fullscreen .config-rich-content{
+    padding:14px!important;
+    font-size:16px!important;
   }
 }
 

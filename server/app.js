@@ -62,7 +62,7 @@ function createApp({ principalSecretFile = '' } = {}) {
   const announcementEvents = createAnnouncementEvents({ runtimeDir: ANNOUNCEMENTS_DIR });
   const pluginService = createPluginService({ configPath: PLUGINS_FILE, timeoutMs: PLUGIN_TIMEOUT_MS, cache: redisCache });
   const webSearchCapability = createWebSearchCapabilityService({ cache: redisCache });
-  const readRuntimePublicConfig = () => ({ ...readPublicConfig(), modelRecommendation: readModelRecommendation({ filePath: MODEL_RECOMMENDATION_FILE }) });
+  const readRuntimePublicConfig = () => ({ ...readPublicConfig(), modelRecommendation: readModelRecommendation({ filePath: MODEL_RECOMMENDATION_FILE }), webSearch: pluginService.publicWebSearchConfig() });
   const postgresConfig = createPostgresConfig();
   const postgresPool = createPostgresPool(postgresConfig);
   const usageStats = postgresPool ? createUsageStatsRepository(postgresPool) : null;

@@ -145,6 +145,16 @@
     };
   }
 
+  function normalizeWebSearchViewConfig(row = {}) {
+    return {
+      baseUrl: String(row.baseUrl || ''),
+      model: String(row.model || ''),
+      enabledByDefault: row.enabledByDefault !== false,
+      hasApiKey: row.hasApiKey === true,
+      configured: row.configured === true,
+    };
+  }
+
   function cloneDraft(list = []) {
     return JSON.parse(JSON.stringify(Array.isArray(list) ? list : []));
   }
@@ -229,6 +239,8 @@
     let testResults = new Map();
     let testRunning = new Set();
     let configInvalid = false;
+    let webSearchConfig = normalizeWebSearchViewConfig();
+    let loadingWebSearch = false;
     let loadingServers = false;
     let busy = false;
     let listLoaded = false;
@@ -342,6 +354,16 @@
       }
     }
 
+    function requestedPageView() {
+      if (!pageMode) return 'mcp';
+      try {
+        const requested = new URLSearchParams(viewRef?.location?.search || '').get('view');
+        return requested === 'web-search' ? 'web-search' : 'mcp';
+      } catch {
+        return 'mcp';
+      }
+    }
+
     function syncShell() {
       if (!pageMode || !body) return;
       const appMode = isAdmin() && view !== 'auth' && view !== 'loading';
@@ -353,14 +375,23 @@
       if (sidebarUsername) sidebarUsername.textContent = username;
       if (sidebarAvatar) sidebarAvatar.textContent = (username.slice(0, 1) || 'A').toUpperCase();
       if (sidebarRole) sidebarRole.textContent = isAdmin() ? '管理员' : '普通用户';
+      const activeNav = view === 'web-search' ? 'web-search' : 'mcp';
+      documentRef?.querySelectorAll?.('[data-admin-nav]')?.forEach?.(link => {
+        const active = link.getAttribute?.('data-admin-nav') === activeNav;
+        link.classList?.toggle?.('is-active', active);
+        if (active) link.setAttribute?.('aria-current', 'page');
+        else link.removeAttribute?.('aria-current');
+      });
       if (topbarTitle) {
         const title = view === 'editor'
           ? (activeEditIndex >= 0 ? '编辑 MCP 服务' : '新增 MCP 服务')
           : view === 'import'
             ? '导入 MCP 配置'
-            : view === 'mcp'
-              ? 'MCP 服务'
-              : '管理后台';
+            : view === 'web-search'
+              ? '联网搜索'
+              : view === 'mcp'
+                ? 'MCP 服务'
+                : '管理后台';
         topbarTitle.textContent = title;
       }
     }
@@ -1004,6 +1035,207 @@
     }
 
 
+    function syncWebSearchKeyUi({ preserveVisibility = false } = {}) {
+      const input = bodyView?.querySelector?.('#adminWebSearchApiKey');
+      const toggle = bodyView?.querySelector?.('#adminWebSearchKeyToggle');
+      if (!input || !toggle) return;
+      const hasValue = String(input.value || '').trim().length > 0;
+      const locked = loadingWebSearch || busy;
+      input.disabled = locked;
+      if (!hasValue || !preserveVisibility) input.type = 'password';
+      toggle.disabled = locked || !hasValue;
+      const showing = input.type === 'text' && hasValue;
+      toggle.textContent = showing ? '隐藏' : '显示';
+      toggle.setAttribute?.('aria-label', showing ? '隐藏 API Key' : '显示 API Key');
+      input.placeholder = input.getAttribute?.('data-has-key') === 'true'
+        ? '已保存，留空保持不变'
+        : '粘贴 API Key（可包含 Bearer 前缀）';
+    }
+
+    function renderWebSearchView() {
+      const loading = loadingWebSearch === true;
+      const configured = webSearchConfig.configured === true;
+      const hasApiKey = webSearchConfig.hasApiKey === true;
+      const disabled = loading ? ' disabled' : '';
+      const statusText = loading ? '正在读取' : (configured ? '配置已就绪' : '尚未配置');
+      const statusClass = loading ? '' : (configured ? ' is-ok' : ' is-warn');
+      const keyPlaceholder = hasApiKey ? '已保存，留空保持不变' : '粘贴 API Key（可包含 Bearer 前缀）';
+      const reloadIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>';
+      return `
+        <section class="admin-view admin-web-search-view">
+          <header class="admin-page-head admin-editor-head">
+            <div class="admin-page-heading">
+              <h1>联网搜索</h1>
+              <p>配置内置 search_web 服务，保存后立即生效。</p>
+            </div>
+          </header>
+          <form id="adminWebSearchForm" class="admin-form admin-mcp-form admin-web-search-form" autocomplete="off">
+            <div class="admin-editor-bar">
+              <div class="admin-editor-bar-status">
+                <label class="admin-switch-card admin-editor-switch" title="未在工具面板手动切换时，默认启用内置联网搜索">
+                  <input id="adminWebSearchEnabledByDefault" class="admin-switch-input" type="checkbox" role="switch" aria-label="默认开启联网搜索" ${webSearchConfig.enabledByDefault === false ? '' : 'checked'}${disabled} />
+                  <span class="admin-switch-track" aria-hidden="true"><span></span></span>
+                  <span class="admin-switch-text">默认开启</span>
+                </label>
+                <div class="admin-panel-meta">
+                  <span class="admin-meta-pill${statusClass}">${escapeHtml(statusText)}</span>
+                </div>
+              </div>
+              <div class="admin-editor-bar-actions">
+                <button class="admin-btn-secondary admin-btn-with-icon" type="button" data-admin-action="reload-web-search"${disabled}>${reloadIcon}<span>重新加载</span></button>
+                <span class="admin-editor-bar-sep" aria-hidden="true"></span>
+                <button id="adminWebSearchSaveBtn" class="admin-btn-primary" type="submit"${disabled}>保存</button>
+              </div>
+            </div>
+            <div class="admin-editor-body admin-web-search-body">
+              <div class="admin-form-grid admin-web-search-fields">
+                <label class="admin-field">
+                  <div class="admin-field-head">
+                    <span>Base URL <em class="is-required">必填</em></span>
+                    <small class="admin-field-hint">OpenAI 兼容接口</small>
+                  </div>
+                  <input id="adminWebSearchBaseUrl" name="baseUrl" type="url" value="${escapeHtml(webSearchConfig.baseUrl)}" placeholder="https://api.example.com/v1" autocomplete="url"${disabled} />
+                </label>
+                <label class="admin-field">
+                  <div class="admin-field-head">
+                    <span>API Key <em class="is-required">必填</em></span>
+                    <small class="admin-field-hint">${hasApiKey ? '已保存，不回显' : '用于调用搜索服务'}</small>
+                  </div>
+                  <div class="admin-input-wrap">
+                    <input id="adminWebSearchApiKey" name="apiKey" type="password" value="" data-has-key="${hasApiKey ? 'true' : 'false'}" placeholder="${escapeHtml(keyPlaceholder)}" autocomplete="new-password" aria-required="true"${hasApiKey ? '' : ' required'}${disabled} />
+                    <button id="adminWebSearchKeyToggle" class="admin-input-inline-btn" type="button" data-admin-action="toggle-web-search-key" aria-label="显示 API Key" disabled>显示</button>
+                  </div>
+                </label>
+                <label class="admin-field">
+                  <div class="admin-field-head">
+                    <span>模型名称 <em class="is-required">必填</em></span>
+                    <small class="admin-field-hint">仅用于联网搜索</small>
+                  </div>
+                  <input id="adminWebSearchModel" name="model" type="text" value="${escapeHtml(webSearchConfig.model)}" placeholder="例如 deepseek-pro" autocomplete="off"${disabled} />
+                </label>
+              </div>
+            </div>
+          </form>
+        </section>`;
+    }
+    async function loadWebSearchConfig() {
+      if (busy) return webSearchConfig;
+      busy = true;
+      loadingWebSearch = true;
+      view = 'web-search';
+      render();
+      try {
+        const result = await service.getWebSearchConfig();
+        webSearchConfig = normalizeWebSearchViewConfig(result?.webSearch);
+        loadingWebSearch = false;
+        busy = false;
+        view = 'web-search';
+        render();
+        return webSearchConfig;
+      } catch (error) {
+        loadingWebSearch = false;
+        busy = false;
+        if (Number(error?.statusCode) === 401) {
+          session = { authenticated: false, user: null, setupRequired: false };
+          updateAccountButton();
+          view = 'auth';
+          authTab = 'login';
+          render();
+          showNotice(error?.message || '登录已失效，请重新登录', 'error');
+          return webSearchConfig;
+        }
+        if (Number(error?.statusCode) === 403) {
+          await refreshSession({ silent: true });
+          view = session.authenticated ? 'account' : 'auth';
+          authTab = 'login';
+          render();
+          showNotice(error?.message || '当前账号不是管理员，无法访问后台配置', 'error');
+          return webSearchConfig;
+        }
+        webSearchConfig = normalizeWebSearchViewConfig();
+        view = 'web-search';
+        render();
+        showNotice(error?.message || '联网搜索配置加载失败，请稍后重试', 'error');
+        return webSearchConfig;
+      }
+    }
+
+    function readWebSearchForm(form) {
+      const apiKey = String(form.querySelector('#adminWebSearchApiKey')?.value || '').trim();
+      const baseUrl = String(form.querySelector('#adminWebSearchBaseUrl')?.value || '').trim();
+      const model = String(form.querySelector('#adminWebSearchModel')?.value || '').trim();
+      const enabledByDefault = form.querySelector('#adminWebSearchEnabledByDefault')?.checked !== false;
+      if (!apiKey && !webSearchConfig.hasApiKey) throw new Error('请填写 API Key');
+      if (!baseUrl || !model) throw new Error('请同时填写 Base URL 和模型名称');
+      let parsed;
+      try {
+        parsed = new URL(baseUrl);
+      } catch {
+        throw new Error('Base URL 必须是有效的 HTTP 或 HTTPS 地址');
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+        throw new Error('Base URL 必须是有效的 HTTP 或 HTTPS 地址');
+      }
+      if (parsed.username || parsed.password) throw new Error('Base URL 不能包含用户名或密码');
+      const payload = { baseUrl, model, enabledByDefault };
+      if (apiKey) payload.apiKey = apiKey;
+      return payload;
+    }
+
+    async function submitWebSearchForm(form) {
+      if (busy) return;
+      let payload;
+      try {
+        payload = readWebSearchForm(form);
+      } catch (error) {
+        showNotice(error?.message || '请检查联网搜索配置', 'error');
+        return;
+      }
+      const submitButton = form.querySelector('#adminWebSearchSaveBtn');
+      if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.textContent = '保存中…';
+      }
+      busy = true;
+      try {
+        const result = await service.saveWebSearchConfig(payload);
+        webSearchConfig = normalizeWebSearchViewConfig(result?.webSearch);
+        busy = false;
+        view = 'web-search';
+        render();
+        showNotice('联网搜索配置已保存并立即生效。', 'success');
+        try {
+          if (typeof root?.dispatchEvent === 'function' && typeof root?.CustomEvent === 'function') {
+            root.dispatchEvent(new root.CustomEvent('chatui:web-search-config-changed'));
+          }
+        } catch {}
+      } catch (error) {
+        busy = false;
+        if (Number(error?.statusCode) === 401) {
+          session = { authenticated: false, user: null, setupRequired: false };
+          updateAccountButton();
+          view = 'auth';
+          authTab = 'login';
+          render();
+          showNotice(error?.message || '登录已失效，请重新登录', 'error');
+          return;
+        }
+        if (Number(error?.statusCode) === 403) {
+          await refreshSession({ silent: true });
+          view = session.authenticated ? 'account' : 'auth';
+          authTab = 'login';
+          render();
+          showNotice(error?.message || '当前账号不是管理员，无法访问后台配置', 'error');
+          return;
+        }
+        if (submitButton) {
+          submitButton.disabled = false;
+          submitButton.textContent = '保存并生效';
+        }
+        showNotice(error?.message || '联网搜索配置保存失败，请稍后重试', 'error');
+      }
+    }
+
     function render() {
       if (!bodyView) return;
       if (view === 'loading') bodyView.innerHTML = renderLoadingView();
@@ -1011,11 +1243,13 @@
       else if (view === 'account') bodyView.innerHTML = renderAccountView();
       else if (view === 'editor') bodyView.innerHTML = renderEditorView();
       else if (view === 'import') bodyView.innerHTML = renderImportView();
+      else if (view === 'web-search') bodyView.innerHTML = renderWebSearchView();
       else bodyView.innerHTML = renderMcpListView();
       if (toolDrawer && (view === 'auth' || view === 'account' || !isAdmin())) closeToolDrawer();
       syncShell();
       renderNotice();
       if (view === 'editor') syncTokenToggleState();
+      if (view === 'web-search') syncWebSearchKeyUi();
       if (modalOpen && view === 'auth') {
         try { bodyView.querySelector('#adminUsername')?.focus?.({ preventScroll: true }); } catch {}
       }
@@ -1171,6 +1405,11 @@
       }
     }
 
+    async function loadInitialAdminView() {
+      if (requestedPageView() === 'web-search') return loadWebSearchConfig();
+      return loadServers();
+    }
+
     async function openModal() {
       if (!pageMode && modalOpen) return;
       if (!pageMode) {
@@ -1194,7 +1433,7 @@
         render();
         return;
       }
-      await loadServers();
+      await loadInitialAdminView();
     }
 
     function closeModal() {
@@ -1590,6 +1829,8 @@
         session = { authenticated: false, user: null, setupRequired: false };
         servers = [];
         configInvalid = false;
+        webSearchConfig = normalizeWebSearchViewConfig();
+        loadingWebSearch = false;
         testResults = new Map();
         await refreshSession({ silent: true });
         updateAccountButton();
@@ -1638,7 +1879,7 @@
         updateAccountButton();
         if (isAdmin()) {
           showNotice(registering ? '管理员账号已创建并登录' : '登录成功', 'success');
-          await loadServers();
+          await loadInitialAdminView();
         } else {
           view = 'account';
           render();
@@ -1723,6 +1964,7 @@
       const targetId = event.target?.getAttribute?.('id');
       if (targetId === 'adminServerBusinessDescription') updateBusinessDescriptionCounter();
       if (targetId === 'adminServerToken') syncTokenToggleState();
+      if (targetId === 'adminWebSearchApiKey') syncWebSearchKeyUi({ preserveVisibility: true });
     }
 
     function handleBodyPaste(event) {
@@ -1756,6 +1998,18 @@
       if (action === 'logout') { void logout(); return; }
       if (action === 'rich-format') { applyRichTextCommand(target); return; }
       if (busy) return;
+      if (action === 'toggle-web-search-key') {
+        const input = bodyView.querySelector('#adminWebSearchApiKey');
+        if (!input || input.disabled) return;
+        if (!String(input.value || '').trim()) {
+          syncWebSearchKeyUi();
+          return;
+        }
+        input.type = input.type === 'text' ? 'password' : 'text';
+        syncWebSearchKeyUi({ preserveVisibility: true });
+        return;
+      }
+      if (action === 'reload-web-search') { void loadWebSearchConfig(); return; }
       if (action === 'toggle-token') {
         const input = bodyView.querySelector('#adminServerToken');
         if (!input) return;
@@ -1810,6 +2064,11 @@
       if (targetId === 'adminMcpForm') {
         event.preventDefault();
         void submitEditorForm(event.target);
+        return;
+      }
+      if (targetId === 'adminWebSearchForm') {
+        event.preventDefault();
+        void submitWebSearchForm(event.target);
       }
     }
 
@@ -1881,6 +2140,8 @@
         session: { ...session, user: session.user ? { ...session.user } : null },
         servers: cloneDraft(servers),
         configInvalid,
+        webSearchConfig: { ...webSearchConfig },
+        loadingWebSearch,
         notice: { ...notice },
       };
     }

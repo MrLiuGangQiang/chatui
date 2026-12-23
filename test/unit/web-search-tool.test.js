@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const { Readable } = require('stream');
 const capabilityRegistry = require('../../shared/capability-registry');
 const dispatchContract = require('../../shared/dispatch-contract');
 const chatService = require('../../client/services/chat-service');
@@ -199,6 +200,19 @@ function deepSeekChatSearchResponse({
   });
 }
 
+function sseEvent(data) {
+  return `data: ${JSON.stringify(data)}\n\n`;
+}
+
+function sseResponse(chunks) {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null; } },
+    body: Readable.from(chunks.map(chunk => Buffer.from(String(chunk), 'utf8'))),
+  };
+}
+
 function unsupportedResponse(toolName) {
   return jsonResponse({
     error: {
@@ -227,19 +241,20 @@ function mockUpstream(responses, calls) {
   };
 }
 
-function makeRuntime({ request = makeAgentRequest(), capability = null, upstreamFetch, pluginService = null, errorLog = null } = {}) {
+function makeRuntime({ request = makeAgentRequest(), capability = null, upstreamFetch, pluginService = null, errorLog = null, webSearchConfig } = {}) {
   const baseUrl = 'https://endpoint.example/v1';
+  const searchConfig = webSearchConfig === undefined
+    ? { baseUrl, apiKey: 'sk-test', model: request?.model?.agent || request?.model?.chat || 'gpt-test' }
+    : webSearchConfig;
   return createAgentToolRuntime({
     request,
     pluginService,
     baseUrl,
+    webSearchConfig: searchConfig,
     webSearchCapability: capability,
     upstreamFetch,
     errorLog,
     upstream: {
-      baseUrl,
-      apiKey: 'sk-test',
-      extraHeaders: { 'X-Test': '1' },
       upstreamTimeoutMs: 15000,
     },
   });
@@ -352,7 +367,7 @@ async function testWebSearchToolUsesCachedDeepSeekFormatDirectly() {
   assert.deepStrictEqual(calls[0].body.tools, DEEPSEEK_TOOLS);
   assert.strictEqual(calls[0].body.model, 'deepseek-pro');
   assert.deepStrictEqual(calls[0].body.thinking, { type: 'disabled' });
-  assert.strictEqual(calls[0].body.stream, false);
+  assert.strictEqual(calls[0].body.stream, true);
   assert.strictEqual(calls[0].body.max_tokens, 2048);
   assert.strictEqual(Object.hasOwn(calls[0].body, 'input'), false);
   assert.strictEqual(Object.hasOwn(calls[0].body, 'reasoning'), false);
@@ -561,7 +576,7 @@ async function testWebSearchToolPrefersDeepSeekChatCompletionsForDeepSeekModel()
   assert.match(JSON.parse(result.content).answer, /DeepSeek 优先成功/);
 }
 
-async function testWebSearchToolUsesCurrentSearchModelAndIsolatesCacheAcrossSearchModelChanges() {
+async function testWebSearchToolUsesConfiguredSearchModelAndIsolatesCacheAcrossChanges() {
   const cache = createMemoryCache();
   const capability = createWebSearchCapabilityService({ cache });
   const calls = [];
@@ -571,7 +586,12 @@ async function testWebSearchToolUsesCurrentSearchModelAndIsolatesCacheAcrossSear
     deepSeekChatSearchResponse({ text: 'deepseek-pro 第二次结果。' }),
   ], calls);
   const runtimeFor = model => makeRuntime({
-    request: makeAgentRequest({ model: { chat: 'chat-main', agent: 'agent-main', search: model } }),
+    request: makeAgentRequest({ model: { chat: 'chat-main', agent: 'agent-main' } }),
+    webSearchConfig: {
+      baseUrl: 'https://search.example/v1',
+      apiKey: 'sk-search',
+      model,
+    },
     capability,
     upstreamFetch,
   });
@@ -590,17 +610,74 @@ async function testWebSearchToolUsesCurrentSearchModelAndIsolatesCacheAcrossSear
   });
 
   assert.strictEqual(calls.length, 3);
-  assert.strictEqual(calls[0].url, 'https://endpoint.example/v1/chat/completions');
+  assert.strictEqual(calls[0].url, 'https://search.example/v1/chat/completions');
   assert.strictEqual(calls[0].body.model, 'deepseek-pro');
-  assert.strictEqual(calls[1].url, 'https://endpoint.example/v1/responses');
+  assert.strictEqual(calls[1].url, 'https://search.example/v1/responses');
   assert.strictEqual(calls[1].body.model, 'gpt-test');
   assert.deepStrictEqual(calls[1].body.tools, OPENAI_TOOLS);
-  assert.strictEqual(calls[2].url, 'https://endpoint.example/v1/chat/completions');
+  assert.strictEqual(calls[2].url, 'https://search.example/v1/chat/completions');
   assert.strictEqual(calls[2].body.model, 'deepseek-pro');
   assert.deepStrictEqual(calls[2].body.tools, DEEPSEEK_TOOLS);
+  assert.ok(!calls.some(call => /\/models(?:\?|$)/.test(call.url)), 'configured search must never probe /models');
   assert.match(JSON.parse(first.content).answer, /第一次结果/);
   assert.match(JSON.parse(second.content).answer, /gpt-test 结果/);
   assert.match(JSON.parse(third.content).answer, /第二次结果/);
+}
+
+async function testWebSearchToolUsesConfiguredEndpointKeyAndModelInsteadOfChatEndpoint() {
+  const calls = [];
+  const capability = makeCapability({ method: 'deepseek_web', cacheHit: false });
+  const runtime = makeRuntime({
+    request: makeAgentRequest({ model: { chat: 'chat-main', agent: 'agent-main' } }),
+    webSearchConfig: {
+      baseUrl: 'https://search-provider.example/v2',
+      apiKey: 'sk-search-only',
+      model: 'deepseek-pro',
+    },
+    capability,
+    upstreamFetch: mockUpstream([deepSeekChatSearchResponse({ text: '服务端搜索配置生效。' })], calls),
+  });
+
+  const result = await runtime.execute({
+    name: contract.AGENT_TOOL_NAMES.webSearch,
+    args: { query: '检查服务端搜索配置' },
+  });
+
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, 'https://search-provider.example/v2/chat/completions');
+  assert.strictEqual(calls[0].body.model, 'deepseek-pro');
+  assert.strictEqual(calls[0].headers.Authorization, 'Bearer sk-search-only');
+  assert.deepStrictEqual(capability.calls.resolve, [{
+    baseUrl: 'https://search-provider.example/v2',
+    model: 'deepseek-pro',
+  }]);
+  assert.deepStrictEqual(capability.calls.remember, [{
+    baseUrl: 'https://search-provider.example/v2',
+    model: 'deepseek-pro',
+    method: 'deepseek_web',
+  }]);
+  assert.match(JSON.parse(result.content).answer, /服务端搜索配置生效/);
+}
+
+async function testWebSearchToolFailsClosedUntilServerConfigurationExists() {
+  const missingKeyConfig = {
+    baseUrl: 'https://search.example/v1',
+    model: 'deepseek-pro',
+    apiKey: '',
+  };
+  for (const webSearchConfig of [null, missingKeyConfig]) {
+    const runtime = makeRuntime({ webSearchConfig, capability: makeCapability() });
+    const tools = await runtime.listTools();
+    assert.ok(!tools.functionTools.some(tool => tool.name === contract.AGENT_TOOL_NAMES.webSearch),
+      'unconfigured server search must not expose the built-in search tool');
+    await assert.rejects(
+      () => runtime.execute({
+        name: contract.AGENT_TOOL_NAMES.webSearch,
+        args: { query: '检查未配置状态' },
+      }),
+      error => error.code === 'AGENT_WEB_SEARCH_UNCONFIGURED' && error.fatal === true,
+    );
+  }
 }
 
 async function testWebSearchToolDeepSeekFormatFallsBackWhenNativeSearchMissing() {
@@ -831,6 +908,240 @@ async function testAgentKernelBlocksSecondBuiltinSearchWithoutExecutingOrAddingS
   );
 }
 
+async function testWebSearchToolStreamsOpenAiSearchBeforeCompletion() {
+  const calls = [];
+  let releaseStream;
+  const gate = new Promise(resolve => { releaseStream = resolve; });
+  let settled = false;
+  let firstTextResolve;
+  const firstTextSeen = new Promise(resolve => { firstTextResolve = resolve; });
+  const finalOutput = [
+    {
+      id: 'ws_stream',
+      type: 'web_search_call',
+      status: 'completed',
+      action: { type: 'search', sources: DEFAULT_SOURCES },
+    },
+    {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '实时结果' }],
+    },
+  ];
+  const body = Readable.from((async function* generate() {
+    yield Buffer.from(sseEvent({ type: 'response.reasoning_text.delta', delta: '先核对。' }), 'utf8');
+    yield Buffer.from(sseEvent({ type: 'response.output_text.delta', delta: '实时' }), 'utf8');
+    await gate;
+    yield Buffer.from(sseEvent({ type: 'response.output_text.delta', delta: '结果' }), 'utf8');
+    yield Buffer.from(sseEvent({ type: 'response.output_item.done', item: finalOutput[0] }), 'utf8');
+    yield Buffer.from(sseEvent({ type: 'response.completed', response: { status: 'completed', output: finalOutput } }), 'utf8');
+  })());
+  const runtime = makeRuntime({
+    capability: makeCapability({ method: 'web_search', cacheHit: true }),
+    upstreamFetch: mockUpstream([{
+      ok: true,
+      status: 200,
+      headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null; } },
+      body,
+    }], calls),
+  });
+  const textDeltas = [];
+  const reasoningDeltas = [];
+  const sourceUpdates = [];
+  const pending = runtime.execute({
+    name: contract.AGENT_TOOL_NAMES.webSearch,
+    args: { query: '查询实时结果' },
+    onTextDelta: delta => {
+      textDeltas.push(delta);
+      if (delta === '实时') firstTextResolve();
+    },
+    onReasoningDelta: delta => reasoningDeltas.push(delta),
+    onSources: sources => sourceUpdates.push(sources.map(item => ({ ...item }))),
+  }).then(result => {
+    settled = true;
+    return result;
+  });
+
+  await firstTextSeen;
+  assert.strictEqual(settled, false, 'OpenAI Responses search text must reach the caller before the stream ends');
+  assert.deepStrictEqual(reasoningDeltas, ['先核对。']);
+  releaseStream();
+  const result = await pending;
+  assert.deepStrictEqual(textDeltas, ['实时', '结果']);
+  assert.ok(sourceUpdates.some(sources => sources.some(item => item.url === DEFAULT_SOURCES[0].url)));
+  assert.strictEqual(JSON.parse(result.content).answer, '实时结果');
+}
+
+async function testWebSearchToolStreamsDeepSeekSearchBeforeCompletion() {
+  const calls = [];
+  let releaseStream;
+  const gate = new Promise(resolve => { releaseStream = resolve; });
+  let settled = false;
+  let firstTextResolve;
+  const firstTextSeen = new Promise(resolve => { firstTextResolve = resolve; });
+  const body = Readable.from((async function* generate() {
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_stream',
+      object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { reasoning_content: '先搜索。' }, finish_reason: null }],
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_stream',
+      object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { content: 'DeepSeek ' }, finish_reason: null }],
+    }), 'utf8');
+    await gate;
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_stream',
+      choices: [{
+        index: 0,
+        delta: {},
+        server_tool_event: {
+          type: 'call_started',
+          step: 0,
+          call: {
+            index: 0,
+            id: 'ds_stream_1',
+            type: 'deepseek_web_search',
+            kind: 'search',
+            action: { type: 'search', queries: ['实时搜索'] },
+          },
+        },
+        finish_reason: null,
+      }],
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_stream',
+      choices: [{
+        index: 0,
+        delta: {},
+        server_tool_event: {
+          type: 'call_completed',
+          step: 0,
+          call: {
+            index: 0,
+            id: 'ds_stream_1',
+            type: 'deepseek_web_search',
+            kind: 'search',
+            status: 'completed',
+            sources: [{ type: 'url', url: 'https://example.com/stream', title: '实时来源' }],
+          },
+        },
+        finish_reason: null,
+      }],
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_stream',
+      object: 'chat.completion.chunk',
+      choices: [{
+        index: 0,
+        delta: {
+          content: '实时结果',
+          server_tool_calls: [{
+            index: 0,
+            calls: [{
+              index: 0,
+              id: 'ds_stream_1',
+              type: 'deepseek_web_search',
+              kind: 'search',
+              status: 'completed',
+              sources: [{ type: 'url', url: 'https://example.com/stream', title: '实时来源' }],
+            }],
+          }],
+          annotations: [{
+            type: 'url_citation',
+            url_citation: { url: 'https://example.com/cited', title: '引用来源' },
+          }],
+        },
+        finish_reason: 'stop',
+      }],
+      usage: {
+        prompt_tokens: 20,
+        completion_tokens: 10,
+        total_tokens: 30,
+        server_tool_use: { tool_search: 1, tool_fetch: 0 },
+      },
+    }), 'utf8');
+    yield Buffer.from('data: [DONE]\n\n', 'utf8');
+  })());
+  const textDeltas = [];
+  const reasoningDeltas = [];
+  const sourceUpdates = [];
+  const runtime = makeRuntime({
+    request: makeAgentRequest({ model: { chat: 'deepseek-pro' } }),
+    capability: makeCapability({ method: 'deepseek_web', cacheHit: true }),
+    upstreamFetch: mockUpstream([{
+      ok: true,
+      status: 200,
+      headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null; } },
+      body,
+    }], calls),
+  });
+  const pending = runtime.execute({
+    name: contract.AGENT_TOOL_NAMES.webSearch,
+    args: { query: '查询 DeepSeek 实时结果' },
+    onTextDelta: delta => {
+      textDeltas.push(delta);
+      if (delta === 'DeepSeek ') firstTextResolve();
+    },
+    onReasoningDelta: delta => reasoningDeltas.push(delta),
+    onSources: sources => sourceUpdates.push(sources.map(item => ({ ...item }))),
+  }).then(result => {
+    settled = true;
+    return result;
+  });
+
+  await firstTextSeen;
+  assert.strictEqual(settled, false, 'DeepSeek search text must reach the caller before the stream ends');
+  assert.deepStrictEqual(reasoningDeltas, ['先搜索。']);
+  releaseStream();
+  const result = await pending;
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0].url, /\/chat\/completions$/);
+  assert.strictEqual(calls[0].body.stream, true);
+  assert.deepStrictEqual(textDeltas, ['DeepSeek ', '实时结果']);
+  assert.ok(sourceUpdates.some(sources => sources.some(item => item.url === 'https://example.com/stream')));
+  const output = JSON.parse(result.content);
+  assert.strictEqual(output.answer, 'DeepSeek 实时结果');
+  assert.deepStrictEqual(output.sources, [
+    { url: 'https://example.com/stream', title: '实时来源' },
+    { url: 'https://example.com/cited', title: '引用来源' },
+  ]);
+}
+
+async function testWebSearchToolClearsPartialStreamBeforeFallbackCandidate() {
+  const calls = [];
+  const log = [];
+  const capability = makeCapability({ method: 'deepseek_web', cacheHit: false });
+  const runtime = makeRuntime({
+    request: makeAgentRequest({ model: { chat: 'deepseek-pro' } }),
+    capability,
+    upstreamFetch: mockUpstream([
+      sseResponse([
+        sseEvent({ choices: [{ index: 0, delta: { content: '错误草稿' }, finish_reason: null }] }),
+        sseEvent({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+        'data: [DONE]\n\n',
+      ]),
+      webSearchResponse({ text: '回退成功结果。' }),
+    ], calls),
+  });
+
+  const result = await runtime.execute({
+    name: contract.AGENT_TOOL_NAMES.webSearch,
+    args: { query: '查询回退结果' },
+    onTextDelta: delta => log.push(`text:${delta}`),
+    onReset: () => log.push('reset'),
+  });
+
+  assert.ok(log.includes('text:错误草稿'), 'the rejected candidate must stream before it fails');
+  assert.ok(log.indexOf('reset') > log.indexOf('text:错误草稿'), 'switching search methods must clear the rejected candidate output');
+  assert.strictEqual(calls.length, 2);
+  assert.match(calls[0].url, /\/chat\/completions$/);
+  assert.match(calls[1].url, /\/responses$/);
+  assert.match(JSON.parse(result.content).answer, /回退成功结果/);
+  assert.ok(!result.content.includes('错误草稿'));
+}
+
 function testResponsesPayloadAddsOnlyTheAuthorizedWebSearchTool() {
   const payload = chatService.buildResponsesPayload('search-model', [
     { role: 'user', content: '搜索最新的人工智能新闻' },
@@ -873,7 +1184,7 @@ function testUnsupportedProviderGetsExplicitWebSearchError() {
   const job = { payload: { tools: [{ type: 'web_search' }] } };
   assert.strictEqual(
     normalizeWebSearchJobError(job, new Error('Unknown tool: web_search')),
-    '当前 Endpoint 或模型不支持 Responses API 的 web_search 工具，请更换支持联网搜索的模型或服务。',
+    '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式，请联系管理员检查搜索配置，或在工具面板关闭联网搜索后重试。',
   );
   assert.strictEqual(
     normalizeWebSearchJobError({ payload: {} }, new Error('upstream failed')),
@@ -893,12 +1204,17 @@ module.exports = [
   testWebSearchToolLogsSafeWebSearchDiagnostics,
   testWebSearchToolFailsClosedOnAuthWithoutTryingNextFormat,
   testWebSearchToolPrefersDeepSeekChatCompletionsForDeepSeekModel,
-  testWebSearchToolUsesCurrentSearchModelAndIsolatesCacheAcrossSearchModelChanges,
+  testWebSearchToolUsesConfiguredSearchModelAndIsolatesCacheAcrossChanges,
+  testWebSearchToolUsesConfiguredEndpointKeyAndModelInsteadOfChatEndpoint,
+  testWebSearchToolFailsClosedUntilServerConfigurationExists,
   testWebSearchToolDeepSeekFormatFallsBackWhenNativeSearchMissing,
   testWebSearchToolDeepSeekFormatAcceptsSearchUsageWithoutCallDetails,
   testWebSearchToolDeepSeekFormatFailsClosedOnAuthAndRateLimit,
   testAgentKernelCallsBuiltinSearchOnceAndFeedsEvidenceBack,
   testAgentKernelBlocksSecondBuiltinSearchWithoutExecutingOrAddingStep,
+  testWebSearchToolStreamsOpenAiSearchBeforeCompletion,
+  testWebSearchToolStreamsDeepSeekSearchBeforeCompletion,
+  testWebSearchToolClearsPartialStreamBeforeFallbackCandidate,
   testResponsesPayloadAddsOnlyTheAuthorizedWebSearchTool,
   testOrdinaryChatCannotInjectWebSearchTool,
   testUnsupportedProviderGetsExplicitWebSearchError,

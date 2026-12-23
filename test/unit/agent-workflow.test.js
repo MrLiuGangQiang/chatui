@@ -341,7 +341,6 @@ async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOv
         apiKey: 'test-api-key',
         chatModel: 'gpt-5',
         agentModel: 'agent-model',
-        searchModel: 'search-model',
         imageModel: 'gpt-image-1',
       }),
       getSessionChatModel: (sessionId, config) => {
@@ -358,13 +357,14 @@ async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOv
     currentUserMessageIndex: 0,
   });
   assert.strictEqual(prepared.agentModel, 'agent-model');
-  assert.strictEqual(prepared.searchModel, 'search-model');
+  assert.strictEqual(Object.hasOwn(prepared, 'searchModel'), false);
   assert.deepStrictEqual(prepared.request.model, {
     chat: 'gpt-5',
     agent: 'agent-model',
-    search: 'search-model',
     image: 'gpt-image-1',
   });
+  assert.strictEqual(Object.hasOwn(prepared.request.model, 'search'), false,
+    'search model is resolved on the server from admin configuration, never from the browser request');
 
   fixture.session.chatModel = 'gpt-5-mini';
   const overridden = await workflow.buildAgentRequest({
@@ -376,7 +376,6 @@ async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOv
   assert.deepStrictEqual(overridden.request.model, {
     chat: 'gpt-5-mini',
     agent: 'gpt-5-mini',
-    search: 'search-model',
     image: 'gpt-image-1',
   });
 
@@ -3022,6 +3021,155 @@ async function testBuildAgentRequestUsesGlobalWebSearchPreference() {
   );
 }
 
+async function testAgentWorkflowStreamsSearchOutputInsideLiveToolCard() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const bubble = node.querySelector('.bubble');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({
+    node,
+    deps: {
+      textThrottleMs: 0,
+      updateLiveDisplay: (sessionId, item, role, content, options = {}) => {
+        item.role = role;
+        item.rawText = options.rawText ?? content;
+        item.pending = options.pending ? '1' : '';
+        if (options.deferDomUpdate) return;
+        if (options.html) contentNode.innerHTML = String(content || '');
+        else contentNode.textContent = String(content || '');
+      },
+      updateMessageContentLight: (target, value, options = {}) => {
+        if (options.streamKind === 'chat') target.dataset.streaming = '1';
+        contentNode.textContent = String(value || '');
+      },
+      updateMessage: (target, value, options = {}) => {
+        if (options.html) contentNode.innerHTML = String(value || '');
+        else contentNode.textContent = String(value || '');
+      },
+    },
+  });
+  const understandTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  const searchStep = {
+    id: 'tool-search_1',
+    stage: 'execute_capability',
+    status: 'running',
+    capability: 'web_search',
+    label: '联网搜索',
+    toolName: 'search_web',
+    summary: '正在调用能力：联网搜索',
+  };
+  const liveTrace = {
+    ...understandTrace,
+    steps: [
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      {
+        ...searchStep,
+        liveReasoning: '先核对来源。',
+        liveText: '实时结果',
+        liveSourceCount: 1,
+      },
+    ],
+  };
+  const nextLiveTrace = {
+    ...liveTrace,
+    steps: liveTrace.steps.map(step => step.id === searchStep.id
+      ? { ...step, liveText: '实时结果继续。', liveSourceCount: 2 }
+      : step),
+  };
+  const completedTrace = {
+    ...nextLiveTrace,
+    steps: nextLiveTrace.steps.map(step => step.id === searchStep.id
+      ? {
+          ...step,
+          status: 'completed',
+          label: '联网搜索（2 个来源）',
+          summary: '已完成联网搜索，找到 2 个来源',
+        }
+      : step),
+  };
+  const readyTrace = { ...completedTrace, status: 'ready' };
+  const jobId = 'agentjob-search-live-stream';
+  fixture.deps.startAgentJob = async options => ({
+    id: options.jobId,
+    status: 'running',
+    agentTrace: understandTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  fixture.deps.waitJobEvent = async options => {
+    const snapshot = (trace, text, status = 'running') => ({
+      id: jobId,
+      status,
+      agentTrace: trace,
+      data: { choices: [{ message: { content: text } }] },
+    });
+    options.onUpdate(snapshot(understandTrace, ''));
+    options.onUpdate(snapshot(liveTrace, ''));
+    const liveHost = bubble.querySelector('.agent-live-trace');
+    assert.ok(liveHost, 'the first search delta must render the live tool card');
+    const details = liveHost.querySelector('details');
+    const liveText = liveHost.querySelector('[data-live-field="text"] .intent-reasoning-live-text');
+    assert.ok(liveText, 'the live card must contain the streaming search output');
+    assert.ok(bubble.querySelector('.intent-reasoning-steps.has-live-output'), 'the live timeline must expand to show streaming search output');
+    assert.strictEqual(liveText.textContent, '实时结果');
+    assert.match(liveHost.textContent, /先核对来源/);
+    assert.match(liveHost.textContent, /1 个来源/);
+    assert.strictEqual(liveHost.querySelectorAll('.intent-reasoning-step').length, 3,
+      'prepare, understand, and search must remain the only timeline rows');
+    assert.strictEqual(contentNode.textContent, '', 'search sub-response text must stay out of the final answer body');
+
+    options.onUpdate(snapshot(nextLiveTrace, ''));
+    const sameHost = bubble.querySelector('.agent-live-trace');
+    assert.strictEqual(sameHost, liveHost, 'subsequent search deltas must reuse the live card host');
+    assert.strictEqual(sameHost.querySelector('details'), details, 'subsequent search deltas must not rebuild the timeline shell');
+    assert.strictEqual(
+      sameHost.querySelector('[data-live-field="text"] .intent-reasoning-live-text'),
+      liveText,
+      'live search text must update in place instead of replacing its node',
+    );
+    assert.strictEqual(liveText.textContent, '实时结果继续。');
+    assert.match(sameHost.textContent, /2 个来源/);
+
+    options.onUpdate(snapshot(completedTrace, ''));
+    assert.ok(bubble.querySelector('.agent-live-trace'), 'completed search output must stay visible while the final answer is being composed');
+    assert.strictEqual(contentNode.textContent, '');
+
+    options.onUpdate(snapshot(readyTrace, '最终回答。'));
+    assert.strictEqual(bubble.querySelector('.agent-live-trace'), null, 'final answer streaming must replace the live process card');
+    assert.strictEqual(contentNode.textContent, '最终回答。');
+    assert.ok(!contentNode.textContent.includes('实时结果'), 'search live output must not leak into the final answer body');
+
+    const finalJob = {
+      ...snapshot(readyTrace, '最终回答。', 'done'),
+      metrics: { durationMs: 120 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId,
+    promptText: '搜索最新消息',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+    userMessageId: 'user-current',
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.finalText, '最终回答。');
+  const savedAssistant = fixture.calls.savedMessages.at(-1).messages.find(message => message.role === 'assistant');
+  assert.strictEqual(savedAssistant.content, '最终回答。');
+  assert.ok(!savedAssistant.rawText.includes('实时结果'), 'persisted assistant content must contain only the final answer');
+  dom.window.close();
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
@@ -3034,6 +3182,7 @@ module.exports = [
   testRunAgentStreamsTraceAndCommitsFinalText,
   testAgentTraceKeepsPrepareRowWhenUnderstandingStarts,
   testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer,
+  testAgentWorkflowStreamsSearchOutputInsideLiveToolCard,
   testAgentWorkflowClearsProvisionalTextAfterTextResetRevision,
   testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface,
   testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion,

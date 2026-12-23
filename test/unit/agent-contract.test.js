@@ -243,29 +243,23 @@ function testAgentContractSupportsExplicitTextResetEvent() {
   );
 }
 
-function testAgentContractCarriesDedicatedSearchModel() {
+function testAgentContractDropsLegacyClientSearchModel() {
   const normalized = contract.normalizeAgentRunRequest(baseRequest({
     model: {
       chat: 'chat-main',
       agent: 'agent-main',
-      search: 'search-main',
+      search: 'client-search-model',
       image: 'image-main',
     },
   }));
   assert.deepStrictEqual(normalized.model, {
     chat: 'chat-main',
     agent: 'agent-main',
-    search: 'search-main',
     image: 'image-main',
   });
-  assert.strictEqual(contract.searchModelFor(normalized), 'search-main');
-  assert.strictEqual(contract.searchModelFor({ model: { chat: 'chat-main', agent: 'agent-main' } }), 'agent-main');
-  assert.strictEqual(contract.searchModelFor({ model: { chat: 'chat-main' } }), 'chat-main');
-  assert.strictEqual(
-    contract.normalizeAgentRunRequest(baseRequest({ model: { chat: 'chat-main', search: 42 } })),
-    null,
-    'search model must be a bounded string',
-  );
+  assert.strictEqual(Object.hasOwn(normalized.model, 'search'), false,
+    'search model must come only from server admin configuration');
+  assert.strictEqual(Object.hasOwn(contract, 'searchModelFor'), false);
 }
 
 function testAgentContractSupportsBackendDefaultMcpSelection() {
@@ -282,12 +276,40 @@ function testAgentContractSupportsBackendDefaultMcpSelection() {
   assert.deepStrictEqual(normalized.capabilities.mcp.allowedToolIds, []);
 }
 
+function testAgentContractPreservesLiveSearchTraceStreams() {
+  assert.ok(contract.AGENT_MAX_TRACE_STREAM_TEXT >= 64 * 1024);
+  const oversized = 'x'.repeat(contract.AGENT_MAX_TRACE_STREAM_TEXT + 12) + 'TAIL';
+  const step = contract.normalizeTraceStep({
+    id: 'tool-search',
+    stage: 'execute_capability',
+    status: 'running',
+    capability: 'web_search',
+    summary: '正在联网搜索',
+    liveText: oversized,
+    liveReasoning: ' 先核对来源。\n',
+    liveSourceCount: 3,
+  });
+  assert.strictEqual(step.liveText.length, contract.AGENT_MAX_TRACE_STREAM_TEXT);
+  assert.ok(step.liveText.endsWith('TAIL'), 'oversized live text must keep the newest tail for realtime display');
+  assert.strictEqual(step.liveReasoning, ' 先核对来源。\n', 'live reasoning must preserve whitespace while streaming');
+  assert.strictEqual(step.liveSourceCount, 3);
+  const cleared = contract.normalizeTraceStep({ ...step, liveSourceCount: 0 });
+  assert.strictEqual(Object.hasOwn(cleared, 'liveSourceCount'), false, 'empty live source counts must not render');
+  const trace = contract.upsertAgentTraceStep(
+    { schema_version: 'agent_trace.v1', status: 'running', title: '处理中', steps: [step] },
+    { id: 'tool-search', stage: 'execute_capability', status: 'running', capability: 'web_search', summary: '正在联网搜索' },
+  );
+  assert.strictEqual(trace.steps[0].liveText, step.liveText, 'partial trace upserts must preserve already streamed search text');
+  assert.strictEqual(trace.steps[0].liveReasoning, step.liveReasoning);
+}
+
 module.exports = [
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
   testAgentContractSupportsBackendDefaultMcpSelection,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,
   testAgentContractValidatesToolDescriptorAndProviderTools,
   testAgentContractOrdersWebSearchProviderCandidates,
-  testAgentContractCarriesDedicatedSearchModel,
+  testAgentContractDropsLegacyClientSearchModel,
   testAgentContractSupportsExplicitTextResetEvent,
+  testAgentContractPreservesLiveSearchTraceStreams,
 ];

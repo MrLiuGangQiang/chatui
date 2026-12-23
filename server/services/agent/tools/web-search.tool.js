@@ -200,17 +200,45 @@ function isRetryableCandidateFailure(error = {}) {
 
 function unsupportedError(cause = null) {
   return webSearchToolError(
-    '当前模型或 Endpoint 无法完成原生联网搜索。',
+    '当前联网搜索服务无法完成原生联网搜索。',
     'AGENT_WEB_SEARCH_UNSUPPORTED',
     400,
     {
       fatal: true,
-      userMessage: '当前模型或 Endpoint 不支持可用的联网搜索方式，或搜索服务暂时不可用。请稍后重试，或切换支持联网搜索的模型/Endpoint。',
-      toolMessage: '当前模型或 Endpoint 不支持可用的联网搜索方式。',
+      userMessage: '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式，或搜索服务暂时不可用。请联系管理员检查搜索配置，或在工具面板关闭联网搜索后重试。',
+      toolMessage: '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式。',
       toolTraceSummary: '联网搜索方式不可用',
       cause,
     },
   );
+}
+
+function unconfiguredError() {
+  return webSearchToolError(
+    '联网搜索尚未在管理后台配置 API Key、Base URL 与模型名称。',
+    'AGENT_WEB_SEARCH_UNCONFIGURED',
+    400,
+    {
+      fatal: true,
+      userMessage: '联网搜索尚未在管理后台配置，请联系管理员，或在工具面板关闭联网搜索后重试。',
+      toolMessage: '联网搜索尚未配置。',
+      toolTraceSummary: '联网搜索未配置',
+    },
+  );
+}
+
+function normalizeConfiguredSearch(value = {}) {
+  if (!isPlainObject(value)) return null;
+  const baseUrl = stringValue(value.baseUrl);
+  const model = stringValue(value.model);
+  const apiKey = stringValue(value.apiKey);
+  if (!baseUrl || !model || !apiKey) return null;
+  return {
+    baseUrl,
+    model,
+    apiKey,
+    configured: true,
+  };
 }
 
 function mapToolError(error = {}) {
@@ -261,25 +289,25 @@ function buildSuccessResult({ query, answer, sources }) {
 
 function createWebSearchToolAdapter({
   request = {},
-  upstream = {},
-  baseUrl = '',
+  webSearchConfig = null,
   webSearchCapability = null,
+  upstreamTimeoutMs = null,
   upstreamFetch = null,
   driverFactory = createResponsesDriver,
   errorLog = null,
   now = () => new Date(),
 } = {}) {
-  const resolvedBaseUrl = stringValue(baseUrl || upstream?.baseUrl);
-  const model = contract.searchModelFor(request);
+  const configuredSearch = normalizeConfiguredSearch(webSearchConfig);
   let driver = null;
 
   function getDriver() {
+    if (!configuredSearch) throw unconfiguredError();
     if (driver) return driver;
-    const timeoutValue = Number(upstream?.upstreamTimeoutMs);
+    const timeoutValue = Number(upstreamTimeoutMs);
     driver = driverFactory({
-      baseUrl: resolvedBaseUrl,
-      apiKey: stringValue(upstream?.apiKey),
-      extraHeaders: isPlainObject(upstream?.extraHeaders) ? upstream.extraHeaders : {},
+      baseUrl: configuredSearch.baseUrl,
+      apiKey: configuredSearch.apiKey,
+      extraHeaders: {},
       upstreamTimeoutMs: Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : DEFAULT_UPSTREAM_TIMEOUT_MS,
       upstreamFetch: upstreamFetch || undefined,
       errorLog,
@@ -326,8 +354,8 @@ function createWebSearchToolAdapter({
     if (!webSearchCapability || typeof webSearchCapability.remember !== 'function') return false;
     try {
       return await webSearchCapability.remember({
-        baseUrl: resolvedBaseUrl,
-        model,
+        baseUrl: configuredSearch?.baseUrl || '',
+        model: configuredSearch?.model || '',
         method,
       });
     } catch {
@@ -339,8 +367,8 @@ function createWebSearchToolAdapter({
     if (!webSearchCapability || typeof webSearchCapability.forget !== 'function') return false;
     try {
       return await webSearchCapability.forget({
-        baseUrl: resolvedBaseUrl,
-        model,
+        baseUrl: configuredSearch?.baseUrl || '',
+        model: configuredSearch?.model || '',
       });
     } catch {
       return false;
@@ -348,7 +376,7 @@ function createWebSearchToolAdapter({
   }
 
   function listTools() {
-    if (request.capabilities?.webSearch !== true) return [];
+    if (request.capabilities?.webSearch !== true || !configuredSearch) return [];
     return [{
       name: contract.AGENT_TOOL_NAMES.webSearch,
       title: '联网搜索',
@@ -378,7 +406,15 @@ function createWebSearchToolAdapter({
     }];
   }
 
-  async function execute({ name = '', args = {}, signal = null } = {}) {
+  async function execute({
+    name = '',
+    args = {},
+    signal = null,
+    onTextDelta = () => {},
+    onReasoningDelta = () => {},
+    onSources = () => {},
+    onReset = () => {},
+  } = {}) {
     if (name !== contract.AGENT_TOOL_NAMES.webSearch) {
       throw webSearchToolError('未知的联网搜索工具。', 'AGENT_TOOL_NOT_FOUND', 400, {
         fatal: true,
@@ -391,12 +427,17 @@ function createWebSearchToolAdapter({
         userMessage: '当前未启用联网搜索。',
       });
     }
+    if (!configuredSearch) throw unconfiguredError();
 
+    const emitText = typeof onTextDelta === 'function' ? onTextDelta : () => {};
+    const emitReasoning = typeof onReasoningDelta === 'function' ? onReasoningDelta : () => {};
+    const emitSources = typeof onSources === 'function' ? onSources : () => {};
+    const resetLive = typeof onReset === 'function' ? onReset : () => {};
     const query = validateQuery(args);
     const resolved = await resolveCandidatePlans({
       capability: webSearchCapability,
-      baseUrl: resolvedBaseUrl,
-      model,
+      baseUrl: configuredSearch.baseUrl,
+      model: configuredSearch.model,
     });
     if (!resolved.plans.length) throw unsupportedError();
 
@@ -404,22 +445,40 @@ function createWebSearchToolAdapter({
     for (let index = 0; index < resolved.plans.length; index += 1) {
       if (signal?.aborted) throw abortError();
       const plan = resolved.plans[index];
+      if (index > 0) resetLive();
+      const liveCallbacks = {
+        onTextDelta: delta => {
+          if (!signal?.aborted) emitText(delta);
+        },
+        onReasoningDelta: delta => {
+          if (!signal?.aborted) emitReasoning(delta);
+        },
+        onSources: (added, all) => {
+          if (signal?.aborted) return;
+          const normalized = normalizeSources(Array.isArray(all) ? all : added);
+          if (normalized.length) emitSources(normalized);
+        },
+      };
       try {
         const driver = getDriver();
         const result = plan.method === contract.AGENT_WEB_SEARCH_METHODS.DEEPSEEK_WEB
           ? await driver.searchDeepSeekWeb({
               request,
+              model: configuredSearch.model,
               query,
               providerTools: plan.tools,
               signal,
               round: 1,
+              ...liveCallbacks,
             })
           : await driver.searchWeb({
               request,
+              model: configuredSearch.model,
               query,
               providerTools: plan.tools,
               signal,
               round: 1,
+              ...liveCallbacks,
             });
         if (isAbortLike(null, signal)) throw abortError();
         const sources = normalizeSources(result?.sources);
@@ -445,14 +504,21 @@ function createWebSearchToolAdapter({
         await rememberMethod(plan.method);
         return buildSuccessResult({ query, answer, sources });
       } catch (error) {
-        if (isAbortLike(error, signal)) throw abortError();
+        if (isAbortLike(error, signal)) {
+          resetLive();
+          throw abortError();
+        }
         lastError = error;
         logCandidateFailure({ method: plan.method, error });
-        if (!isRetryableCandidateFailure(error)) throw mapToolError(error);
+        if (!isRetryableCandidateFailure(error)) {
+          resetLive();
+          throw mapToolError(error);
+        }
         if (resolved.cacheHit && index === 0) await forgetMethod();
       }
     }
 
+    resetLive();
     throw unsupportedError(lastError);
   }
 

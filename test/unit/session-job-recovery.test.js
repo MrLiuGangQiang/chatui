@@ -74,7 +74,7 @@ function testBackgroundSessionsResumeAndShowBusyStateAfterRestore() {
     && index.includes('image-batch-workflow.js?v=1.0.6-action-lifecycle')
     && index.includes('submit-workflow.helpers.js?v=1.5.2-batch-dispatch-projection')
     && index.includes('image-task-preparation.js?v=1.0.0-shared-image-prep')
-    && index.includes('app.js?v=2.4.3-image-blob-lifecycle'),
+    && index.includes('app.js?v=2.4.4-config-api-key-required'),
   'runtime entry assets should receive cache-version updates with the recovery fix');
 }
 

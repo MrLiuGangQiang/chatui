@@ -160,7 +160,7 @@ function testReasoningLabelShowsCurrentEffortAndSupportsOff() {
 function testSavingGlobalModelRefreshesVisibleSessionModel() {
   const values = {
     baseUrl: 'https://example.test/v1',
-    apiKey: '',
+    apiKey: 'sk-test-key',
     chatModel: 'gpt-5.2',
     imageModel: '',
     imageSize: 'auto',

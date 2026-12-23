@@ -380,14 +380,37 @@
         : defaultSelectedToolIds());
     }
 
-    function isWebSearchEnabled() {
-      if (service && typeof service.webSearchEnabled === 'function') {
-        try { return service.webSearchEnabled() !== false; } catch {}
+    function webSearchStatus() {
+      if (service && typeof service.webSearchState === 'function') {
+        try {
+          const state = service.webSearchState();
+          if (state && typeof state === 'object') {
+            const configured = state.configured !== false;
+            return {
+              configured,
+              enabled: configured && state.enabled === true,
+              enabledByDefault: state.enabledByDefault !== false,
+              source: String(state.source || ''),
+            };
+          }
+        } catch {}
       }
-      return webSearchFallbackEnabled !== false;
+      if (service && typeof service.webSearchEnabled === 'function') {
+        try {
+          const enabled = service.webSearchEnabled() !== false;
+          return { configured: true, enabled, enabledByDefault: enabled, source: 'service' };
+        } catch {}
+      }
+      const enabled = webSearchFallbackEnabled !== false;
+      return { configured: true, enabled, enabledByDefault: enabled, source: 'fallback' };
+    }
+
+    function isWebSearchEnabled() {
+      return webSearchStatus().enabled;
     }
 
     function setWebSearchEnabled(enabled) {
+      if (!webSearchStatus().configured) return false;
       const normalized = enabled !== false;
       webSearchFallbackEnabled = normalized;
       const hadFocus = documentRef?.activeElement?.matches?.('input[data-builtin-tool="web-search"]') === true;
@@ -406,10 +429,13 @@
     function renderBuiltinTools() {
       if (!builtinList) return;
       builtinList.replaceChildren();
-      const enabled = isWebSearchEnabled();
+      const status = webSearchStatus();
+      const enabled = status.enabled;
+      const configured = status.configured;
       const row = element('article', 'plugin-row plugin-builtin-row');
       row.dataset.builtinTool = 'web-search';
       row.classList.toggle('is-disabled', !enabled);
+      row.classList.toggle('is-unavailable', !configured);
 
       const info = element('div', 'plugin-info');
       const icon = element('span', 'plugin-icon plugin-icon-web-search');
@@ -425,23 +451,26 @@
       meta.append(
         element('span', 'plugin-badge is-type', '全局'),
         element('span', 'plugin-meta-divider'),
-        element('span', 'plugin-tool-count', '自动适配当前 Endpoint 与模型'),
+        element('span', 'plugin-tool-count', configured ? '由管理后台提供 Endpoint、Key 与模型' : '等待管理后台配置'),
         element('span', 'plugin-meta-divider'),
-        element('span', `plugin-auth-status${enabled ? ' is-authorized' : ''}`, enabled ? '已开启' : '已关闭'),
+        element('span', `plugin-auth-status${configured && enabled ? ' is-authorized' : ''}`, configured ? (enabled ? '已开启' : '已关闭') : '未配置'),
       );
       copy.append(nameRow, meta);
       info.append(icon, copy);
 
       const actions = element('div', 'plugin-row-actions');
       const switchLabel = element('label', 'plugin-switch');
-      switchLabel.title = `${enabled ? '关闭' : '开启'}联网搜索`;
+      switchLabel.title = !configured
+        ? '请先在管理后台配置联网搜索服务和模型'
+        : `${enabled ? '关闭' : '开启'}联网搜索`;
       const switchControl = element('span', 'plugin-switch-control');
       const switchInput = element('input', 'plugin-switch-input');
       switchInput.type = 'checkbox';
       switchInput.setAttribute('role', 'switch');
       switchInput.checked = enabled;
+      switchInput.disabled = !configured;
       switchInput.dataset.builtinTool = 'web-search';
-      switchInput.setAttribute('aria-label', '是否启用联网搜索');
+      switchInput.setAttribute('aria-label', configured ? '是否启用联网搜索' : '联网搜索尚未在管理后台配置');
       switchInput.addEventListener('change', () => setWebSearchEnabled(switchInput.checked));
       const switchTrack = element('span', 'plugin-switch-track');
       switchTrack.append(element('span', 'plugin-switch-thumb'));

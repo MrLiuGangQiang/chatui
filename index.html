@@ -443,13 +443,15 @@
         <div class="config-hero-copy">
           <h2 id="configTitle">模型配置</h2>
         </div>
+        <span id="modelLoadStatus" class="mini-status" role="status" aria-live="polite"></span>
         <button id="closeConfigBtn" class="dialog-close" type="button" aria-label="关闭配置">×</button>
       </div>
 
       <div class="config-grid">
+        <div class="config-primary-grid">
         <section class="config-card connection-config-card">
           <div class="config-section-title connection-section-head">
-            <span class="config-section-icon">↯</span>
+            <span class="config-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1.15 1.15"/><path d="M14 11a5 5 0 0 0-7.07 0l-2 2A5 5 0 0 0 12 20.07l1.15-1.15"/></svg></span>
             <div>
               <h3>连接信息</h3>
             </div>
@@ -471,9 +473,9 @@
           <form class="api-key-form" autocomplete="off" onsubmit="return false">
             <input class="sr-only" type="text" name="username" autocomplete="username" tabindex="-1" aria-hidden="true" />
             <label>
-              <span>API Key</span>
+              <span>API Key <em class="config-required-mark">必填</em></span>
               <div class="secret-field">
-                <input id="apiKey" name="apiKey" type="password" placeholder="sk-..." autocomplete="new-password" />
+                <input id="apiKey" name="apiKey" type="password" placeholder="sk-..." autocomplete="new-password" required aria-required="true" />
                 <button id="toggleApiKeyVisibility" type="button" class="secret-toggle" aria-label="显示 API Key" aria-pressed="false">
                   <svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="3"/></svg>
                   <svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 10.6A3 3 0 0 0 13.4 13.4"/><path d="M7.5 7.8C4.3 9.5 2.5 12 2.5 12s3.5 6 9.5 6c1.7 0 3.2-.48 4.45-1.15"/><path d="M12 6c6 0 9.5 6 9.5 6a17.8 17.8 0 0 1-2.2 2.72"/></svg>
@@ -489,13 +491,12 @@
 
         <section class="config-card">
           <div class="config-section-title model-section-head">
-            <span class="config-section-icon">✦</span>
+            <span class="config-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="8" cy="17" r="2"/></svg></span>
             <div>
               <h3>模型选择</h3>
             </div>
             <button id="loadModelsBtn" type="button" class="load-models-btn">加载模型</button>
           </div>
-          <span id="modelLoadStatus" class="mini-status"></span>
           <div class="model-config-layout">
             <div class="model-config-group chat-model-group">
               <div class="model-group-head">
@@ -508,10 +509,6 @@
               <label>
                 <span>Agent 模型</span>
                 <select id="agentModel"></select>
-              </label>
-              <label>
-                <span>搜索模型</span>
-                <select id="searchModel"></select>
               </label>
             </div>
             <div class="model-config-group image-model-group">
@@ -536,22 +533,62 @@
         </section>
 
 
+        </div>
+
         <section class="config-card config-card-wide prompt-config-card">
           <div class="config-section-title">
-            <span class="config-section-icon">✎</span>
+            <span class="config-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3.5A2 2 0 0 1 3 16V6a2 2 0 0 1 2-2Z"/><path d="M7 8h10"/><path d="M7 12h7"/></svg></span>
             <div>
               <h3>提示词</h3>
             </div>
           </div>
           <div class="prompt-config-layout">
-            <label>
-              <span>默认提示词</span>
-              <textarea id="systemPrompt" rows="4" placeholder="例如：你是一个专业、简洁、准确的中文助手。"></textarea>
-            </label>
-            <label>
-              <span>生图样式提示词</span>
-              <textarea id="imageStylePrompt" rows="4" placeholder="例如：写实摄影风格，柔和自然光，画面干净，高级质感。"></textarea>
-            </label>
+            <div class="config-prompt-field" data-prompt-editor="systemPrompt">
+              <div class="config-prompt-field-head">
+                <span id="systemPromptLabel" class="config-prompt-field-label">默认提示词</span>
+              </div>
+              <div class="config-rich-editor">
+                <div class="config-rich-toolbar" role="toolbar" aria-label="默认提示词格式">
+                  <button type="button" class="config-rich-tool" data-prompt-command="bold" aria-controls="systemPromptEditor" title="加粗" aria-label="加粗"><strong>B</strong></button>
+                  <button type="button" class="config-rich-tool" data-prompt-command="italic" aria-controls="systemPromptEditor" title="斜体" aria-label="斜体"><em>I</em></button>
+                  <button type="button" class="config-rich-tool" data-prompt-command="underline" aria-controls="systemPromptEditor" title="下划线" aria-label="下划线"><u>U</u></button>
+                  <button type="button" class="config-rich-tool" data-prompt-command="strikeThrough" aria-controls="systemPromptEditor" title="删除线" aria-label="删除线"><s>S</s></button>
+                  <span class="config-rich-toolbar-sep" aria-hidden="true"></span>
+                  <button type="button" class="config-rich-tool config-rich-tool-text" data-prompt-command="insertUnorderedList" aria-controls="systemPromptEditor" title="无序列表" aria-label="无序列表"><span aria-hidden="true">•</span><span>列表</span></button>
+                  <button type="button" class="config-rich-tool config-rich-tool-text" data-prompt-command="insertOrderedList" aria-controls="systemPromptEditor" title="有序列表" aria-label="有序列表"><span aria-hidden="true">1.</span><span>列表</span></button>
+                  <button type="button" class="config-rich-tool config-rich-tool-text" data-prompt-command="removeFormat" aria-controls="systemPromptEditor" title="清除格式" aria-label="清除格式">清除格式</button>
+                  <button type="button" class="config-prompt-fullscreen-btn" data-prompt-fullscreen="systemPrompt" aria-label="全屏编辑默认提示词" aria-controls="systemPromptEditor" title="全屏编辑" aria-pressed="false">
+                    <svg class="config-prompt-fullscreen-enter-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 16v5h-5"/></svg>
+                    <svg class="config-prompt-fullscreen-exit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M3 16h5v5"/><path d="M21 16h-5v5"/></svg>
+                  </button>
+                </div>
+                <div id="systemPromptEditor" class="config-rich-content" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="systemPromptLabel" data-placeholder="例如：你是一个专业、简洁、准确的中文助手。"></div>
+                <textarea id="systemPrompt" class="config-prompt-source" rows="4" hidden aria-hidden="true" tabindex="-1"></textarea>
+              </div>
+            </div>
+            <div class="config-prompt-field" data-prompt-editor="imageStylePrompt">
+              <div class="config-prompt-field-head">
+                <span id="imageStylePromptLabel" class="config-prompt-field-label">生图样式提示词</span>
+              </div>
+              <div class="config-rich-editor">
+                <div class="config-rich-toolbar" role="toolbar" aria-label="生图样式提示词格式">
+                  <button type="button" class="config-rich-tool" data-prompt-command="bold" aria-controls="imageStylePromptEditor" title="加粗" aria-label="加粗"><strong>B</strong></button>
+                  <button type="button" class="config-rich-tool" data-prompt-command="italic" aria-controls="imageStylePromptEditor" title="斜体" aria-label="斜体"><em>I</em></button>
+                  <button type="button" class="config-rich-tool" data-prompt-command="underline" aria-controls="imageStylePromptEditor" title="下划线" aria-label="下划线"><u>U</u></button>
+                  <button type="button" class="config-rich-tool" data-prompt-command="strikeThrough" aria-controls="imageStylePromptEditor" title="删除线" aria-label="删除线"><s>S</s></button>
+                  <span class="config-rich-toolbar-sep" aria-hidden="true"></span>
+                  <button type="button" class="config-rich-tool config-rich-tool-text" data-prompt-command="insertUnorderedList" aria-controls="imageStylePromptEditor" title="无序列表" aria-label="无序列表"><span aria-hidden="true">•</span><span>列表</span></button>
+                  <button type="button" class="config-rich-tool config-rich-tool-text" data-prompt-command="insertOrderedList" aria-controls="imageStylePromptEditor" title="有序列表" aria-label="有序列表"><span aria-hidden="true">1.</span><span>列表</span></button>
+                  <button type="button" class="config-rich-tool config-rich-tool-text" data-prompt-command="removeFormat" aria-controls="imageStylePromptEditor" title="清除格式" aria-label="清除格式">清除格式</button>
+                  <button type="button" class="config-prompt-fullscreen-btn" data-prompt-fullscreen="imageStylePrompt" aria-label="全屏编辑生图样式提示词" aria-controls="imageStylePromptEditor" title="全屏编辑" aria-pressed="false">
+                    <svg class="config-prompt-fullscreen-enter-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 16v5h-5"/></svg>
+                    <svg class="config-prompt-fullscreen-exit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M3 16h5v5"/><path d="M21 16h-5v5"/></svg>
+                  </button>
+                </div>
+                <div id="imageStylePromptEditor" class="config-rich-content" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="imageStylePromptLabel" data-placeholder="例如：写实摄影风格，柔和自然光，画面干净，高级质感。"></div>
+                <textarea id="imageStylePrompt" class="config-prompt-source" rows="4" hidden aria-hidden="true" tabindex="-1"></textarea>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -669,12 +706,13 @@
   <link rel="stylesheet" href="./styles/surfaces/usage-stats.css?v=2.0.1-non-modal-panels" />
   <link rel="stylesheet" href="./styles/presence.css?v=1.0.2-polished-card" />
   <link rel="stylesheet" href="./styles/surfaces/announcement.css?v=2.1.0-skin-control-points" />
-  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.19-config-layout" />
-  <link rel="stylesheet" href="./styles/calm-theme.css?v=1.2.13-original-thinking-order" />
+  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.25-single-fullscreen-icon" />
+  <link rel="stylesheet" href="./styles/calm-theme.css?v=1.2.14-live-search-timeline" />
   <link rel="stylesheet" href="./styles/surfaces/session-sidebar.css?v=1.0.0" />
   <link rel="stylesheet" href="./styles/skins/default/skin.css?v=1.2.0-sidebar-control-points" />
   <link rel="stylesheet" href="./styles/skin-system.css?v=1.0.0" />
   <script src="./client/runtime/module-registry.js?v=1.0.0"></script>
+  <script src="./shared/rich-text.js?v=1.0.1-config-prompt-editor"></script>
   <script src="./shared/model-recommendation.js?v=1.0.0-runtime-file"></script>
   <script src="./shared/responses-output.js?v=1.0.0"></script>
   <script src="./shared/task-continuity.js?v=1.0.0"></script>
@@ -769,7 +807,7 @@
   <script src="./client/app/persistence.js?v=1.2.66-task-lifecycle-state-machine"></script>
   <script src="./client/app/runs.js?v=1.2.66-session-run-owner"></script>
   <script src="./client/app/task-lifecycle.js?v=1.2.5-interface-completion-projection"></script>
-  <script src="./client/app/model-ui.js?v=1.2.66-agent-model"></script>
+  <script src="./client/app/model-ui.js?v=1.2.67-model-status-title"></script>
   <script src="./client/app/attachments-workflow.js?v=1.3.1-base64-file-data"></script>
   <script src="./client/app/image-context-workflow.js?v=1.9.2-image-result-descriptors"></script>
   <script src="./client/app/session-persistence.js?v=1.4.7-canonical-sequence-repair"></script>
@@ -789,7 +827,7 @@
   <script src="./client/features/image-editor/comment-layer.js?v=1.0.15-comment-mask"></script>
   <script src="./client/features/image-editor/mask-editor.js?v=1.0.26-resize-focus"></script>
   <script src="./client/app/session-ui-workflow.js?v=1.3.18-session-action-icons&edit-quote-preserved=1&agent-model=1"></script>
-  <script src="./client/app/config-workflow.js?v=1.2.79-secret-free-backup&cleared-prompt-persists=1&agent-model=1"></script>
+  <script src="./client/app/config-workflow.js?v=1.3.2-icon-fullscreen-toolbar"></script>
   <script src="./client/app/dialog-workflow.js?v=1.2.65"></script>
   <script src="./client/ui/image-edit-entry.js?v=1.0.0-frosted-circle"></script>
   <script src="./client/app/image-actions-workflow.js?v=1.2.84-action-lifecycle"></script>
@@ -845,7 +883,7 @@
   <script src="./client/features/skin-system/skin-switcher.js?v=1.1.0-on-demand-skin-sheet"></script>
   <script src="./client/app/bootstrap-workflow.js?v=2.1.3-agent-model"></script>
   <script src="./client/app/image-result-reconciliation.js?v=1.1.0-durable-canonical-result"></script>
-  <script src="./app.js?v=2.4.3-image-blob-lifecycle"></script>
+  <script src="./app.js?v=2.4.4-config-api-key-required"></script>
   </template>
 </body>
 </html>

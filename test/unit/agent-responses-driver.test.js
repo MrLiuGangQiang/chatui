@@ -817,6 +817,287 @@ async function testResponsesDriverStreamsDeepSeekWebSearchReasoningAndSources() 
   assert.ok(result.text.includes('[站点 B](https://example.com/b)'));
 }
 
+async function testResponsesSearchWebStreamsCallbacksBeforeCompletion() {
+  const calls = [];
+  let releaseStream;
+  const gate = new Promise(resolve => { releaseStream = resolve; });
+  let settled = false;
+  let firstTextResolve;
+  let firstSourceResolve;
+  const firstTextSeen = new Promise(resolve => { firstTextResolve = resolve; });
+  const firstSourceSeen = new Promise(resolve => { firstSourceResolve = resolve; });
+  const textDeltas = [];
+  const reasoningDeltas = [];
+  const sourceUpdates = [];
+  const stream = Readable.from((async function* generate() {
+    yield Buffer.from(sseEvent({
+      type: 'response.reasoning_text.delta',
+      delta: '先核对来源。',
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      type: 'response.output_text.delta',
+      delta: '第一段',
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      type: 'response.output_text.annotation.added',
+      annotation: { type: 'url_citation', url: 'https://example.com/a', title: '来源 A' },
+    }), 'utf8');
+    await gate;
+    yield Buffer.from(sseEvent({
+      type: 'response.output_text.delta',
+      delta: '第二段',
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [
+          {
+            id: 'ws_search',
+            type: 'web_search_call',
+            status: 'completed',
+            action: {
+              type: 'search',
+              sources: [{ type: 'url', url: 'https://example.com/b', title: '来源 B' }],
+            },
+          },
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '第一段第二段' }],
+          },
+        ],
+      },
+    }), 'utf8');
+  })());
+  const response = {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null; } },
+    body: stream,
+  };
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([response], calls),
+  });
+  const pending = driver.searchWeb({
+    request: makeRequest({ model: { chat: 'chat-main', image: 'image-test' } }),
+    model: 'configured-search-model',
+    query: '查询最新公开消息',
+    providerTools: [{ type: 'web_search' }],
+    onTextDelta: delta => {
+      textDeltas.push(delta);
+      if (delta === '第一段') firstTextResolve();
+    },
+    onReasoningDelta: delta => reasoningDeltas.push(delta),
+    onSources: (added, all) => {
+      sourceUpdates.push({ added: added.map(item => ({ ...item })), all: all.map(item => ({ ...item })) });
+      if (added.some(item => item.url === 'https://example.com/a')) firstSourceResolve();
+    },
+  }).then(result => {
+    settled = true;
+    return result;
+  });
+
+  await Promise.all([firstTextSeen, firstSourceSeen]);
+  assert.strictEqual(settled, false, 'search text and sources must arrive before the upstream stream finishes');
+  assert.deepStrictEqual(textDeltas, ['第一段']);
+  assert.deepStrictEqual(reasoningDeltas, ['先核对来源。']);
+  releaseStream();
+  const result = await pending;
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].body.stream, true);
+  assert.strictEqual(calls[0].body.model, 'configured-search-model',
+    'search must use the explicitly configured search model instead of the chat model');
+  assert.strictEqual(result.text, '第一段第二段');
+  assert.deepStrictEqual(result.sources, [
+    { url: 'https://example.com/a', title: '来源 A' },
+    { url: 'https://example.com/b', title: '来源 B' },
+  ]);
+  assert.deepStrictEqual(textDeltas, ['第一段', '第二段']);
+  assert.ok(sourceUpdates.some(update => update.all.some(item => item.url === 'https://example.com/b')),
+    'sources from the completed response must reach the live callback');
+}
+
+async function testDeepSeekWebSearchStreamsChatCompletionsBeforeCompletion() {
+  const calls = [];
+  let releaseStream;
+  const gate = new Promise(resolve => { releaseStream = resolve; });
+  let settled = false;
+  let firstTextResolve;
+  const firstTextSeen = new Promise(resolve => { firstTextResolve = resolve; });
+  const textDeltas = [];
+  const reasoningDeltas = [];
+  const nativeEvents = [];
+  const sourceUpdates = [];
+  const stream = Readable.from((async function* generate() {
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_1',
+      object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { reasoning_content: '先核对。' }, finish_reason: null }],
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_1',
+      object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { content: '第一段' }, finish_reason: null }],
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_1',
+      choices: [{
+        index: 0,
+        delta: {},
+        server_tool_event: {
+          type: 'call_started',
+          step: 0,
+          call: {
+            index: 0,
+            id: 'srvtoolu_1',
+            type: 'deepseek_web_search',
+            kind: 'search',
+            action: { type: 'search', queries: ['测试查询'] },
+          },
+        },
+        finish_reason: null,
+      }],
+    }), 'utf8');
+    await gate;
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_1',
+      choices: [{
+        index: 0,
+        delta: {},
+        server_tool_event: {
+          type: 'call_completed',
+          step: 0,
+          call: {
+            index: 0,
+            id: 'srvtoolu_1',
+            type: 'deepseek_web_search',
+            kind: 'search',
+            status: 'completed',
+            sources: [{ type: 'url', url: 'https://example.com/a', title: '来源 A' }],
+          },
+        },
+        finish_reason: null,
+      }],
+    }), 'utf8');
+    yield Buffer.from(sseEvent({
+      id: 'chatcmpl_1',
+      object: 'chat.completion.chunk',
+      choices: [{
+        index: 0,
+        delta: {
+          content: '第二段',
+          server_tool_calls: [{
+            index: 0,
+            calls: [{
+              index: 0,
+              id: 'srvtoolu_1',
+              type: 'deepseek_web_search',
+              kind: 'search',
+              status: 'completed',
+              sources: [{ type: 'url', url: 'https://example.com/a', title: '来源 A' }],
+            }],
+          }],
+          annotations: [{
+            type: 'url_citation',
+            url_citation: { url: 'https://example.com/b', title: '引用 B' },
+          }],
+        },
+        finish_reason: 'stop',
+      }],
+      usage: {
+        prompt_tokens: 12,
+        completion_tokens: 8,
+        total_tokens: 20,
+        server_tool_use: { tool_search: 1, tool_fetch: 0 },
+      },
+    }), 'utf8');
+    yield Buffer.from('data: [DONE]\n\n', 'utf8');
+  })());
+  const response = {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null; } },
+    body: stream,
+  };
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([response], calls),
+  });
+  const pending = driver.searchDeepSeekWeb({
+    request: makeRequest({ model: { chat: 'chat-main', image: 'image-test' } }),
+    model: 'deepseek-search-pro',
+    query: '查询 DeepSeek 最新消息',
+    providerTools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+    onTextDelta: delta => {
+      textDeltas.push(delta);
+      if (delta === '第一段') firstTextResolve();
+    },
+    onReasoningDelta: delta => reasoningDeltas.push(delta),
+    onNativeTool: tool => nativeEvents.push({ ...tool }),
+    onSources: (added, all) => {
+      sourceUpdates.push({ added: added.map(item => ({ ...item })), all: all.map(item => ({ ...item })) });
+    },
+  }).then(result => {
+    settled = true;
+    return result;
+  });
+
+  await firstTextSeen;
+  assert.strictEqual(settled, false, 'DeepSeek content must stream before the whole search request completes');
+  assert.deepStrictEqual(reasoningDeltas, ['先核对。']);
+  releaseStream();
+  const result = await pending;
+
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0].url, /\/chat\/completions$/);
+  assert.strictEqual(calls[0].body.stream, true, 'DeepSeek web search must request chat-completion streaming');
+  assert.strictEqual(calls[0].body.model, 'deepseek-search-pro');
+  assert.ok(String(calls[0].options.headers.Accept || '').includes('text/event-stream'));
+  assert.deepStrictEqual(textDeltas, ['第一段', '第二段']);
+  assert.deepStrictEqual(reasoningDeltas, ['先核对。']);
+  assert.ok(nativeEvents.some(tool => tool.id === 'srvtoolu_1' && tool.phase === 'running'));
+  assert.ok(nativeEvents.some(tool => tool.id === 'srvtoolu_1' && tool.phase === 'completed'));
+  assert.deepStrictEqual(result.text, '第一段第二段');
+  assert.strictEqual(result.reasoning, '先核对。');
+  assert.deepStrictEqual(result.nativeTools, [{ id: 'srvtoolu_1', type: 'web_search', phase: 'completed' }]);
+  assert.deepStrictEqual(result.sources, [
+    { url: 'https://example.com/a', title: '来源 A' },
+    { url: 'https://example.com/b', title: '引用 B' },
+  ]);
+  assert.deepStrictEqual(result.usage, { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 });
+  assert.ok(sourceUpdates.some(update => update.all.some(item => item.url === 'https://example.com/a')));
+  assert.ok(sourceUpdates.some(update => update.all.some(item => item.url === 'https://example.com/b')));
+}
+
+async function testDeepSeekWebSearchRejectsTruncatedSseStream() {
+  const calls = [];
+  const stream = Readable.from([Buffer.from(sseEvent({
+    choices: [{ index: 0, delta: { content: '半截结果' }, finish_reason: null }],
+  }), 'utf8')]);
+  const response = {
+    ok: true,
+    status: 200,
+    headers: { get(name) { return String(name).toLowerCase() === 'content-type' ? 'text/event-stream' : null; } },
+    body: stream,
+  };
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([response], calls),
+  });
+  await assert.rejects(
+    () => driver.searchDeepSeekWeb({
+      request: makeRequest({ model: { chat: 'deepseek-pro', image: 'image-test' } }),
+      model: 'deepseek-pro',
+      query: '查询残缺流',
+      providerTools: [{ type: 'deepseek_web_search' }, { type: 'deepseek_read_url' }],
+    }),
+    error => error.code === 'AGENT_RESPONSE_INCOMPLETE',
+    'a DeepSeek search stream without finish_reason or [DONE] must not be accepted as complete',
+  );
+}
+
 function testResponseNormalizationReadsDeepSeekReasoningTextAndSources() {
   const normalized = normalizeResponseObject({
     status: 'completed',
@@ -1986,6 +2267,9 @@ module.exports = [
   testResponsesDriverExcludesCommentaryFromCompletedOutputText,
   testResponsesDriverRecordsNativeWebSearchAndAppendsSources,
   testResponsesDriverStreamsDeepSeekWebSearchReasoningAndSources,
+  testResponsesSearchWebStreamsCallbacksBeforeCompletion,
+  testDeepSeekWebSearchStreamsChatCompletionsBeforeCompletion,
+  testDeepSeekWebSearchRejectsTruncatedSseStream,
   testResponseNormalizationReadsDeepSeekReasoningTextAndSources,
   testResponsesDriverEmitsStreamingTextBeforeCompletion,
   testResponsesDriverReportsFunctionCallBeforeCompletion,

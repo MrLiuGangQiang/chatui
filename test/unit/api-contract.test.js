@@ -113,6 +113,11 @@ async function testApiContractCoreEndpointsKeepShape() {
       Object.keys(publicConfig.json.config.modelRecommendation || {}).sort(),
       ['chatModel', 'imageModel', 'note']
     );
+    assert.ok(publicConfig.json.config.webSearch && typeof publicConfig.json.config.webSearch === 'object');
+    assert.strictEqual(typeof publicConfig.json.config.webSearch.configured, 'boolean');
+    assert.strictEqual(typeof publicConfig.json.config.webSearch.enabledByDefault, 'boolean');
+    assert.deepStrictEqual(Object.keys(publicConfig.json.config.webSearch).sort(), ['configured', 'enabledByDefault'],
+      'public config must expose only web search policy, never endpoint, model, or API key');
 
     const changelog = await request(baseUrl, '/api/changelog');
     assert.strictEqual(changelog.res.status, 200);

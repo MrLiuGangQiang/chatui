@@ -188,7 +188,12 @@ function testAgentWaitingPanelRendersOneLineTimelineRows() {
     assert.ok(steps.every(step => step.children[1].classList.contains('intent-reasoning-step-content')));
 
     const understanding = steps[0];
-    assert.strictEqual(understanding.querySelector('.intent-reasoning-marker').textContent, '✓');
+    const completedMarker = understanding.querySelector('.intent-reasoning-marker');
+    assert.strictEqual(completedMarker.textContent, '✓');
+    assert.ok(completedMarker.querySelector('svg.intent-reasoning-marker-icon'),
+      'completed marker must draw a geometry-centered check icon instead of relying on font metrics');
+    assert.strictEqual(completedMarker.querySelector('.intent-reasoning-marker-icon')?.getAttribute('viewBox'), '0 0 16 16');
+    assert.strictEqual(completedMarker.querySelector('.intent-reasoning-marker-label')?.textContent, '✓');
     const understandingContent = understanding.querySelector('.intent-reasoning-step-content');
     assert.strictEqual(understandingContent.children.length, 2,
       'a stage without capability detail keeps one main line plus its status label');
@@ -263,7 +268,11 @@ function testAgentWaitingPanelRendersOneLineTimelineRows() {
     try {
       const failed = failedDom.window.document.querySelector('.intent-reasoning-step');
       assert.ok(failed.classList.contains('is-failed'));
-      assert.strictEqual(failed.querySelector('.intent-reasoning-marker').textContent, '✕');
+      const failedMarker = failed.querySelector('.intent-reasoning-marker');
+      assert.strictEqual(failedMarker.textContent, '✕');
+      assert.ok(failedMarker.querySelector('svg.intent-reasoning-marker-icon'),
+        'failed marker must draw a geometry-centered cross icon');
+      assert.strictEqual(failedMarker.querySelector('.intent-reasoning-marker-label')?.textContent, '✕');
       assert.strictEqual(failed.querySelector('.intent-reasoning-step-status').textContent, '未完成');
       assert.ok(failed.querySelector('.intent-reasoning-step-status').classList.contains('is-failed'));
       const failedDetail = failed.querySelector('.intent-reasoning-step-detail');
@@ -421,6 +430,16 @@ function testAgentWaitingPanelScrollsAfterFiveRows() {
   assert.match(markerRule, /height:20px/);
   assert.match(markerRule, /border-radius:50%/);
   assert.match(markerRule, /background:var\(--intent-reasoning-success\)/);
+  assert.match(markerRule, /line-height:0/);
+  const markerIconRule = css.match(/\.intent-reasoning-marker-icon\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(markerIconRule, /display:block/);
+  assert.match(markerIconRule, /width:12px/);
+  assert.match(markerIconRule, /height:12px/);
+  assert.match(markerIconRule, /fill:none/);
+  assert.match(markerIconRule, /stroke:currentColor/);
+  const markerLabelRule = css.match(/\.intent-reasoning-marker-label\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(markerLabelRule, /position:absolute/);
+  assert.match(markerLabelRule, /clip-path:inset\(50%\)/);
 
 }
 
@@ -629,6 +648,56 @@ function testAgentTraceDoesNotDependOnLegacyIntentWorkflow() {
   assert.ok(!submitWorkflow.includes('getEffectiveRoute'));
 }
 
+function testWebSearchLiveOutputStaysInsideItsTimelineStep() {
+  const passwordLike = '<script>alert(1)</script>';
+  const html = formatting.intentReasoningHtml({
+    status: 'running',
+    steps: [
+      { id: 'stage-understand', stage: 'understand', status: 'completed', summary: '已完成理解' },
+      {
+        id: 'tool-search',
+        stage: 'execute_capability',
+        status: 'running',
+        capability: 'web_search',
+        label: '联网搜索',
+        toolName: 'search_web',
+        summary: '正在调用能力：联网搜索',
+        liveReasoning: `先核对 ${passwordLike}`,
+        liveText: `实时结果\n${passwordLike}`,
+        liveSourceCount: 2,
+      },
+    ],
+  }).html;
+  assert.ok(!html.includes(passwordLike), 'live search text must be escaped before entering HTML');
+  const dom = new JSDOM('<body>' + html + '</body>');
+  try {
+    const rows = [...dom.window.document.querySelectorAll('.intent-reasoning-step')];
+    assert.strictEqual(rows.length, 2, 'live search output must not add or reorder timeline rows');
+    assert.ok(dom.window.document.querySelector('.intent-reasoning-steps').classList.contains('has-live-output'),
+      'the timeline must expand when a live output row is present');
+    const searchRow = rows[1];
+    assert.ok(searchRow.classList.contains('has-live'), 'a streaming search row must keep its marker aligned with expanded content');
+    const live = searchRow.querySelector('.intent-reasoning-step-live');
+    assert.ok(live, 'live search output must be owned by the web search step');
+    assert.strictEqual(live.querySelector('[data-live-field="reasoning"] .intent-reasoning-live-text').textContent, `先核对 ${passwordLike}`);
+    assert.strictEqual(live.querySelector('[data-live-field="text"] .intent-reasoning-live-text').textContent, `实时结果\n${passwordLike}`);
+    assert.match(live.querySelector('.intent-reasoning-live-sources').textContent, /2 个来源/);
+    assert.strictEqual(dom.window.document.querySelector('.intent-reasoning-progress-text'), null,
+      'search live output must not reuse the understanding narration slot');
+  } finally {
+    dom.window.close();
+  }
+
+  const css = fs.readFileSync(path.join(root, 'styles/calm-theme.css'), 'utf8')
+    .replace(/\s*:\s*/g, ':')
+    .replace(/\s*\{\s*/g, '{')
+    .replace(/\s*;\s*/g, ';');
+  assert.match(css, /\.intent-reasoning-step\.has-live\{[^}]*align-items:start !important/);
+  assert.match(css, /\.intent-reasoning-step-live\{[^}]*grid-column:1 \/ -1/);
+  assert.match(css, /\.intent-reasoning-step\.has-live:first-child::before\{[^}]*top:var\(--intent-reasoning-marker-center\)/);
+  assert.match(css, /\.intent-reasoning-step\.has-live:last-child::before\{[^}]*bottom:calc\(100% - var\(--intent-reasoning-marker-center\)\)/);
+}
+
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
   testWaitingTraceStartsExpandedWithAllDetailsVisible,
@@ -644,4 +713,5 @@ module.exports = [
   testAgentWaitingPanelAutoScrollSkipsShortLists,
   testAgentWaitingPanelEscapesMcpIdentityAndToolText,
   testAgentWaitingStatusesAreClassifiedAsStatusCopy,
+  testWebSearchLiveOutputStaysInsideItsTimelineStep,
 ];

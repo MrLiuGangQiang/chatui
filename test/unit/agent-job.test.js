@@ -1014,14 +1014,14 @@ async function testRunAgentJobPassesContextWindowToResponsesDriver() {
   assert.strictEqual(job.status, 'done');
 }
 
-async function testRunAgentJobWiresGlobalWebSearchCapabilityWithEndpoint() {
+async function testRunAgentJobWiresGlobalWebSearchCapabilityWithServerSearchConfig() {
   const request = makeRequest({
-    model: { chat: 'deepseek-pro' },
+    model: { chat: 'chat-main' },
     capabilities: { webSearch: true, images: false, mcp: { enabled: false } },
   });
   const job = createAgentJob('agentjob-websearch0001', {
     request,
-    baseUrl: 'https://endpoint.example/v1',
+    baseUrl: 'https://chat-endpoint.example/v1',
     apiKey: '',
     extraHeaders: {},
   });
@@ -1030,12 +1030,21 @@ async function testRunAgentJobWiresGlobalWebSearchCapabilityWithEndpoint() {
     async remember() { return true; },
     async forget() { return true; },
   };
+  const serverSearchConfig = {
+    baseUrl: 'https://search.example/v1',
+    apiKey: 'sk-search',
+    model: 'deepseek-pro',
+    enabledByDefault: true,
+    configured: true,
+  };
+  const pluginService = { webSearchConfig: () => ({ ...serverSearchConfig }) };
   const errorLog = { log() {} };
-  let runtimeBaseUrl = '';
+  let runtimeWebSearchConfig = null;
   let runtimeCapability = null;
   let runtimeErrorLog = null;
   let acceptedTools = null;
   await runAgentJob(job, {
+    pluginService,
     webSearchCapability: capability,
     errorLog,
     createDriver: () => fakeDriver(async () => ({
@@ -1043,8 +1052,8 @@ async function testRunAgentJobWiresGlobalWebSearchCapabilityWithEndpoint() {
       functionCalls: [],
       nativeTools: [{ id: 'ws_1', type: 'web_search', phase: 'completed' }],
     })),
-    createRuntime: ({ baseUrl, webSearchCapability, errorLog: runtimeLog }) => {
-      runtimeBaseUrl = baseUrl;
+    createRuntime: ({ webSearchConfig, webSearchCapability, errorLog: runtimeLog }) => {
+      runtimeWebSearchConfig = webSearchConfig;
       runtimeCapability = webSearchCapability;
       runtimeErrorLog = runtimeLog;
       return {
@@ -1055,10 +1064,86 @@ async function testRunAgentJobWiresGlobalWebSearchCapabilityWithEndpoint() {
     },
   });
   assert.strictEqual(job.status, 'done');
-  assert.strictEqual(runtimeBaseUrl, 'https://endpoint.example/v1', 'runtime cache selection must use the request endpoint');
+  assert.deepStrictEqual(runtimeWebSearchConfig, serverSearchConfig,
+    'runtime search must use the admin-configured endpoint, key, and model');
   assert.strictEqual(runtimeCapability, capability, 'the shared Redis capability service must reach the runtime');
   assert.strictEqual(runtimeErrorLog, errorLog, 'candidate search diagnostics must reach the runtime logger');
   assert.deepStrictEqual(acceptedTools, [{ type: 'web_search' }], 'a successful response must confirm the selected search method');
+}
+
+async function testRunAgentJobPublishesLiveSearchTraceBeforeKernelCompletion() {
+  const job = createAgentJob('agentjob-searchlive0001', {
+    request: makeRequest(),
+    baseUrl: 'https://endpoint.example/v1',
+    apiKey: '',
+    extraHeaders: {},
+  });
+  const notifications = [];
+  let sawLiveBeforeReturn = false;
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{
+      id: 'tool-search_1',
+      stage: 'execute_capability',
+      status: 'running',
+      capability: 'web_search',
+      label: '联网搜索',
+      toolName: 'search_web',
+      summary: '正在调用能力：联网搜索',
+      liveText: '实时搜索结果',
+      liveReasoning: '先核对来源。',
+      liveSourceCount: 2,
+    }],
+  };
+
+  await runAgentJob(job, {
+    notifyJob: notified => {
+      notifications.push({
+        status: notified.status,
+        content: notified.data?.choices?.[0]?.message?.content || '',
+        trace: contract.normalizeTrace(notified.agentTrace),
+      });
+    },
+    createDriver: () => ({
+      createSession() { return { close() {} }; },
+      async searchWeb() { throw new Error('unused'); },
+      async searchDeepSeekWeb() { throw new Error('unused'); },
+    }),
+    createRuntime: () => ({
+      listTools: () => ({ functionTools: [], providerTools: [] }),
+      async execute() { throw new Error('unused'); },
+    }),
+    runKernel: async ({ onTrace }) => {
+      onTrace(runningTrace);
+      sawLiveBeforeReturn = notifications.some(item => (
+        item.status === 'running'
+        && item.content === ''
+        && item.trace.steps.some(step => step.liveText === '实时搜索结果' && step.liveReasoning === '先核对来源。' && step.liveSourceCount === 2)
+      ));
+      return {
+        status: 'done',
+        text: '最终回答',
+        reasoning: '',
+        trace: {
+          ...runningTrace,
+          status: 'ready',
+          steps: runningTrace.steps.map(step => ({ ...step, status: 'completed' })),
+        },
+        rounds: 1,
+        toolCalls: 1,
+      };
+    },
+  });
+
+  assert.strictEqual(job.status, 'done');
+  assert.strictEqual(sawLiveBeforeReturn, true, 'live search text must be published to job subscribers before the kernel completes');
+  assert.ok(notifications.length >= 2);
+  assert.strictEqual(notifications[0].content, '', 'search live output must not be inserted into the final answer body');
+  assert.strictEqual(job.agentTrace.steps[0].liveText, '实时搜索结果');
+  assert.strictEqual(job.agentTrace.steps[0].liveReasoning, '先核对来源。');
+  assert.strictEqual(job.agentTrace.steps[0].liveSourceCount, 2);
 }
 
 module.exports = [
@@ -1080,5 +1165,6 @@ module.exports = [
   testRunAgentJobDropsPartialArtifactsOnFailure,
   testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout,
   testRunAgentJobPassesContextWindowToResponsesDriver,
-  testRunAgentJobWiresGlobalWebSearchCapabilityWithEndpoint,
+  testRunAgentJobWiresGlobalWebSearchCapabilityWithServerSearchConfig,
+  testRunAgentJobPublishesLiveSearchTraceBeforeKernelCompletion,
 ];

@@ -2,7 +2,7 @@
   'use strict';
 
   const DEFAULT_BASE_URL = 'https://ingress.lfans.cn/v1';
-  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', agentModel: '', searchModel: '', imageModel: '', imageSize: 'auto', systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
+  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', agentModel: '', imageModel: '', imageSize: 'auto', systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
 
   function createConfigWorkflow(deps = {}) {
     const { state, getElement, localStorage, document, window, setTimeout, renderModelOptions, updateCustomSelect, enhanceConfigSelects, closeAllCustomSelects, saveSessionsMeta, toast, renderSessionModelArea = () => {} } = deps;
@@ -11,6 +11,9 @@
     const sessionStorage = deps.sessionStorage || window?.sessionStorage;
     const isSessionBusy = deps.isSessionBusy || (() => false);
     let backupControlsBound = false;
+    const richText = deps.richText
+      || root?.[Symbol.for('chatui.module-registry.v1')]?.get?.('richText')
+      || (typeof require === 'function' ? require('../../shared/rich-text') : null);
 
     function readJsonStorage(e,t){try{const s=localStorage.getItem(e);return s?JSON.parse(s):t}catch{try{localStorage.removeItem(e)}catch{}return t}}
 
@@ -39,49 +42,386 @@
         if(recommendation&&"object"==typeof recommendation&&!Array.isArray(recommendation)){
           root?.ChatUIApp?.appContext?.getWorkflowModule?.("modelRecommendationUi")?.applyModelRecommendation?.(document,recommendation);
         }
+        const webSearch=payload?.config?.webSearch;
+        if(webSearch&&"object"==typeof webSearch&&!Array.isArray(webSearch)){
+          const normalized={configured:webSearch.configured!==false,enabledByDefault:webSearch.enabledByDefault!==false};
+          state.webSearch=normalized;
+          root?.[Symbol.for("chatui.module-registry.v1")]?.get?.("pluginService")?.applyWebSearchPolicy?.(normalized);
+        }
       } catch {}
+    }
+
+
+    const PROMPT_FORMAT = 'rich-html-v1';
+    const PROMPT_MAX_HTML_LENGTH = 32000;
+    const PROMPT_LABELS = Object.freeze({ systemPrompt: '默认提示词', imageStylePrompt: '生图样式提示词' });
+    const PROMPT_COMMANDS = new Set(['bold', 'italic', 'underline', 'strikeThrough', 'insertUnorderedList', 'insertOrderedList', 'removeFormat']);
+    let promptEditorsBound = false;
+    let activePromptFullscreen = null;
+
+    function escapePromptText(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function plainTextToRichHtml(value) {
+      const normalized = String(value ?? '').replace(/\r\n?/g, '\n');
+      if (!normalized.trim()) return '';
+      return `<p>${normalized.split('\n').map(escapePromptText).join('<br>')}</p>`;
+    }
+
+    function sanitizePromptHtml(value) {
+      const source = String(value ?? '');
+      if (!source.trim()) return '';
+      if (typeof richText?.sanitizeRichText === 'function') {
+        return richText.sanitizeRichText(source, { maxLength: PROMPT_MAX_HTML_LENGTH });
+      }
+      return plainTextToRichHtml(source);
+    }
+
+    function promptHtmlToPlainText(value) {
+      const source = String(value ?? '');
+      if (!source.trim()) return '';
+      if (typeof richText?.richTextToPlainText === 'function') {
+        return richText.richTextToPlainText(source).trim();
+      }
+      return source.replace(/<[^>]*>/g, '').trim();
+    }
+
+    function storedPromptToEditorHtml(value, storedAsRichHtml) {
+      const source = String(value ?? '');
+      if (!source.trim()) return '';
+      return sanitizePromptHtml(storedAsRichHtml ? source : plainTextToRichHtml(source));
+    }
+
+    function isPromptFieldId(id) {
+      return Object.prototype.hasOwnProperty.call(PROMPT_LABELS, id);
+    }
+
+    function getPromptField(id) {
+      if (!isPromptFieldId(id)) return null;
+      const editor = getElement?.(`${id}Editor`);
+      return editor?.closest?.('[data-prompt-editor]')
+        || document?.querySelector?.(`.config-prompt-field[data-prompt-editor="${id}"]`)
+        || null;
+    }
+
+    function getPromptEditor(id) {
+      if (!isPromptFieldId(id)) return null;
+      return getElement?.(`${id}Editor`) || document?.querySelector?.(`#${id}Editor`) || null;
+    }
+
+    function promptIdFromElement(element) {
+      const field = element?.closest?.('[data-prompt-editor]');
+      const id = field?.getAttribute?.('data-prompt-editor') || field?.dataset?.promptEditor || '';
+      return isPromptFieldId(id) ? id : '';
+    }
+
+    function setPromptEditorValue(id, html) {
+      const safeHtml = sanitizePromptHtml(html);
+      const editor = getPromptEditor(id);
+      if (editor) editor.innerHTML = safeHtml;
+      const source = getElement?.(id);
+      if (source) source.value = promptHtmlToPlainText(safeHtml);
+    }
+
+    function syncPromptSourceFromEditor(id) {
+      const editor = getPromptEditor(id);
+      const source = getElement?.(id);
+      if (!editor || !source) return;
+      source.value = promptHtmlToPlainText(sanitizePromptHtml(editor.innerHTML || ''));
+    }
+
+    function readPromptStorageHtml(id) {
+      const editor = getPromptEditor(id);
+      if (editor) return sanitizePromptHtml(editor.innerHTML || '');
+      const source = getElement?.(id);
+      return sanitizePromptHtml(plainTextToRichHtml(source?.value || ''));
+    }
+
+    function readPromptPlainText(id, stored, storedAsRichHtml) {
+      const editor = getPromptEditor(id);
+      if (editor) return promptHtmlToPlainText(sanitizePromptHtml(editor.innerHTML || ''));
+      const source = getElement?.(id);
+      if (source) return String(source.value || '').trim();
+      const storedValue = String(stored?.[id] || '').trim();
+      if (!storedValue) return '';
+      return storedAsRichHtml ? promptHtmlToPlainText(sanitizePromptHtml(storedValue)) : storedValue;
+    }
+
+    function focusPromptEditor(editor, moveToEnd = false) {
+      if (!editor) return;
+      try { editor.focus({ preventScroll: true }); } catch { try { editor.focus?.(); } catch {} }
+      if (!moveToEnd) return;
+      try {
+        const selection = window?.getSelection?.() || document?.getSelection?.();
+        if (!selection || typeof document?.createRange !== 'function') return;
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        selection.removeAllRanges?.();
+        selection.addRange?.(range);
+      } catch {}
+    }
+
+    function applyPromptCommand(id, command) {
+      if (!isPromptFieldId(id) || !PROMPT_COMMANDS.has(command)) return;
+      const editor = getPromptEditor(id);
+      if (!editor) return;
+      if (document?.activeElement !== editor) focusPromptEditor(editor);
+      if (typeof document?.execCommand !== 'function') return;
+      try { document.execCommand('styleWithCSS', false, false); } catch {}
+      if (command === 'removeFormat') {
+        for (const listCommand of ['insertUnorderedList', 'insertOrderedList']) {
+          try {
+            if (document.queryCommandState?.(listCommand)) document.execCommand(listCommand, false, null);
+          } catch {}
+        }
+      }
+      try { document.execCommand(command, false, null); } catch {}
+      syncPromptSourceFromEditor(id);
+    }
+
+    function insertPromptHtml(editor, safeHtml) {
+      if (!editor || !safeHtml) return;
+      if (typeof document?.execCommand === 'function') {
+        try { if (document.execCommand('insertHTML', false, safeHtml)) return; } catch {}
+      }
+      try {
+        const template = document?.createElement?.('template');
+        if (template && typeof template.content !== 'undefined') {
+          template.innerHTML = safeHtml;
+          const selection = window?.getSelection?.() || document?.getSelection?.();
+          if (selection?.rangeCount) {
+            const range = selection.getRangeAt(0);
+            if (editor.contains(range.commonAncestorContainer)) {
+              range.deleteContents();
+              range.insertNode(template.content);
+              return;
+            }
+          }
+          editor.appendChild(template.content);
+          return;
+        }
+      } catch {}
+      editor.appendChild(document.createTextNode(promptHtmlToPlainText(safeHtml)));
+    }
+
+    function insertPromptPlainText(editor, text) {
+      if (!editor || !text) return;
+      if (typeof document?.execCommand === 'function') {
+        try { if (document.execCommand('insertText', false, text)) return; } catch {}
+      }
+      const node = document.createTextNode(text);
+      const selection = window?.getSelection?.() || document?.getSelection?.();
+      if (selection?.rangeCount) {
+        try {
+          const range = selection.getRangeAt(0);
+          if (editor.contains(range.commonAncestorContainer)) {
+            range.deleteContents();
+            range.insertNode(node);
+            range.setStartAfter(node);
+            range.collapse(true);
+            selection.removeAllRanges?.();
+            selection.addRange?.(range);
+            return;
+          }
+        } catch {}
+      }
+      editor.appendChild(node);
+    }
+
+    function updatePromptFullscreenButton(field, id, active) {
+      const button = field?.querySelector?.('[data-prompt-fullscreen]');
+      if (!button) return;
+      const label = PROMPT_LABELS[id] || '提示词';
+      button.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+      button.setAttribute?.('aria-label', active ? `退出全屏编辑${label}` : `全屏编辑${label}`);
+      button.setAttribute?.('title', active ? '退出全屏（Esc）' : '全屏编辑');
+    }
+
+    function enterPromptFullscreen(id) {
+      const field = getPromptField(id);
+      const body = document?.body;
+      if (!field || !body || typeof body.appendChild !== 'function') return;
+      if (activePromptFullscreen?.field === field) return;
+      if (activePromptFullscreen) exitPromptFullscreen({ restoreFocus: false });
+      const editor = getPromptEditor(id);
+      const scrollTop = editor?.scrollTop;
+      const parent = field.parentNode;
+      const nextSibling = field.nextSibling;
+      body.appendChild(field);
+      field.classList?.add('is-fullscreen');
+      field.setAttribute?.('role', 'dialog');
+      field.setAttribute?.('aria-modal', 'true');
+      field.setAttribute?.('aria-label', `全屏编辑${PROMPT_LABELS[id] || '提示词'}`);
+      body.classList?.add('config-prompt-fullscreen-open');
+      activePromptFullscreen = { id, field, parent, nextSibling };
+      updatePromptFullscreenButton(field, id, true);
+      focusPromptEditor(editor, true);
+      if (editor && Number.isFinite(scrollTop)) editor.scrollTop = scrollTop;
+    }
+
+    function restorePromptField(field, id, parent, nextSibling) {
+      if (!field) return;
+      const fallbackParent = document?.querySelector?.('.prompt-config-layout');
+      const targetParent = parent && parent.isConnected !== false && typeof parent.insertBefore === 'function'
+        ? parent
+        : fallbackParent;
+      if (!targetParent) return;
+      if (nextSibling && nextSibling.parentNode === targetParent && typeof targetParent.insertBefore === 'function') {
+        targetParent.insertBefore(field, nextSibling);
+      } else {
+        targetParent.appendChild(field);
+      }
+      return targetParent;
+    }
+
+    function exitPromptFullscreen({ restoreFocus = true } = {}) {
+      const state = activePromptFullscreen;
+      const field = state?.field || document?.querySelector?.('.config-prompt-field.is-fullscreen');
+      if (!field) {
+        activePromptFullscreen = null;
+        document?.body?.classList?.remove?.('config-prompt-fullscreen-open');
+        return false;
+      }
+      const id = state?.id || promptIdFromElement(field) || 'systemPrompt';
+      field.classList?.remove('is-fullscreen');
+      field.removeAttribute?.('role');
+      field.removeAttribute?.('aria-modal');
+      field.removeAttribute?.('aria-label');
+      document?.body?.classList?.remove?.('config-prompt-fullscreen-open');
+      restorePromptField(field, id, state?.parent || null, state?.nextSibling || null);
+      activePromptFullscreen = null;
+      updatePromptFullscreenButton(field, id, false);
+      if (restoreFocus) {
+        const button = field.querySelector?.('[data-prompt-fullscreen]');
+        try { button?.focus?.({ preventScroll: true }); } catch { try { button?.focus?.(); } catch {} }
+      }
+      return true;
+    }
+
+    function togglePromptFullscreen(id) {
+      if (!isPromptFieldId(id)) return;
+      if (activePromptFullscreen?.id === id) exitPromptFullscreen();
+      else enterPromptFullscreen(id);
+    }
+
+    function handlePromptClick(event) {
+      const commandButton = event.target?.closest?.('[data-prompt-command]');
+      if (commandButton) {
+        const id = promptIdFromElement(commandButton);
+        if (!id) return;
+        event.preventDefault?.();
+        applyPromptCommand(id, String(commandButton.getAttribute?.('data-prompt-command') || ''));
+        return;
+      }
+      const fullscreenButton = event.target?.closest?.('[data-prompt-fullscreen]');
+      if (!fullscreenButton) return;
+      const id = String(fullscreenButton.getAttribute?.('data-prompt-fullscreen') || '');
+      if (!isPromptFieldId(id)) return;
+      event.preventDefault?.();
+      togglePromptFullscreen(id);
+    }
+
+    function handlePromptMouseDown(event) {
+      if (event.target?.closest?.('[data-prompt-command]')) event.preventDefault?.();
+    }
+
+    function handlePromptInput(event) {
+      const editor = event.target?.closest?.('.config-rich-content');
+      const id = editor ? promptIdFromElement(editor) : '';
+      if (id) syncPromptSourceFromEditor(id);
+    }
+
+    function handlePromptPaste(event) {
+      const editor = event.target?.closest?.('.config-rich-content');
+      const id = editor ? promptIdFromElement(editor) : '';
+      if (!editor || !id) return;
+      const clipboard = event.clipboardData;
+      if (!clipboard || typeof clipboard.getData !== 'function') return;
+      const html = String(clipboard.getData('text/html') || '');
+      const text = String(clipboard.getData('text/plain') || '');
+      if (!html && !text) return;
+      event.preventDefault?.();
+      if (html) {
+        const safeHtml = sanitizePromptHtml(html);
+        if (safeHtml) {
+          insertPromptHtml(editor, safeHtml);
+          syncPromptSourceFromEditor(id);
+          return;
+        }
+      }
+      const normalizedText = text.replace(/\r\n?/g, '\n');
+      if (normalizedText) {
+        insertPromptPlainText(editor, normalizedText);
+        syncPromptSourceFromEditor(id);
+      }
+    }
+
+    function handlePromptKeydownCapture(event) {
+      if (event.key !== 'Escape') return;
+      const field = activePromptFullscreen?.field || document?.querySelector?.('.config-prompt-field.is-fullscreen');
+      if (!field) return;
+      event.preventDefault?.();
+      event.stopImmediatePropagation?.();
+      event.stopPropagation?.();
+      exitPromptFullscreen();
+    }
+
+    function bindPromptEditors() {
+      if (promptEditorsBound || typeof document?.addEventListener !== 'function') return;
+      promptEditorsBound = true;
+      document.addEventListener('click', handlePromptClick);
+      document.addEventListener('mousedown', handlePromptMouseDown);
+      document.addEventListener('input', handlePromptInput);
+      document.addEventListener('paste', handlePromptPaste);
+      document.addEventListener('keydown', handlePromptKeydownCapture, true);
     }
 
     function loadConfig(){
       const stored=readJsonStorage(CONFIG_KEY,readJsonStorage("openapi-chat-image-config",{}));
       const hadLegacyRouteModel=Object.prototype.hasOwnProperty.call(stored,"routeModel");
+      const hadLegacySearchModel=Object.prototype.hasOwnProperty.call(stored,"searchModel");
+      const storedPromptsAsRichHtml=stored.promptFormat===PROMPT_FORMAT;
       delete stored.routeModel;
+      delete stored.searchModel;
       const legacyApiKey=String(stored.apiKey||"");
       const persistedApiKey=readPersistedApiKey()||readLegacySessionApiKey();
       if(legacyApiKey)delete stored.apiKey;
       const config={...defaults,...stored,apiKey:persistedApiKey||legacyApiKey};
       if(config.apiKey&&!readPersistedApiKey())writePersistedApiKey(config.apiKey);
-      const baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt");
+      const baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),sizeEl=getElement("imageSize");
       if(baseEl){baseEl.value=config.baseUrl||defaults.baseUrl;baseEl.readOnly=!1}
-      if(apiEl)apiEl.value=config.apiKey||"";
+      if(apiEl){apiEl.value=config.apiKey||"";apiEl.removeAttribute?.("aria-invalid")}
       if(sizeEl){sizeEl.value=config.imageSize||defaults.imageSize;updateCustomSelect(sizeEl)}
-      if(systemEl)systemEl.value=config.systemPrompt||"";
-      if(styleEl)styleEl.value=config.imageStylePrompt||"";
+      setPromptEditorValue("systemPrompt",storedPromptToEditorHtml(config.systemPrompt,storedPromptsAsRichHtml));
+      setPromptEditorValue("imageStylePrompt",storedPromptToEditorHtml(config.imageStylePrompt,storedPromptsAsRichHtml));
       state.models=Array.isArray(config.models)?config.models:[];
       state.modelMeta=normalizeModelMeta(state.models,config.modelMeta||{});
-      const availableModels=new Set(state.models),chatModel=availableModels.has(config.chatModel)?config.chatModel:"",imageModel=availableModels.has(config.imageModel)?config.imageModel:"",storedAgentModel=String(config.agentModel||"").trim(),agentModel=availableModels.has(storedAgentModel)?storedAgentModel:"",storedSearchModel=String(config.searchModel||"").trim(),searchModel=availableModels.has(storedSearchModel)?storedSearchModel:"";
+      const availableModels=new Set(state.models),chatModel=availableModels.has(config.chatModel)?config.chatModel:"",imageModel=availableModels.has(config.imageModel)?config.imageModel:"",storedAgentModel=String(config.agentModel||"").trim(),agentModel=availableModels.has(storedAgentModel)?storedAgentModel:"";
       renderModelOptions(chatModel,imageModel);
       const agentEl=getElement("agentModel");
       if(agentEl){agentEl.value=agentModel;updateCustomSelect(agentEl)}
-      const searchEl=getElement("searchModel");
-      if(searchEl){searchEl.value=searchModel;updateCustomSelect(searchEl)}
-      if(legacyApiKey||hadLegacyRouteModel||config.chatModel!==chatModel||config.imageModel!==imageModel||storedAgentModel!==agentModel||storedSearchModel!==searchModel)saveConfig(!0);
+      if(legacyApiKey||hadLegacyRouteModel||hadLegacySearchModel||config.chatModel!==chatModel||config.imageModel!==imageModel||storedAgentModel!==agentModel)saveConfig(!0,{skipApiKeyValidation:!0});
       void loadPublicContext()
     }
 
     function getConfig(){
-      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),agentEl=getElement("agentModel"),searchEl=getElement("searchModel"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize"),systemEl=getElement("systemPrompt"),styleEl=getElement("imageStylePrompt");
+      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),agentEl=getElement("agentModel"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize");
+      const storedPromptsAsRichHtml=stored.promptFormat===PROMPT_FORMAT;
       const storedModels=Array.isArray(stored.models)?stored.models:[],models=Array.isArray(state.models)&&state.models.length?state.models:storedModels,context=state.publicContext&&"object"==typeof state.publicContext?state.publicContext:stored.context&&"object"==typeof stored.context?stored.context:{};
       return{
         baseUrl:(baseEl?.value.trim()||DEFAULT_BASE_URL).replace(/\/+$/, ""),
         apiKey:String(apiEl?apiEl.value:readPersistedApiKey()||"").trim(),
         chatModel:String(chatEl?chatEl.value:stored.chatModel||"").trim(),
         agentModel:String(agentEl?agentEl.value:stored.agentModel||"").trim(),
-        searchModel:String(searchEl?searchEl.value:stored.searchModel||"").trim(),
         imageModel:String(imageEl?imageEl.value:stored.imageModel||"").trim(),
         imageSize:String(sizeEl?sizeEl.value:stored.imageSize||defaults.imageSize).trim()||defaults.imageSize,
-        systemPrompt:String(systemEl?systemEl.value:stored.systemPrompt||"").trim(),
-        imageStylePrompt:String(styleEl?styleEl.value:stored.imageStylePrompt||"").trim(),
+        systemPrompt:readPromptPlainText("systemPrompt",stored,storedPromptsAsRichHtml),
+        imageStylePrompt:readPromptPlainText("imageStylePrompt",stored,storedPromptsAsRichHtml),
         models,
         context,
       }
@@ -93,26 +433,38 @@
 
     function restoreSavedModel(id,saved={}){const element=getElement(id);if(!element)return;element.value=String(saved[id]||"");updateCustomSelect(element)}
 
-    function saveConfig(e=!1){
+    function saveConfig(e=!1,options={}){
+      const previous=readJsonStorage(CONFIG_KEY,{}),config=getConfig(),chatModelChanged=String(previous.chatModel||"").trim()!==config.chatModel,agentModelChanged=String(previous.agentModel||"").trim()!==config.agentModel,apiKeyEl=getElement("apiKey");
+      if(!options?.skipApiKeyValidation&&!config.apiKey){
+        apiKeyEl?.setAttribute?.("aria-invalid","true");
+        try{apiKeyEl?.focus?.({preventScroll:!0})}catch{try{apiKeyEl?.focus?.()}catch{}}
+        toast?.("请填写 API Key");
+        return!1
+      }
       cleanupLegacyConfigCache();
-      const previous=readJsonStorage(CONFIG_KEY,{}),config=getConfig(),chatModelChanged=String(previous.chatModel||"").trim()!==config.chatModel,agentModelChanged=String(previous.agentModel||"").trim()!==config.agentModel,searchModelChanged=String(previous.searchModel||"").trim()!==config.searchModel;
-      if((chatModelChanged||agentModelChanged||searchModelChanged)&&hasBusySession()){
+      apiKeyEl?.removeAttribute?.("aria-invalid");
+      if((chatModelChanged||agentModelChanged)&&hasBusySession()){
         restoreSavedModel("chatModel",previous);
         restoreSavedModel("agentModel",previous);
-        restoreSavedModel("searchModel",previous);
-        toast?.(searchModelChanged&&!agentModelChanged&&!chatModelChanged?"任务进行中，请停止或等待所有任务完成后再切换搜索模型":agentModelChanged&&!chatModelChanged?"任务进行中，请停止或等待所有任务完成后再切换 Agent 模型":"任务进行中，请停止或等待所有任务完成后再切换聊天模型");
+        toast?.(agentModelChanged&&!chatModelChanged?"任务进行中，请停止或等待所有任务完成后再切换 Agent 模型":"任务进行中，请停止或等待所有任务完成后再切换聊天模型");
         return!1
       }
       writePersistedApiKey(config.apiKey);
+      const storedPrompts={
+        systemPrompt:readPromptStorageHtml("systemPrompt"),
+        imageStylePrompt:readPromptStorageHtml("imageStylePrompt"),
+      };
+      syncPromptSourceFromEditor("systemPrompt");
+      syncPromptSourceFromEditor("imageStylePrompt");
       localStorage.setItem(CONFIG_KEY,JSON.stringify({
         baseUrl:config.baseUrl,
         chatModel:config.chatModel,
         agentModel:config.agentModel,
-        searchModel:config.searchModel,
         imageModel:config.imageModel,
         imageSize:config.imageSize,
-        systemPrompt:config.systemPrompt,
-        imageStylePrompt:config.imageStylePrompt,
+        systemPrompt:storedPrompts.systemPrompt,
+        imageStylePrompt:storedPrompts.imageStylePrompt,
+        promptFormat:PROMPT_FORMAT,
         models:Array.isArray(state.models)?state.models:[],
         modelMeta:state.modelMeta||{},
       }));
@@ -121,9 +473,22 @@
       return!0
     }
 
-    function openConfigModal(){document.body.classList.add("modal-open"),getElement("configModal").classList.add("show"),getElement("configModal").setAttribute("aria-hidden","false"),window.setTimeout.call(window,()=>getElement("apiKey")?.focus(),0)}
+    function openConfigModal(){
+      if(activePromptFullscreen)exitPromptFullscreen({restoreFocus:false});
+      document.body.classList.add("modal-open");
+      getElement("configModal").classList.add("show");
+      getElement("configModal").setAttribute("aria-hidden","false");
+      window.setTimeout.call(window,()=>getElement("apiKey")?.focus(),0);
+    }
 
-    function closeConfigModal(){const e=getElement("configModal"),t=document?.activeElement;if(t&&e?.contains?.(t)){const e=getElement("sidebarConfigBtn")||getElement("railConfigBtn")||getElement("prompt");e&&!e.disabled?e.focus?.({preventScroll:!0}):t.blur?.()}document.body.classList.remove("modal-open"),e?.classList.remove("show"),e?.setAttribute("aria-hidden","true")}
+    function closeConfigModal(){
+      if(activePromptFullscreen)exitPromptFullscreen({restoreFocus:false});
+      const e=getElement("configModal"),t=document?.activeElement;
+      if(t&&e?.contains?.(t)){const e=getElement("sidebarConfigBtn")||getElement("railConfigBtn")||getElement("prompt");e&&!e.disabled?e.focus?.({preventScroll:!0}):t.blur?.()}
+      document.body.classList.remove("modal-open");
+      e?.classList.remove("show");
+      e?.setAttribute("aria-hidden","true");
+    }
 
     function bindBackupControls(){
       if(backupControlsBound)return;
@@ -139,6 +504,7 @@
       fileInput.addEventListener("change",async event=>{try{showStatus("正在读取备份…","pending");const restored=await backup.importBackupFile(event.target?.files?.[0]);if(!restored)showStatus("已取消导入","neutral")}catch(error){reportError(error)}finally{event.target.value=""}});
     }
 
+    bindPromptEditors();
     setTimeout?.(bindBackupControls,0);
 
     return Object.freeze({ readJsonStorage, normalizeModelMeta, setApiKeyVisible, toggleApiKeyVisibility, copyConfigField, readPersistedApiKey, writePersistedApiKey, loadPublicContext, loadConfig, getConfig, cleanupLegacyConfigCache, saveConfig, openConfigModal, closeConfigModal });

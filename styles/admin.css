@@ -2841,6 +2841,36 @@ body.admin-drawer-open {
   to { transform: rotate(360deg); }
 }
 
+/* Server-side web search configuration */
+.admin-web-search-view {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+}
+
+.admin-web-search-form {
+  margin-top: 0;
+}
+
+.admin-web-search-body {
+  gap: 18px;
+  padding: 20px 24px 24px;
+}
+
+.admin-web-search-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.admin-web-search-body .admin-field {
+  gap: 7px;
+}
+
+.admin-web-search-body .admin-field-hint {
+  font-size: 11.5px;
+}
+
+
 /* Responsive layout */
 @media (min-width: 1001px) and (max-width: 1180px) {
   .admin-sidebar {

@@ -80,6 +80,17 @@
     }, fetchImpl);
   }
 
+  function getWebSearchConfig(fetchImpl) {
+    return requestJson('/api/admin/web-search', { method: 'GET' }, fetchImpl);
+  }
+
+  function saveWebSearchConfig(config, fetchImpl) {
+    return requestJson('/api/admin/web-search', {
+      method: 'PUT',
+      body: JSON.stringify(config && typeof config === 'object' ? config : {}),
+    }, fetchImpl);
+  }
+
   const api = Object.freeze({
     getSession,
     register,
@@ -88,6 +99,8 @@
     listMcpServers,
     saveMcpServers,
     testMcpServer,
+    getWebSearchConfig,
+    saveWebSearchConfig,
   });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root?.[Symbol.for('chatui.module-registry.v1')]?.get?.('moduleRegistry')?.register('adminService', api);

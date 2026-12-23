@@ -91,15 +91,63 @@
     return normalized;
   }
 
-  function webSearchEnabled(storage = root?.localStorage) {
+  let webSearchServerPolicy = null;
+
+  function normalizeWebSearchPolicy(value = {}) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    return Object.freeze({
+      configured: value.configured !== false,
+      enabledByDefault: value.enabledByDefault !== false,
+    });
+  }
+
+  function applyWebSearchPolicy(value = {}) {
+    const normalized = normalizeWebSearchPolicy(value);
+    if (!normalized) return null;
+    webSearchServerPolicy = normalized;
+    return { ...normalized };
+  }
+
+  function readWebSearchPreference(storage) {
     let raw;
-    try { raw = storage?.getItem?.(WEB_SEARCH_ENABLED_KEY); } catch { return true; }
-    if (raw === null || raw === undefined || raw === '') return true;
+    try { raw = storage?.getItem?.(WEB_SEARCH_ENABLED_KEY); } catch { return null; }
+    if (raw === null || raw === undefined || raw === '') return null;
     let value = raw;
     try { value = JSON.parse(raw); } catch {}
     if (value === false || value === 0) return false;
-    if (typeof value === 'string' && /^(?:false|0|off|disabled)$/i.test(value.trim())) return false;
-    return true;
+    if (value === true || value === 1) return true;
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (/^(?:false|0|off|disabled)$/.test(normalized)) return false;
+      if (/^(?:true|1|on|enabled)$/.test(normalized)) return true;
+    }
+    return null;
+  }
+
+  function webSearchState(storage = root?.localStorage, policy = null) {
+    const effectivePolicy = normalizeWebSearchPolicy(policy)
+      || webSearchServerPolicy
+      || { configured: true, enabledByDefault: true };
+    const explicit = readWebSearchPreference(storage);
+    if (!effectivePolicy.configured) {
+      return Object.freeze({
+        configured: false,
+        enabled: false,
+        enabledByDefault: effectivePolicy.enabledByDefault,
+        source: 'unconfigured',
+      });
+    }
+    const enabled = explicit !== null ? explicit : effectivePolicy.enabledByDefault !== false;
+    return Object.freeze({
+      configured: true,
+      enabled,
+      enabledByDefault: effectivePolicy.enabledByDefault,
+      source: explicit !== null ? 'user' : 'server-default',
+    });
+  }
+
+  function webSearchEnabled(storage = root?.localStorage, policy = null) {
+    return webSearchState(storage, policy).enabled;
   }
 
   function saveWebSearchEnabled(enabled, storage = root?.localStorage) {
@@ -305,6 +353,8 @@
     ENABLED_PLUGINS_KEY,
     CLIENT_TOKENS_KEY,
     WEB_SEARCH_ENABLED_KEY,
+    applyWebSearchPolicy,
+    webSearchState,
     webSearchEnabled,
     saveWebSearchEnabled,
     enabledPluginIds,

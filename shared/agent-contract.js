@@ -38,6 +38,7 @@
   const AGENT_MAX_MESSAGES = 512;
   const AGENT_MAX_EVENT_TEXT = 240;
   const AGENT_MAX_TRACE_PROGRESS_TEXT = 16 * 1024;
+  const AGENT_MAX_TRACE_STREAM_TEXT = 64 * 1024;
   // The Responses driver bounds each upstream response to 8 MiB. The event
   // delta cap must not be smaller, otherwise a complete non-streaming text
   // block would be silently truncated before reaching the Job state.
@@ -108,6 +109,13 @@
   function stringValue(value = '', limit = 0) {
     const text = String(value ?? '').trim();
     return limit > 0 ? text.slice(0, limit) : text;
+  }
+
+  function clipTraceStreamText(value = '') {
+    const raw = String(value ?? '');
+    return raw.length > AGENT_MAX_TRACE_STREAM_TEXT
+      ? raw.slice(-AGENT_MAX_TRACE_STREAM_TEXT)
+      : raw;
   }
 
   function createHistoryResourceMarker(resourceId = '') {
@@ -275,11 +283,6 @@
 
   function webSearchProviderTools(model = '') {
     return webSearchProviderToolCandidates(model)[0].tools;
-  }
-
-  function searchModelFor(request = {}) {
-    const model = isPlainObject(request?.model) ? request.model : {};
-    return stringValue(model.search) || stringValue(model.agent) || stringValue(model.chat);
   }
 
   function responsesToolsByteLength(functionTools = [], providerTools = []) {
@@ -523,9 +526,8 @@
     };
     const chatModel = readModelField('chat');
     const explicitAgentModel = readModelField('agent');
-    const searchModel = readModelField('search');
     const imageModel = readModelField('image');
-    if (chatModel === null || explicitAgentModel === null || searchModel === null || imageModel === null) return null;
+    if (chatModel === null || explicitAgentModel === null || imageModel === null) return null;
     const agentModel = explicitAgentModel || chatModel;
     if (!agentModel) return null;
     if (!Array.isArray(value.messages) || !value.messages.length || value.messages.length > AGENT_MAX_MESSAGES) return null;
@@ -556,7 +558,6 @@
       model: Object.freeze({
         ...(chatModel ? { chat: chatModel } : {}),
         ...(explicitAgentModel || agentModel !== chatModel ? { agent: agentModel } : {}),
-        ...(searchModel ? { search: searchModel } : {}),
         ...(imageModel ? { image: imageModel } : {}),
       }),
       messages: Object.freeze(messages.map(message => Object.freeze(message))),
@@ -652,6 +653,12 @@
     const evidence = Array.isArray(step.evidence)
       ? step.evidence.map(item => stringValue(item, 120)).filter(Boolean).slice(0, 8)
       : [];
+    const liveText = typeof step.liveText === 'string' ? clipTraceStreamText(step.liveText) : '';
+    const liveReasoning = typeof step.liveReasoning === 'string' ? clipTraceStreamText(step.liveReasoning) : '';
+    const rawLiveSourceCount = Number(step.liveSourceCount);
+    const liveSourceCount = Number.isFinite(rawLiveSourceCount) && rawLiveSourceCount > 0
+      ? Math.min(100000, Math.floor(rawLiveSourceCount))
+      : 0;
     return {
       ...(stringValue(step.id, 64) ? { id: stringValue(step.id, 64) } : {}),
       stage: AGENT_STAGE_KEYS.includes(stage) ? stage : '',
@@ -663,6 +670,9 @@
       ...(toolName ? { toolName } : {}),
       ...(decision ? { decision } : {}),
       ...(evidence.length ? { evidence } : {}),
+      ...(liveText ? { liveText } : {}),
+      ...(liveReasoning ? { liveReasoning } : {}),
+      ...(liveSourceCount ? { liveSourceCount } : {}),
     };
   }
 
@@ -745,6 +755,7 @@
     AGENT_MAX_MESSAGES,
     AGENT_MAX_EVENT_TEXT,
     AGENT_MAX_TRACE_PROGRESS_TEXT,
+    AGENT_MAX_TRACE_STREAM_TEXT,
     AGENT_MAX_MODEL_RESPONSE_BYTES,
     AGENT_MAX_EVENT_DELTA,
     HISTORY_RESOURCE_MARKER_PREFIX,
@@ -775,7 +786,6 @@
     webSearchMethodForTools,
     webSearchProviderTools,
     webSearchProviderToolCandidates,
-    searchModelFor,
     normalizeReasoningOptions,
     normalizeAgentRunRequest,
     assertAgentRunRequest,

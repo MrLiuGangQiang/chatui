@@ -1470,8 +1470,7 @@ function normalizeDeepSeekWebChatResponse(data = {}, { offeredWebSearch = false 
     for (let callIndex = 0; callIndex < calls.length; callIndex += 1) {
       const call = calls[callIndex];
       if (!isPlainObject(call) || !contract.isDeepSeekWebProviderType(call.type)) continue;
-      const status = stringValue(call.status).toLowerCase();
-      const phase = status === 'completed' ? 'completed' : status === 'failed' ? 'failed' : 'running';
+      const phase = deepSeekWebCallPhase(call) || 'running';
       nativeTools.push({
         id: stringValue(call.id) || `srvtoolu_ds_${stepIndex}_${callIndex}`,
         type: 'web_search',
@@ -1482,11 +1481,7 @@ function normalizeDeepSeekWebChatResponse(data = {}, { offeredWebSearch = false 
   }
   mergeSources(sources, extractResponsesSources(message.annotations));
 
-  const serverToolUse = isPlainObject(data.usage?.server_tool_use) ? data.usage.server_tool_use : {};
-  const searchCount = Number(serverToolUse.tool_search ?? serverToolUse.web_search_requests ?? 0);
-  const fetchCount = Number(serverToolUse.tool_fetch ?? serverToolUse.web_fetch_requests ?? 0);
-  const toolUseCount = (Number.isFinite(searchCount) ? Math.max(0, searchCount) : 0)
-    + (Number.isFinite(fetchCount) ? Math.max(0, fetchCount) : 0);
+  const toolUseCount = deepSeekServerToolUseCount(data.usage);
   let searchCompleted = nativeTools.some(tool => tool.phase === 'completed');
   if (!searchCompleted && toolUseCount > 0) {
     nativeTools.push({ id: 'srvtoolu_ds_usage', type: 'web_search', phase: 'completed' });
@@ -1511,6 +1506,260 @@ function normalizeDeepSeekWebChatResponse(data = {}, { offeredWebSearch = false 
     streamedText: false,
     streamedReasoning: false,
   };
+}
+
+function deepSeekWebCallPhase(call = {}, eventType = '') {
+  if (!isPlainObject(call)) return '';
+  const status = stringValue(call.status).toLowerCase();
+  if (['completed', 'complete', 'succeeded'].includes(status)) return 'completed';
+  if (['failed', 'error', 'cancelled', 'canceled', 'incomplete'].includes(status) || call.error) return 'failed';
+  if (eventType === 'call_completed') return 'completed';
+  if (eventType === 'call_started') return 'running';
+  if (['in_progress', 'running', 'searching', 'started', 'pending'].includes(status)) return 'running';
+  return '';
+}
+
+function deepSeekServerToolUseCount(usage = {}) {
+  const serverToolUse = isPlainObject(usage?.server_tool_use) ? usage.server_tool_use : {};
+  const searchCount = Number(serverToolUse.tool_search ?? serverToolUse.web_search_requests ?? 0);
+  const fetchCount = Number(serverToolUse.tool_fetch ?? serverToolUse.web_fetch_requests ?? 0);
+  return (Number.isFinite(searchCount) ? Math.max(0, searchCount) : 0)
+    + (Number.isFinite(fetchCount) ? Math.max(0, fetchCount) : 0);
+}
+
+function createDeepSeekWebStreamAccumulator({
+  onTextDelta = () => {},
+  onReasoningDelta = () => {},
+  onNativeTool = () => {},
+  onSources = () => {},
+  offeredWebSearch = false,
+} = {}) {
+  const state = {
+    text: '',
+    reasoning: '',
+    streamedText: false,
+    streamedReasoning: false,
+    nativeTools: new Map(),
+    nativeToolOrder: [],
+    sources: [],
+    usage: {},
+    finishReason: '',
+    sawDone: false,
+  };
+
+  const addSources = values => {
+    const before = state.sources.length;
+    mergeSources(state.sources, values);
+    if (state.sources.length === before) return;
+    const added = state.sources.slice(before);
+    onSources?.(
+      added.map(source => ({ ...source })),
+      state.sources.map(source => ({ ...source })),
+    );
+  };
+
+  const emitNative = (id, phase) => {
+    if (!id || !phase) return;
+    const previous = state.nativeTools.get(id);
+    const nextPhase = previous && previous.phase !== 'running' && phase === 'running'
+      ? previous.phase
+      : phase;
+    if (!previous) state.nativeToolOrder.push(id);
+    if (previous?.phase === nextPhase) return;
+    const native = { id, type: 'web_search', phase: nextPhase };
+    state.nativeTools.set(id, native);
+    onNativeTool?.({ ...native });
+  };
+
+  const callIdFor = (call, step, callIndex) => {
+    const rawId = stringValue(call?.id);
+    if (rawId) return rawId;
+    const stepNumber = Number.isInteger(step)
+      ? step
+      : (Number.isInteger(step?.index) ? step.index : 0);
+    const callNumber = Number.isInteger(call?.index)
+      ? call.index
+      : (Number.isInteger(callIndex) ? callIndex : 0);
+    return `srvtoolu_ds_${stepNumber}_${callNumber}`;
+  };
+
+  const recordCall = (call, { step = 0, callIndex = 0, eventType = '' } = {}) => {
+    if (!isPlainObject(call)) return;
+    const callType = stringValue(call.type);
+    if (callType && !contract.isDeepSeekWebProviderType(callType)) return;
+    const id = callIdFor(call, step, callIndex);
+    const phase = deepSeekWebCallPhase(call, eventType) || 'running';
+    emitNative(id, phase);
+    addSources(extractResponsesSources(call));
+  };
+
+  const mergeServerToolCalls = steps => {
+    if (!Array.isArray(steps)) return;
+    for (let stepIndex = 0; stepIndex < steps.length; stepIndex += 1) {
+      const step = steps[stepIndex];
+      if (!isPlainObject(step)) continue;
+      const stepNumber = Number.isInteger(step.index) ? step.index : stepIndex;
+      if (contract.isDeepSeekWebProviderType(step.type)
+        || (!Array.isArray(step.calls) && (step.id || step.kind || step.action))) {
+        recordCall(step, {
+          step: stepNumber,
+          callIndex: Number.isInteger(step.index) ? step.index : 0,
+          eventType: '',
+        });
+        continue;
+      }
+      const calls = Array.isArray(step.calls) ? step.calls : [];
+      for (let callIndex = 0; callIndex < calls.length; callIndex += 1) {
+        const call = calls[callIndex];
+        if (!isPlainObject(call)) continue;
+        recordCall(call, {
+          step: stepNumber,
+          callIndex: Number.isInteger(call.index) ? call.index : callIndex,
+          eventType: '',
+        });
+      }
+    }
+  };
+
+  const mergeToolEvent = event => {
+    if (!isPlainObject(event)) return;
+    const type = stringValue(event.type).toLowerCase();
+    if (!['call_started', 'call_completed'].includes(type)) return;
+    const calls = Array.isArray(event.call) ? event.call : [event.call];
+    for (let index = 0; index < calls.length; index += 1) {
+      const call = calls[index];
+      if (!isPlainObject(call)) continue;
+      recordCall(call, {
+        step: event.step,
+        callIndex: Number.isInteger(call.index) ? call.index : index,
+        eventType: type,
+      });
+    }
+  };
+
+  const appendDelta = (field, value, callback) => {
+    if (typeof value !== 'string' || !value) return;
+    state[field] += value;
+    if (field === 'text') state.streamedText = true;
+    else state.streamedReasoning = true;
+    callback?.(value);
+  };
+
+  const appendContent = (field, raw, callback) => {
+    if (raw === undefined || raw === null) return;
+    appendDelta(field, chatCompletionContentText(raw), callback);
+  };
+
+  const applyCompleteContent = (field, raw, callback) => {
+    if (raw === undefined || raw === null) return;
+    const value = chatCompletionContentText(raw);
+    if (!value) return;
+    const current = state[field];
+    if (!current) {
+      appendDelta(field, value, callback);
+      return;
+    }
+    if (value.startsWith(current)) {
+      const suffix = value.slice(current.length);
+      if (suffix) appendDelta(field, suffix, callback);
+    }
+  };
+
+  function accept(chunk = {}) {
+    if (!isPlainObject(chunk)) throw invalidModelOutput();
+    if (chunk.object === 'error' || chunk.error) {
+      throw createProviderError(chunk.error || chunk, 502, { offeredWebSearch });
+    }
+    if (isPlainObject(chunk.usage)) {
+      state.usage = {
+        ...state.usage,
+        ...chunk.usage,
+        ...(isPlainObject(state.usage.server_tool_use) || isPlainObject(chunk.usage.server_tool_use)
+          ? {
+              server_tool_use: {
+                ...(isPlainObject(state.usage.server_tool_use) ? state.usage.server_tool_use : {}),
+                ...(isPlainObject(chunk.usage.server_tool_use) ? chunk.usage.server_tool_use : {}),
+              },
+            }
+          : {}),
+      };
+    }
+    const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+    if (!choices.length) return;
+    const choice = choices.find(item => Number(item?.index) === 0) || choices[0];
+    if (!isPlainObject(choice)) throw invalidModelOutput();
+    const delta = isPlainObject(choice.delta) ? choice.delta : {};
+    const message = isPlainObject(choice.message) ? choice.message : null;
+
+    appendContent('text', delta.content, onTextDelta);
+    if (delta.reasoning_content !== undefined && delta.reasoning_content !== null) {
+      appendContent('reasoning', delta.reasoning_content, onReasoningDelta);
+    } else if (delta.reasoning !== undefined && delta.reasoning !== null) {
+      appendContent('reasoning', delta.reasoning, onReasoningDelta);
+    }
+    if (message) {
+      applyCompleteContent('text', message.content, onTextDelta);
+      if (message.reasoning_content !== undefined && message.reasoning_content !== null) {
+        applyCompleteContent('reasoning', message.reasoning_content, onReasoningDelta);
+      } else if (message.reasoning !== undefined && message.reasoning !== null) {
+        applyCompleteContent('reasoning', message.reasoning, onReasoningDelta);
+      }
+    }
+
+    const toolEvent = choice.server_tool_event || delta.server_tool_event || chunk.server_tool_event;
+    if (Array.isArray(toolEvent)) toolEvent.forEach(mergeToolEvent);
+    else mergeToolEvent(toolEvent);
+
+    const fullCalls = Array.isArray(delta.server_tool_calls)
+      ? delta.server_tool_calls
+      : (Array.isArray(message?.server_tool_calls) ? message.server_tool_calls : null);
+    if (fullCalls) mergeServerToolCalls(fullCalls);
+    if (delta.annotations) addSources(extractResponsesSources(delta.annotations));
+    if (message?.annotations) addSources(extractResponsesSources(message.annotations));
+
+    if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+      state.finishReason = stringValue(choice.finish_reason);
+    }
+  }
+
+  function done() {
+    state.sawDone = true;
+  }
+
+  function finish() {
+    if (!state.sawDone && !state.finishReason) {
+      throw driverError('联网搜索响应在完成前中断，请重试。', 'AGENT_RESPONSE_INCOMPLETE', 502);
+    }
+    const nativeTools = state.nativeToolOrder.map(id => ({ ...state.nativeTools.get(id) })).filter(Boolean);
+    let searchCompleted = nativeTools.some(tool => tool.phase === 'completed');
+    if (!searchCompleted && deepSeekServerToolUseCount(state.usage) > 0) {
+      const usageTool = { id: 'srvtoolu_ds_usage', type: 'web_search', phase: 'completed' };
+      nativeTools.push(usageTool);
+      onNativeTool?.({ ...usageTool });
+      searchCompleted = true;
+    }
+    if (!searchCompleted && !state.sources.length) {
+      throw deepSeekWebNoResultError('模型没有执行原生联网搜索或未返回可核实结果。');
+    }
+    const text = state.text.trim();
+    if (!text) {
+      throw deepSeekWebNoResultError('联网搜索没有返回可读结果。');
+    }
+    return {
+      text,
+      reasoning: state.reasoning.trim(),
+      functionCalls: [],
+      nativeTools,
+      outputItems: [],
+      replayItems: [],
+      sources: state.sources.map(source => ({ ...source })),
+      usage: usageNumbers(state.usage),
+      streamedText: state.streamedText,
+      streamedReasoning: state.streamedReasoning,
+    };
+  }
+
+  return { state, accept, done, finish };
 }
 
 function safeParseJson(text = '') {
@@ -1603,7 +1852,7 @@ function httpErrorMessage(status, rawText = '', { offeredWebSearch = false } = {
 
   if (webSearchRejected(info, offeredWebSearch)) {
     return fail(
-      '联网搜索已开启，但当前模型或网关不支持可用的联网搜索方式。请切换支持联网搜索的模型或 Endpoint 后重试，或在工具面板关闭联网搜索。',
+      '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式。请联系管理员检查搜索配置，或在工具面板关闭联网搜索后重试。',
       'AGENT_WEB_SEARCH_UNSUPPORTED',
       400,
       { upstreamStatus: status, upstreamCode, upstreamMessage },
@@ -1689,7 +1938,7 @@ function createProviderError(error = {}, statusCode = 502, options = {}) {
         : 'AGENT_MODEL_FAILED';
   return driverError(
     webRejected
-      ? '联网搜索已开启，但当前模型或网关不支持可用的联网搜索方式。请切换支持联网搜索的模型或 Endpoint 后重试，或在工具面板关闭联网搜索。'
+      ? '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式。请联系管理员检查搜索配置，或在工具面板关闭联网搜索后重试。'
       : toolChoiceUnsupported
         ? '当前模型接口不支持强制工具调用模式，请更换支持工具调用的模型或网关。'
         : unsupportedTools
@@ -1745,6 +1994,7 @@ function createStreamingAccumulator({
   onTextDelta,
   onReasoningDelta,
   onNativeTool,
+  onSources,
   onFunctionCall,
   offeredWebSearch = false,
   allowEmptyText = false,
@@ -1770,6 +2020,16 @@ function createStreamingAccumulator({
     finalResponse: null,
     completed: false,
     round,
+  };
+  const recordSources = values => {
+    const before = state.sources.length;
+    mergeSources(state.sources, values);
+    if (state.sources.length === before) return;
+    const added = state.sources.slice(before);
+    onSources?.(
+      added.map(source => ({ ...source })),
+      state.sources.map(source => ({ ...source })),
+    );
   };
   const notifyFunctionCall = () => {
     if (state.functionCallSeen) return;
@@ -1998,7 +2258,7 @@ function createStreamingAccumulator({
     if (!isPlainObject(event)) throw invalidModelOutput();
     const type = stringValue(event.type || eventName);
     if (!type) throw invalidModelOutput();
-    mergeSources(state.sources, extractResponsesSources(event));
+    recordSources(extractResponsesSources(event));
 
     if (type === 'response.output_text.delta') {
       const phase = phaseForTextEvent(event);
@@ -2089,7 +2349,7 @@ function createStreamingAccumulator({
       state.finalResponse = response;
       if (isPlainObject(response.usage)) state.usage = response.usage;
       for (const item of Array.isArray(response.output) ? response.output : []) mergeItem(item, type);
-      mergeSources(state.sources, extractResponsesSources(response));
+      recordSources(extractResponsesSources(response));
       return;
     }
     if (type === 'response.failed' || type === 'error') {
@@ -2142,6 +2402,7 @@ function createStreamingAccumulator({
         reasoning = finalReasoning;
       }
     }
+    recordSources(extractResponsesSources(finalResponse));
     const nativeTools = nativeToolsFromOutputItems(finalOutput);
     if (nativeTools.length && !offeredWebSearch) {
       throw invalidModelOutput('AI 返回了当前未提供的联网搜索调用，请重试。');
@@ -2153,7 +2414,7 @@ function createStreamingAccumulator({
       nativeTools,
       outputItems: finalOutput,
       replayItems: finalOutput.filter(item => ['web_search_call', 'web_search_preview_call'].includes(String(item?.type || ''))),
-      sources: mergeSources([], [...state.sources, ...extractResponsesSources(finalResponse)]),
+      sources: state.sources.map(source => ({ ...source })),
       usage: usageNumbers(finalResponse.usage || state.usage),
       streamedText: state.streamedText,
       streamedReasoning: state.streamedReasoning,
@@ -2169,7 +2430,10 @@ async function consumeSseBody(bodyOrText, accumulator, { touch = null, maxBytes 
   const processBlock = block => {
     const parsed = parseSseBlock(block);
     if (!parsed) return;
-    if (parsed.data.trim() === '[DONE]') return;
+    if (parsed.data.trim() === '[DONE]') {
+      accumulator.done?.();
+      return;
+    }
     let event;
     try { event = JSON.parse(parsed.data); }
     catch (cause) {
@@ -2228,7 +2492,7 @@ function createResponsesDriver({
   const chatCompletionsHeaders = {
     ...normalizeExtraHeaders(extraHeaders),
     'Content-Type': 'application/json',
-    Accept: 'application/json',
+    Accept: 'text/event-stream, application/json',
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
   };
 
@@ -2239,9 +2503,11 @@ function createResponsesDriver({
     signalScope = null,
     offeredWebSearch = false,
     allowEmptyText = false,
+    emitJsonResult = false,
     onTextDelta = () => {},
     onReasoningDelta = () => {},
     onNativeTool = () => {},
+    onSources = () => {},
     onFunctionCall = () => {},
   } = {}) {
     const started = Date.now();
@@ -2266,6 +2532,7 @@ function createResponsesDriver({
         onTextDelta,
         onReasoningDelta,
         onNativeTool,
+        onSources,
         onFunctionCall,
         offeredWebSearch,
         allowEmptyText,
@@ -2279,7 +2546,17 @@ function createResponsesDriver({
       if (!parsed || parsed.raw !== undefined) {
         throw invalidModelOutput('模型返回了无法解析的响应，请重试；如果反复失败，请检查模型或网关配置。');
       }
-      return normalizeResponseObject(parsed, { round, offeredWebSearch, allowEmptyText });
+      const result = normalizeResponseObject(parsed, { round, offeredWebSearch, allowEmptyText });
+      if (emitJsonResult) {
+        if (result.text) onTextDelta(result.text);
+        if (result.reasoning) onReasoningDelta(result.reasoning);
+        for (const tool of result.nativeTools || []) onNativeTool(tool);
+        if (Array.isArray(result.sources) && result.sources.length) {
+          const sources = result.sources.map(source => ({ ...source }));
+          onSources(sources, sources.map(source => ({ ...source })));
+        }
+      }
+      return result;
     } catch (error) {
       if (isAbortLike(error, turnSignal)) {
         if (signalScope?.aborted) throw abortError();
@@ -2308,7 +2585,7 @@ function createResponsesDriver({
     }
   }
 
-  async function executeJsonPayload({
+  async function executeDeepSeekWebPayload({
     url,
     requestHeaders,
     payload,
@@ -2316,6 +2593,10 @@ function createResponsesDriver({
     turnSignal = null,
     signalScope = null,
     offeredWebSearch = false,
+    onTextDelta = () => {},
+    onReasoningDelta = () => {},
+    onNativeTool = () => {},
+    onSources = () => {},
   } = {}) {
     const started = Date.now();
     let requestHandle;
@@ -2333,12 +2614,32 @@ function createResponsesDriver({
         const raw = await readBoundedText(response, requestHandle.touch, MAX_ERROR_BYTES).catch(() => '');
         throw httpErrorMessage(Number(response?.status) || 502, raw, { offeredWebSearch });
       }
+      const contentType = responseContentType(response);
+      if (contentType.includes('text/event-stream')) {
+        const accumulator = createDeepSeekWebStreamAccumulator({
+          onTextDelta,
+          onReasoningDelta,
+          onNativeTool,
+          onSources,
+          offeredWebSearch,
+        });
+        await consumeSseBody(response.body, accumulator, { touch: requestHandle.touch });
+        return accumulator.finish();
+      }
       const raw = await readBoundedText(response, requestHandle.touch, MAX_RESPONSE_BYTES, { strict: true });
       const parsed = safeParseJson(raw);
       if (!parsed || parsed.raw !== undefined) {
         throw invalidModelOutput('模型返回了无法解析的响应，请重试；如果反复失败，请检查模型或网关配置。');
       }
-      return parsed;
+      const result = normalizeDeepSeekWebChatResponse(parsed, { offeredWebSearch });
+      if (result.text) onTextDelta(result.text);
+      if (result.reasoning) onReasoningDelta(result.reasoning);
+      for (const tool of result.nativeTools || []) onNativeTool(tool);
+      if (Array.isArray(result.sources) && result.sources.length) {
+        const sources = result.sources.map(source => ({ ...source }));
+        onSources(sources, sources.map(source => ({ ...source })));
+      }
+      return result;
     } catch (error) {
       if (isAbortLike(error, turnSignal)) {
         if (signalScope?.aborted) throw abortError();
@@ -2369,10 +2670,15 @@ function createResponsesDriver({
 
   async function searchWeb({
     request,
+    model = '',
     query = '',
     providerTools = [],
     signal = null,
     round = 1,
+    onTextDelta = () => {},
+    onReasoningDelta = () => {},
+    onNativeTool = () => {},
+    onSources = () => {},
   } = {}) {
     if (!request || request.capabilities?.webSearch !== true) {
       throw driverError('联网搜索未启用，不能向模型提供联网工具。', 'AGENT_RUN_INVALID', 400);
@@ -2400,12 +2706,16 @@ function createResponsesDriver({
         reasoningEffort: 'none',
       },
     };
+    const searchModel = stringValue(model);
+    if (!searchModel) {
+      throw driverError('缺少联网搜索模型配置。', 'AGENT_MODEL_REQUIRED', 400);
+    }
     const payload = buildResponsesPayload({
       request: searchRequest,
       input: searchInput,
       tools: turnTools,
       requireToolCall: false,
-      modelOverride: contract.searchModelFor(request),
+      modelOverride: searchModel,
     });
     return executePayload({
       payload,
@@ -2414,15 +2724,25 @@ function createResponsesDriver({
       signalScope: signal,
       offeredWebSearch: turnTools,
       allowEmptyText: false,
+      emitJsonResult: true,
+      onTextDelta,
+      onReasoningDelta,
+      onNativeTool,
+      onSources,
     });
   }
 
   async function searchDeepSeekWeb({
     request,
+    model = '',
     query = '',
     providerTools = [],
     signal = null,
     round = 1,
+    onTextDelta = () => {},
+    onReasoningDelta = () => {},
+    onNativeTool = () => {},
+    onSources = () => {},
   } = {}) {
     if (!request || request.capabilities?.webSearch !== true) {
       throw driverError('联网搜索未启用，不能向模型提供联网工具。', 'AGENT_RUN_INVALID', 400);
@@ -2431,9 +2751,9 @@ function createResponsesDriver({
     if (!normalizedQuery) {
       throw driverError('联网搜索缺少查询内容。', 'AGENT_INVALID_TOOL_ARGUMENTS', 400);
     }
-    const model = contract.searchModelFor(request);
-    if (!model) {
-      throw driverError('请先选择 Agent 模型或聊天模型。', 'AGENT_MODEL_REQUIRED', 400);
+    const searchModel = stringValue(model);
+    if (!searchModel) {
+      throw driverError('缺少联网搜索模型配置。', 'AGENT_MODEL_REQUIRED', 400);
     }
     const requestedTools = Array.isArray(providerTools) && providerTools.length
       ? providerTools
@@ -2442,25 +2762,29 @@ function createResponsesDriver({
     if (!tools.length || tools.some(tool => !tool || !contract.isDeepSeekWebProviderType(tool.type))) {
       throw driverError('缺少 DeepSeek 原生联网搜索工具定义。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
     }
-    return normalizeDeepSeekWebChatResponse(await executeJsonPayload({
+    return executeDeepSeekWebPayload({
       url: chatCompletionsTargetUrl,
       requestHeaders: chatCompletionsHeaders,
       payload: {
-        model,
+        model: searchModel,
         thinking: { type: 'disabled' },
         tools,
         messages: [
           { role: 'system', content: webSearchSystemContent(now()) },
           { role: 'user', content: webSearchUserContent(normalizedQuery) },
         ],
-        stream: false,
+        stream: true,
         max_tokens: 2048,
       },
       round: Math.max(1, Math.floor(Number(round) || 1)),
       turnSignal: signal,
       signalScope: signal,
       offeredWebSearch: tools,
-    }), { offeredWebSearch: tools });
+      onTextDelta,
+      onReasoningDelta,
+      onNativeTool,
+      onSources,
+    });
   }
 
   function createSession({ request, signal = null, onTextDelta = () => {}, onReasoningDelta = () => {}, onNativeTool = () => {}, onFunctionCall = () => {} } = {}) {

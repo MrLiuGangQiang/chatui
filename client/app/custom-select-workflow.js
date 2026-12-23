@@ -175,7 +175,7 @@
       updateCustomSelect(selectElement);
     }
 
-    function enhanceConfigSelects(ids = ['chatModel', 'agentModel', 'searchModel', 'imageModel', 'imageSize', 'sessionChatModel']) {
+    function enhanceConfigSelects(ids = ['chatModel', 'agentModel', 'imageModel', 'imageSize', 'sessionChatModel']) {
       bindViewportGuards();
       ids.forEach(id => {
         const selectElement = typeof id === 'string' ? getElement(id) : id;

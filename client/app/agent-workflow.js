@@ -113,6 +113,9 @@
         ...(step.toolName ? { toolName: text(step.toolName) } : {}),
         ...(step.decision ? { decision: text(step.decision) } : {}),
         ...(Array.isArray(step.evidence) && step.evidence.length ? { evidence: step.evidence.map(text).filter(Boolean) } : {}),
+        ...(typeof step.liveText === 'string' && step.liveText ? { liveText: step.liveText } : {}),
+        ...(typeof step.liveReasoning === 'string' && step.liveReasoning ? { liveReasoning: step.liveReasoning } : {}),
+        ...(Number(step.liveSourceCount) > 0 ? { liveSourceCount: Math.floor(Number(step.liveSourceCount)) } : {}),
       };
     }).filter(Boolean);
     return {
@@ -218,7 +221,7 @@
     return normalizeTrace({ ...next, steps: [...carried, ...next.steps] });
   }
 
-  function traceStepSignature(step = {}) {
+  function traceStepStructureSignature(step = {}) {
     return [
       step.id || '',
       step.stage || '',
@@ -228,6 +231,15 @@
       step.serverName || '',
       step.toolName || '',
       step.summary || '',
+    ];
+  }
+
+  function traceStepSignature(step = {}) {
+    return [
+      ...traceStepStructureSignature(step),
+      typeof step.liveText === 'string' ? step.liveText : '',
+      typeof step.liveReasoning === 'string' ? step.liveReasoning : '',
+      Number(step.liveSourceCount) || 0,
     ];
   }
 
@@ -263,7 +275,10 @@
       normalized.status,
       normalized.title,
       Boolean(String(normalized.progressText || '').trim()),
-      normalized.steps.map(traceStepSignature),
+      normalized.steps.some(step => Boolean(
+        step.liveText || step.liveReasoning || Number(step.liveSourceCount) > 0
+      )),
+      normalized.steps.map(traceStepStructureSignature),
     ]);
   }
 
@@ -1011,7 +1026,6 @@
       || chatModel,
     );
     const explicitAgentModel = Boolean(sessionAgentOverride || configuredAgentModel);
-    const searchModel = text(config.searchModel);
     if (!text(config.baseUrl)) {
       const error = new Error('请先在设置里填写接口地址');
       error.code = 'AGENT_BASE_URL_REQUIRED';
@@ -1049,7 +1063,6 @@
       model: {
         ...(chatModel ? { chat: chatModel } : {}),
         ...(explicitAgentModel || agentModel !== chatModel ? { agent: agentModel } : {}),
-        ...(searchModel ? { search: searchModel } : {}),
         ...(imageModel ? { image: imageModel } : {}),
       },
       messages,
@@ -1076,7 +1089,7 @@
         throw error;
       }
     }
-    return { request: normalized, config, session, chatModel, agentModel, searchModel, imageModel, resources: resources.resources, messages };
+    return { request: normalized, config, session, chatModel, agentModel, imageModel, resources: resources.resources, messages };
   }
 
   function createTextScheduler(apply, options = {}) {
@@ -1473,12 +1486,62 @@
         limit: MAX_AGENT_IMAGE_TASK,
       };
       const headerTitle = traceDisplayTitle(trace, { imageProgress });
+      const scrollTraceToCurrent = () => {
+        const scrollTrace = typeof deps.scrollIntentReasoningToCurrent === 'function'
+          ? deps.scrollIntentReasoningToCurrent
+          : (formattingFallback.scrollIntentReasoningToCurrent
+            || root?.ChatUIApp?.formatting?.scrollIntentReasoningToCurrent);
+        if (typeof scrollTrace === 'function') {
+          try { scrollTrace(host); } catch {}
+        }
+      };
       if (host.dataset?.traceStructureSignature === structureSignature && host.firstElementChild) {
         const progressText = String(trace?.progressText || '');
         const progress = host.querySelector?.('.intent-reasoning-progress-text');
         if (progress && progress.textContent !== progressText) progress.textContent = progressText;
         const titleNode = host.querySelector?.('.intent-reasoning-title');
         if (titleNode && titleNode.textContent !== headerTitle) titleNode.textContent = headerTitle;
+        const rows = [...(host.querySelectorAll?.('.intent-reasoning-step') || [])];
+        const steps = Array.isArray(trace?.steps) ? trace.steps : [];
+        for (const step of steps) {
+          const hasLiveFields = Boolean(step?.liveText || step?.liveReasoning || Number(step?.liveSourceCount) > 0);
+          if (!step?.id || (String(step?.capability || '') !== 'web_search' && !hasLiveFields)) continue;
+          const row = rows.find(item => item?.dataset?.stepId === String(step.id));
+          if (!row) continue;
+          const liveText = typeof step.liveText === 'string' ? step.liveText : '';
+          const liveReasoning = typeof step.liveReasoning === 'string' ? step.liveReasoning : '';
+          const liveSourceCount = Math.max(0, Math.floor(Number(step.liveSourceCount) || 0));
+          const hasLive = Boolean(liveText || liveReasoning || liveSourceCount > 0);
+          if (row.classList) {
+            if (hasLive) row.classList.add('has-live');
+            else row.classList.remove('has-live');
+          }
+          const liveBox = row.querySelector?.('.intent-reasoning-step-live');
+          if (!liveBox) continue;
+          liveBox.hidden = !hasLive;
+          const updateLiveBlock = (field, value) => {
+            const block = liveBox.querySelector?.(`[data-live-field="${field}"]`);
+            if (!block) return;
+            const textNode = block.querySelector?.('.intent-reasoning-live-text');
+            const wasNearBottom = textNode
+              ? (textNode.scrollHeight - textNode.scrollTop - textNode.clientHeight) < 24
+              : false;
+            block.hidden = !value;
+            if (textNode && textNode.textContent !== value) {
+              textNode.textContent = value;
+              if (wasNearBottom) textNode.scrollTop = textNode.scrollHeight;
+            }
+          };
+          updateLiveBlock('reasoning', liveReasoning);
+          updateLiveBlock('text', liveText);
+          const sourcesNode = liveBox.querySelector?.('[data-live-field="sources"]');
+          if (sourcesNode) {
+            const nextSourceText = `已获取 ${liveSourceCount} 个来源`;
+            if (sourcesNode.textContent !== nextSourceText) sourcesNode.textContent = nextSourceText;
+            sourcesNode.hidden = liveSourceCount <= 0;
+          }
+        }
+        scrollTraceToCurrent();
         if (host.dataset) host.dataset.traceSignature = signature;
         return true;
       }
@@ -1492,13 +1555,7 @@
           host.dataset.traceSignature = signature;
           host.dataset.traceStructureSignature = structureSignature;
         }
-        const scrollTrace = typeof deps.scrollIntentReasoningToCurrent === 'function'
-          ? deps.scrollIntentReasoningToCurrent
-          : (formattingFallback.scrollIntentReasoningToCurrent
-            || root?.ChatUIApp?.formatting?.scrollIntentReasoningToCurrent);
-        if (typeof scrollTrace === 'function') {
-          try { scrollTrace(host); } catch {}
-        }
+        scrollTraceToCurrent();
       }
       return true;
     }
@@ -2442,6 +2499,9 @@
       showTrace(context.lastTrace, context);
       let accepted = false;
       try {
+        if (typeof deps.loadPublicContext === 'function') {
+          try { await deps.loadPublicContext(); } catch {}
+        }
         const prepared = await buildAgentRequest(context, deps);
         if (signal?.aborted) throw abortError();
         context.prepared = prepared;

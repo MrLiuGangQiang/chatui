@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { Agent } = require('undici');
-const { createPublicLookup, assertResolvedUpstreamUrl, privateUpstreamAllowed } = require('../security/url-policy');
+const { createPublicLookup, assertResolvedUpstreamUrl, normalizeBaseUrl, privateUpstreamAllowed } = require('../security/url-policy');
 const pluginContract = require('../../shared/plugin-contract');
 const { AGENT_MCP_TIMEOUT_DEFAULT_MS, AGENT_MCP_TIMEOUT_MAX_MS, supportsMcpWait } = require('../../shared/agent-contract');
 const { withChatuiUserAgent } = require('../proxy/headers');
@@ -68,11 +68,21 @@ function readConfig({ filePath, fsImpl = fs } = {}) {
   return raw.normalized;
 }
 
-function writeRawConfig({ filePath, config, fsImpl = fs } = {}) {
-  if (!filePath) throw pluginError('MCP 配置保存路径未配置', 'MCP_CONFIG_PATH_MISSING', 500);
+function writeRawConfig({
+  filePath,
+  config,
+  fsImpl = fs,
+  missingMessage = 'MCP 配置保存路径未配置',
+  missingCode = 'MCP_CONFIG_PATH_MISSING',
+  tooLargeMessage = 'MCP 配置过大，请减少服务或请求头数量',
+  tooLargeCode = 'MCP_CONFIG_TOO_LARGE',
+  writeMessage = 'MCP 配置保存失败，请检查服务端写入权限',
+  writeCode = 'MCP_CONFIG_WRITE_FAILED',
+} = {}) {
+  if (!filePath) throw pluginError(missingMessage, missingCode, 500);
   const text = `${JSON.stringify(config, null, 2)}\n`;
   if (Buffer.byteLength(text, 'utf8') > pluginContract.MAX_CONFIG_BYTES) {
-    throw pluginError('MCP 配置过大，请减少服务或请求头数量', 'MCP_CONFIG_TOO_LARGE', 400);
+    throw pluginError(tooLargeMessage, tooLargeCode, 400);
   }
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
@@ -81,7 +91,7 @@ function writeRawConfig({ filePath, config, fsImpl = fs } = {}) {
     fsImpl.renameSync(tempPath, filePath);
   } catch (error) {
     try { fsImpl.unlinkSync(tempPath); } catch {}
-    throw pluginError('MCP 配置保存失败，请检查服务端写入权限', 'MCP_CONFIG_WRITE_FAILED', 500);
+    throw pluginError(writeMessage, writeCode, 500);
   }
 }
 
@@ -94,6 +104,121 @@ function normalizeTokenInput(value = '') {
   if (!raw) return '';
   const match = raw.match(/^Bearer(?:\s+([\s\S]+))?$/i);
   return String(match ? match[1] || '' : raw).trim();
+}
+
+const WEB_SEARCH_DEFAULTS = Object.freeze({
+  baseUrl: '',
+  apiKey: '',
+  model: '',
+  enabledByDefault: true,
+});
+const MAX_WEB_SEARCH_BASE_URL_LENGTH = 2048;
+const MAX_WEB_SEARCH_API_KEY_LENGTH = 8192;
+const MAX_WEB_SEARCH_MODEL_LENGTH = 160;
+
+function normalizeWebSearchBaseUrl(value = '') {
+  const raw = String(value ?? '').trim();
+  if (!raw || raw.length > MAX_WEB_SEARCH_BASE_URL_LENGTH) return '';
+  const normalized = normalizeBaseUrl(raw);
+  if (!normalized) return '';
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.username || parsed.password) return '';
+    return normalized;
+  } catch {
+    return '';
+  }
+}
+
+function normalizeWebSearchModel(value = '') {
+  const model = String(value ?? '').trim();
+  if (!model || model.length > MAX_WEB_SEARCH_MODEL_LENGTH || /[\u0000-\u001f\u007f]/.test(model)) return '';
+  return model;
+}
+
+function normalizeWebSearchApiKey(value = '') {
+  const apiKey = normalizeTokenInput(value);
+  if (!apiKey) return '';
+  if (apiKey.length > MAX_WEB_SEARCH_API_KEY_LENGTH || /[\s\u0000-\u001f\u007f]/.test(apiKey)) return '';
+  return apiKey;
+}
+
+function normalizeWebSearchConfig(value = {}) {
+  const source = isPlainObject(value) ? value : {};
+  const baseUrl = normalizeWebSearchBaseUrl(source.baseUrl ?? WEB_SEARCH_DEFAULTS.baseUrl);
+  const model = normalizeWebSearchModel(source.model ?? WEB_SEARCH_DEFAULTS.model);
+  const apiKey = normalizeWebSearchApiKey(source.apiKey ?? WEB_SEARCH_DEFAULTS.apiKey);
+  return {
+    baseUrl,
+    apiKey,
+    model,
+    enabledByDefault: source.enabledByDefault === false ? false : WEB_SEARCH_DEFAULTS.enabledByDefault,
+    configured: Boolean(baseUrl && model && apiKey),
+  };
+}
+
+function toPublicWebSearchConfig(value = {}) {
+  const config = normalizeWebSearchConfig(value);
+  return {
+    configured: config.configured,
+    enabledByDefault: config.enabledByDefault,
+  };
+}
+
+function toAdminWebSearchConfig(value = {}) {
+  const config = normalizeWebSearchConfig(value);
+  return {
+    baseUrl: config.baseUrl,
+    model: config.model,
+    enabledByDefault: config.enabledByDefault,
+    hasApiKey: Boolean(config.apiKey),
+    configured: config.configured,
+  };
+}
+
+function normalizeWebSearchConfigInput(input = {}, existing = {}) {
+  if (!isPlainObject(input)) throw adminValidationError('联网搜索配置必须是对象', 'WEB_SEARCH_CONFIG_INVALID');
+  const current = normalizeWebSearchConfig(existing);
+  const hasBaseUrl = Object.prototype.hasOwnProperty.call(input, 'baseUrl');
+  const hasModel = Object.prototype.hasOwnProperty.call(input, 'model');
+  const rawBaseUrl = hasBaseUrl ? input.baseUrl : current.baseUrl;
+  const rawModel = hasModel ? input.model : current.model;
+  const baseUrl = normalizeWebSearchBaseUrl(rawBaseUrl);
+  const model = normalizeWebSearchModel(rawModel);
+  if (String(rawBaseUrl ?? '').trim() && !baseUrl) {
+    throw adminValidationError('联网搜索 Base URL 无效，请填写 HTTP/HTTPS 地址', 'WEB_SEARCH_BASE_URL_INVALID');
+  }
+  if (String(rawModel ?? '').trim() && !model) {
+    throw adminValidationError('联网搜索模型名称无效', 'WEB_SEARCH_MODEL_INVALID');
+  }
+  let apiKey = input.clearApiKey === true ? '' : current.apiKey;
+  if (Object.prototype.hasOwnProperty.call(input, 'apiKey')) {
+    const rawApiKey = String(input.apiKey ?? '').trim();
+    if (rawApiKey) {
+      apiKey = normalizeWebSearchApiKey(rawApiKey);
+      if (!apiKey) throw adminValidationError('API Key 格式无效', 'WEB_SEARCH_API_KEY_INVALID');
+    }
+  }
+  if (!apiKey) {
+    throw adminValidationError('联网搜索 API Key 为必填项，请填写有效的 API Key', 'WEB_SEARCH_API_KEY_REQUIRED');
+  }
+  if (!baseUrl || !model) {
+    throw adminValidationError('联网搜索需要同时填写 Base URL 和模型名称', 'WEB_SEARCH_CONFIG_INCOMPLETE');
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'enabledByDefault')
+    && typeof input.enabledByDefault !== 'boolean') {
+    throw adminValidationError('默认开启设置必须是布尔值', 'WEB_SEARCH_DEFAULT_INVALID');
+  }
+  const enabledByDefault = Object.prototype.hasOwnProperty.call(input, 'enabledByDefault')
+    ? input.enabledByDefault
+    : current.enabledByDefault;
+  return {
+    baseUrl,
+    apiKey,
+    model,
+    enabledByDefault,
+    configured: true,
+  };
 }
 
 function existingPluginToken(plugin) {
@@ -507,13 +632,21 @@ function createPluginService(options = {}) {
   let routingMetadataLocal = null;
   let configError = null;
   let currentConfig = emptyInternalConfig();
+  let currentWebSearchConfig = normalizeWebSearchConfig();
   if (options.initialConfig !== undefined) {
     const initial = pluginContract.normalizePluginConfig(options.initialConfig);
-    if (initial) currentConfig = initial;
-    else configError = configInvalidError();
+    if (initial) {
+      currentConfig = initial;
+      currentWebSearchConfig = normalizeWebSearchConfig(options.initialConfig.webSearch);
+    } else {
+      configError = configInvalidError();
+    }
   } else {
     try {
-      currentConfig = readConfig({ filePath: configPath, fsImpl: options.fsImpl });
+      const raw = readRawConfig({ filePath: configPath, fsImpl: options.fsImpl });
+      if (raw.error) throw raw.error;
+      currentConfig = raw.normalized;
+      currentWebSearchConfig = normalizeWebSearchConfig(raw.config?.webSearch);
     } catch (error) {
       configError = error;
     }
@@ -528,10 +661,14 @@ function createPluginService(options = {}) {
 
   function reload() {
     try {
-      currentConfig = readConfig({ filePath: configPath, fsImpl: options.fsImpl });
+      const raw = readRawConfig({ filePath: configPath, fsImpl: options.fsImpl });
+      if (raw.error) throw raw.error;
+      currentConfig = raw.normalized;
+      currentWebSearchConfig = normalizeWebSearchConfig(raw.config?.webSearch);
       configError = null;
     } catch (error) {
       currentConfig = emptyInternalConfig();
+      currentWebSearchConfig = normalizeWebSearchConfig();
       configError = error;
       discoveryCache.clear();
       mcpSessions.clear();
@@ -1040,12 +1177,60 @@ function createPluginService(options = {}) {
       if (plugin.type === 'mcp') plugin.availability = 'unavailable';
     }
     currentConfig = normalized;
+    currentWebSearchConfig = normalizeWebSearchConfig(nextConfig.webSearch);
     configError = null;
     discoveryCache.clear();
     discoveryRefreshPromise = null;
     mcpSessions.clear();
     refreshRoutingMetadataCache();
     return adminServers();
+  }
+
+  function webSearchConfig() {
+    return { ...currentWebSearchConfig };
+  }
+
+  function publicWebSearchConfig() {
+    return toPublicWebSearchConfig(currentWebSearchConfig);
+  }
+
+  function adminWebSearchConfig() {
+    if (!configPath) return toAdminWebSearchConfig(currentWebSearchConfig);
+    const raw = readRawConfig({ filePath: configPath, fsImpl: options.fsImpl });
+    if (raw.error) throw raw.error;
+    return toAdminWebSearchConfig(raw.config?.webSearch);
+  }
+
+  async function saveWebSearchConfig(input = {}) {
+    const raw = readRawConfig({ filePath: configPath, fsImpl: options.fsImpl });
+    if (raw.error) throw raw.error;
+    const existing = normalizeWebSearchConfig(raw.config?.webSearch);
+    const nextWebSearch = normalizeWebSearchConfigInput(input, existing);
+    const nextConfig = {
+      ...(isPlainObject(raw.config) ? raw.config : {}),
+      mcpServers: isPlainObject(raw.config?.mcpServers) ? raw.config.mcpServers : {},
+      webSearch: {
+        baseUrl: nextWebSearch.baseUrl,
+        apiKey: nextWebSearch.apiKey,
+        model: nextWebSearch.model,
+        enabledByDefault: nextWebSearch.enabledByDefault,
+      },
+    };
+    const normalized = pluginContract.normalizePluginConfig(nextConfig);
+    if (!normalized) throw adminValidationError('配置校验失败，请检查 MCP 配置', 'MCP_CONFIG_INVALID');
+    writeRawConfig({
+      filePath: configPath,
+      config: nextConfig,
+      fsImpl: options.fsImpl,
+      missingMessage: '联网搜索配置保存路径未配置',
+      missingCode: 'WEB_SEARCH_CONFIG_PATH_MISSING',
+      writeMessage: '联网搜索配置保存失败，请检查服务端写入权限',
+      writeCode: 'WEB_SEARCH_CONFIG_WRITE_FAILED',
+    });
+    currentWebSearchConfig = normalizeWebSearchConfig(nextWebSearch);
+    currentConfig = normalized;
+    configError = null;
+    return toAdminWebSearchConfig(currentWebSearchConfig);
   }
 
   async function testMcpServer(input = {}) {
@@ -1105,6 +1290,10 @@ function createPluginService(options = {}) {
     adminServers,
     saveMcpServers,
     testMcpServer,
+    webSearchConfig,
+    publicWebSearchConfig,
+    adminWebSearchConfig,
+    saveWebSearchConfig,
   });
 }
 

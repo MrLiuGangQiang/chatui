@@ -32,20 +32,16 @@
     const option = model => modelOptionHtml(model, { modelMeta, escapeHtml });
     const chatSelect = getElement('chatModel');
     const agentSelect = getElement('agentModel');
-    const searchSelect = getElement('searchModel');
     const imageSelect = getElement('imageModel');
     const placeholder = '<option value="">请选择模型</option>';
     const agentPlaceholder = '<option value="">跟随聊天模型</option>';
-    const searchPlaceholder = '<option value="">跟随当前模型</option>';
     if (chatSelect) chatSelect.innerHTML = placeholder + chatModels.map(option).join('');
     if (agentSelect) agentSelect.innerHTML = agentPlaceholder + chatModels.map(option).join('');
-    if (searchSelect) searchSelect.innerHTML = searchPlaceholder + chatModels.map(option).join('');
     if (imageSelect) imageSelect.innerHTML = placeholder + imageModels.map(option).join('');
     setSelectValue(chatSelect, values.chatModel || '', updateCustomSelect);
     setSelectValue(agentSelect, values.agentModel || '', updateCustomSelect);
-    setSelectValue(searchSelect, values.searchModel || '', updateCustomSelect);
     setSelectValue(imageSelect, values.imageModel || '', updateCustomSelect);
-    [chatSelect, agentSelect, searchSelect, imageSelect].forEach(select => select && refreshCustomSelectOptions(select));
+    [chatSelect, agentSelect, imageSelect].forEach(select => select && refreshCustomSelectOptions(select));
     return { chatModels, imageModels };
   }
 
@@ -65,13 +61,12 @@
       chatModel = getElement('chatModel')?.value || '',
       imageModel = getElement('imageModel')?.value || '',
       agentModel = getElement('agentModel')?.value || '',
-      searchModel = getElement('searchModel')?.value || '',
     ) {
       const state = getState();
       return renderModelOptions({
         models: state.models || [],
         modelMeta: state.modelMeta || {},
-        values: { chatModel, imageModel, agentModel, searchModel },
+        values: { chatModel, imageModel, agentModel },
         getElement,
         isModelAllowedFor,
         escapeHtml,
@@ -84,7 +79,12 @@
       const button = getElement('loadModelsBtn');
       const status = getElement('modelLoadStatus');
       if (button) button.disabled = true;
-      if (status) status.textContent = '加载中…';
+      const setStatus = message => {
+        if (!status) return;
+        status.textContent = message;
+        status.title = message;
+      };
+      setStatus('加载中…');
       try {
         const payload = await requestModels();
         const { models, meta } = extractModels(payload);
@@ -96,14 +96,13 @@
           getElement('chatModel')?.value || '',
           getElement('imageModel')?.value || '',
           getElement('agentModel')?.value || '',
-          getElement('searchModel')?.value || '',
         );
         renderSessionModelArea();
         saveConfig(true);
         const unknown = models.filter(model => state.modelMeta?.[model]?.unrecognized).length;
-        if (status) status.textContent = unknown ? `已加载 ${models.length} 个，${unknown} 个未知类型` : `已加载 ${models.length} 个`;
+        setStatus(unknown ? `已加载 ${models.length} 个，${unknown} 个未知类型` : `已加载 ${models.length} 个`);
       } catch (err) {
-        if (status) status.textContent = err?.message || String(err);
+        setStatus(err?.message || String(err));
       } finally {
         if (button) button.disabled = false;
       }

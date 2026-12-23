@@ -10,6 +10,7 @@ const MAX_UNCHANGED_TOOL_RESULTS = 2;
 const MAX_PARALLEL_READ_TOOL_CALLS = 4;
 const MAX_WEB_SEARCH_CANDIDATES = Math.max(1, Object.keys(contract.AGENT_WEB_SEARCH_METHOD_TOOLS || {}).length);
 const MAX_WEB_SEARCH_CALLS = Math.max(1, Math.floor(Number(contract.AGENT_WEB_SEARCH_MAX_CALLS) || 1));
+const MAX_TOOL_LIVE_TEXT = Math.max(1, Number(contract.AGENT_MAX_TRACE_STREAM_TEXT) || 64 * 1024);
 const { AGENT_READY_TOOL_NAME } = contract;
 
 function isPlainObject(value) {
@@ -585,6 +586,46 @@ async function runAgentKernel({
     trace = { ...trace, updatedAt: now() };
     try { onTrace(contract.normalizeTrace(trace)); } catch {}
   };
+  const liveToolStates = new Map();
+  const clipToolLiveText = value => {
+    const raw = String(value ?? '');
+    return raw.length > MAX_TOOL_LIVE_TEXT ? raw.slice(-MAX_TOOL_LIVE_TEXT) : raw;
+  };
+  const publishToolLiveState = (stepId, state = {}) => {
+    if (!stepId) return;
+    const next = {
+      liveText: clipToolLiveText(state.liveText || ''),
+      liveReasoning: clipToolLiveText(state.liveReasoning || ''),
+      liveSourceCount: Math.max(0, Math.min(100000, Math.floor(Number(state.liveSourceCount) || 0))),
+    };
+    liveToolStates.set(stepId, next);
+    let found = false;
+    let changed = false;
+    const steps = trace.steps.map(step => {
+      if (!step || step.id !== stepId) return step;
+      found = true;
+      const currentText = typeof step.liveText === 'string' ? step.liveText : '';
+      const currentReasoning = typeof step.liveReasoning === 'string' ? step.liveReasoning : '';
+      const currentSourceCount = Number(step.liveSourceCount) || 0;
+      if (currentText === next.liveText
+        && currentReasoning === next.liveReasoning
+        && currentSourceCount === next.liveSourceCount) {
+        return step;
+      }
+      changed = true;
+      const updated = { ...step };
+      if (next.liveText) updated.liveText = next.liveText;
+      else delete updated.liveText;
+      if (next.liveReasoning) updated.liveReasoning = next.liveReasoning;
+      else delete updated.liveReasoning;
+      if (next.liveSourceCount > 0) updated.liveSourceCount = next.liveSourceCount;
+      else delete updated.liveSourceCount;
+      return updated;
+    });
+    if (!found || !changed) return;
+    trace = { ...trace, steps };
+    publishTrace();
+  };
   const visibleProcessText = () => appendProcessSegment(
     processHistoryText,
     clipProcessText(roundCommentaryText),
@@ -693,6 +734,43 @@ async function runAgentKernel({
       toolTimeoutError.toolTraceSummary = '等待超时，尚未确认结果';
       if (!toolController.signal.aborted) toolController.abort(toolTimeoutError);
     }, Math.floor(toolTimeoutMs));
+    const liveCallbacks = {};
+    if (item.name === contract.AGENT_TOOL_NAMES.webSearch) {
+      const currentLiveState = () => liveToolStates.get(item.stepId) || {};
+      const canPublishLive = () => Boolean(item.stepId)
+        && !toolController.signal.aborted
+        && !effectiveSignal.aborted
+        && trace.status === 'running';
+      liveCallbacks.onTextDelta = delta => {
+        if (!canPublishLive() || typeof delta !== 'string' || !delta) return;
+        const current = currentLiveState();
+        publishToolLiveState(item.stepId, {
+          ...current,
+          liveText: clipToolLiveText(String(current.liveText || '') + delta),
+        });
+      };
+      liveCallbacks.onReasoningDelta = delta => {
+        if (!canPublishLive() || typeof delta !== 'string' || !delta) return;
+        const current = currentLiveState();
+        publishToolLiveState(item.stepId, {
+          ...current,
+          liveReasoning: clipToolLiveText(String(current.liveReasoning || '') + delta),
+        });
+      };
+      liveCallbacks.onSources = sources => {
+        if (!canPublishLive() || !Array.isArray(sources)) return;
+        const current = currentLiveState();
+        const sourceCount = Math.min(100000, sources.length);
+        if (sourceCount === Number(current.liveSourceCount || 0)) return;
+        publishToolLiveState(item.stepId, { ...current, liveSourceCount: sourceCount });
+      };
+      liveCallbacks.onReset = () => {
+        if (!item.stepId || effectiveSignal.aborted) return;
+        const current = currentLiveState();
+        if (!current.liveText && !current.liveReasoning && !current.liveSourceCount) return;
+        publishToolLiveState(item.stepId, { liveText: '', liveReasoning: '', liveSourceCount: 0 });
+      };
+    }
     try {
       try {
         return await waitWithAbort(() => toolRuntime.execute({
@@ -705,6 +783,7 @@ async function runAgentKernel({
           timeoutMs: toolTimeoutMs,
           round,
           artifacts,
+          ...liveCallbacks,
         }), toolController.signal);
       } catch (error) {
         if (toolTimeoutError && !effectiveSignal.aborted) throw toolTimeoutError;
@@ -762,6 +841,7 @@ async function runAgentKernel({
   };
   const dispatchTool = async (item, attempt, round) => {
     item.stepId = reserveStepId(`tool-${item.callId}`);
+    liveToolStates.delete(item.stepId);
     const runningDisplay = imageRunningDisplay(item);
     reportTool(
       item,

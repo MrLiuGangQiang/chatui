@@ -283,8 +283,12 @@
   }
 
   function intentReasoningMarker(status = '') {
-    if (status === 'failed') return '✕';
-    if (status === 'completed') return '✓';
+    if (status === 'failed') {
+      return '<svg class="intent-reasoning-marker-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"/></svg><span class="intent-reasoning-marker-label">✕</span>';
+    }
+    if (status === 'completed') {
+      return '<svg class="intent-reasoning-marker-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.4 8.3 6.5 11.3 12.6 4.9"/></svg><span class="intent-reasoning-marker-label">✓</span>';
+    }
     if (status === 'pending') return '';
     return '·';
   }
@@ -293,8 +297,39 @@
     return '<span class="intent-reasoning-pulse" aria-hidden="true"></span>';
   }
 
+  function hasLiveToolOutput(step = {}) {
+    return Boolean(
+      String(step?.liveText || '')
+      || String(step?.liveReasoning || '')
+      || Number(step?.liveSourceCount) > 0
+    );
+  }
+
+  function liveToolOutputHtml(step = {}) {
+    if (String(step?.capability || '') !== 'web_search' && !hasLiveToolOutput(step)) return '';
+    const liveText = typeof step?.liveText === 'string' ? step.liveText : '';
+    const liveReasoning = typeof step?.liveReasoning === 'string' ? step.liveReasoning : '';
+    const liveSourceCount = Math.max(0, Math.floor(Number(step?.liveSourceCount) || 0));
+    const liveHidden = hasLiveToolOutput(step) ? '' : ' hidden';
+    const reasoningHidden = liveReasoning ? '' : ' hidden';
+    const textHidden = liveText ? '' : ' hidden';
+    const sourcesHidden = liveSourceCount > 0 ? '' : ' hidden';
+    return `<div class="intent-reasoning-step-live" data-live-tool-output="true"${liveHidden}>`
+      + `<div class="intent-reasoning-live-block" data-live-field="reasoning"${reasoningHidden}>`
+      + `<span class="intent-reasoning-live-label">思考</span>`
+      + `<div class="intent-reasoning-live-text">${escapeHtml(liveReasoning)}</div>`
+      + `</div>`
+      + `<div class="intent-reasoning-live-block" data-live-field="text"${textHidden}>`
+      + `<span class="intent-reasoning-live-label">搜索输出</span>`
+      + `<div class="intent-reasoning-live-text">${escapeHtml(liveText)}</div>`
+      + `</div>`
+      + `<div class="intent-reasoning-live-sources" data-live-field="sources"${sourcesHidden}>已获取 ${liveSourceCount} 个来源</div>`
+      + `</div>`;
+  }
+
   function intentReasoningHtml(trace = {}, { collapsed = false, currentStatus = '', headerTitle = '', variant = '' } = {}) {
     const steps = Array.isArray(trace?.steps) ? trace.steps : [];
+    const hasLiveOutput = steps.some(hasLiveToolOutput);
     const humanize = executionStatus.humanizeStatusText || (value => String(value || ''));
     const terminal = ['ready', 'failed', 'cancelled'].includes(String(trace?.status || ''));
     const derivedStatus = traceStatusTitle(trace);
@@ -324,11 +359,14 @@
       const isCurrent = !terminal && step === current;
       const isRunning = status === 'running';
       const hasProgress = progressStepIndex === index;
+      const hasLive = hasLiveToolOutput(step);
+      const liveOutput = liveToolOutputHtml(step);
       const marker = isRunning ? intentReasoningRunningMarker() : intentReasoningMarker(status);
       const statusText = stepStatusLabel(status);
       const classes = [
         'intent-reasoning-step',
         hasProgress ? 'has-progress' : '',
+        hasLive ? 'has-live' : '',
         isCurrent ? 'is-current' : '',
         isRunning ? 'is-running-step' : '',
         status === 'failed' ? 'is-failed' : '',
@@ -344,10 +382,15 @@
       const detail = stepDetail
         ? `<span class="intent-reasoning-step-detail" title="${escapeAttr(stepDetail)}">${escapeHtml(stepDetail)}</span>`
         : '';
-      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${statusBadge}${hasProgress ? stepProgressHtml : ''}</span></div>`;
+      const stepIdAttr = step?.id ? ` data-step-id="${escapeAttr(String(step.id))}"` : '';
+      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${stepIdAttr}${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${statusBadge}${hasProgress ? stepProgressHtml : ''}${liveOutput}</span></div>`;
     }).join('');
     const scrollable = steps.length > 5;
-    const stepsClass = `intent-reasoning-steps${scrollable ? ' is-scrollable' : ''}`;
+    const stepsClass = [
+      'intent-reasoning-steps',
+      scrollable ? 'is-scrollable' : '',
+      hasLiveOutput ? 'has-live-output' : '',
+    ].filter(Boolean).join(' ');
     const stepsAttrs = scrollable
       ? ` tabindex="0" aria-label="处理步骤，共 ${steps.length} 项，超过 5 项可滚动查看"`
       : '';
@@ -526,6 +569,8 @@
     traceStatusTitle,
     currentTraceStep,
     intentReasoningHtml,
+    hasLiveToolOutput,
+    liveToolOutputHtml,
     scrollIntentReasoningToCurrent,
     attachIntentReasoningTrace,
     dismissIntentReasoningTrace,

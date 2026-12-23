@@ -196,8 +196,27 @@ async function testAuthRoutesIssueSessionCookieAndAdminRoutesEnforceRole() {
   const temp = tempDirectory();
   const accountService = createAccountService({ filePath: temp.filePath });
   const pluginCalls = [];
+  let storedWebSearch = {
+    baseUrl: 'https://search.example/v1',
+    model: 'deepseek-pro',
+    enabledByDefault: true,
+    hasApiKey: true,
+    configured: true,
+  };
   const pluginService = {
     adminServers: () => [{ id: 'demo', label: 'Demo', url: 'https://mcp.example.com/mcp', authMode: 'server', enabled: true, hasToken: true, extraHeaderNames: [] }],
+    adminWebSearchConfig: () => ({ ...storedWebSearch }),
+    async saveWebSearchConfig(input) {
+      pluginCalls.push({ type: 'save-web-search', input });
+      storedWebSearch = {
+        baseUrl: String(input.baseUrl || storedWebSearch.baseUrl || ''),
+        model: String(input.model || storedWebSearch.model || ''),
+        enabledByDefault: input.enabledByDefault !== false,
+        hasApiKey: input.clearApiKey === true ? false : (!!input.apiKey || storedWebSearch.hasApiKey === true),
+        configured: Boolean(input.baseUrl && input.model),
+      };
+      return { ...storedWebSearch };
+    },
     async saveMcpServers(servers, options) {
       pluginCalls.push({ type: 'save', servers, options });
       return servers;
@@ -247,6 +266,10 @@ async function testAuthRoutesIssueSessionCookieAndAdminRoutesEnforceRole() {
     assert.strictEqual(unauthenticatedList.status, 401);
     assert.strictEqual(unauthenticatedList.json.error.code, 'AUTH_REQUIRED');
 
+    const unauthenticatedWebSearch = await invoke(routeAdmin, { url: '/api/admin/web-search' });
+    assert.strictEqual(unauthenticatedWebSearch.status, 401);
+    assert.strictEqual(unauthenticatedWebSearch.json.error.code, 'AUTH_REQUIRED');
+
     const adminList = await invoke(routeAdmin, { url: '/api/admin/mcp-servers', headers: { cookie: adminCookie } });
     assert.strictEqual(adminList.status, 200);
     assert.strictEqual(adminList.json.servers.length, 1);
@@ -271,6 +294,32 @@ async function testAuthRoutesIssueSessionCookieAndAdminRoutesEnforceRole() {
     assert.strictEqual(tested.status, 200);
     assert.strictEqual(tested.json.connected, true);
     assert.strictEqual(pluginCalls[1].type, 'test');
+
+    const adminWebSearch = await invoke(routeAdmin, { url: '/api/admin/web-search', headers: { cookie: adminCookie } });
+    assert.strictEqual(adminWebSearch.status, 200);
+    assert.deepStrictEqual(adminWebSearch.json, { webSearch: storedWebSearch });
+    assert.ok(!adminWebSearch.body.includes('sk-'), 'admin config response must not echo API keys');
+    assert.strictEqual(header(adminWebSearch.headers, 'cache-control'), 'private, no-store, no-cache, max-age=0, must-revalidate');
+    assert.strictEqual(header(adminWebSearch.headers, 'access-control-allow-origin'), '');
+
+    const savedWebSearch = await invoke(routeAdmin, {
+      method: 'PUT',
+      url: '/api/admin/web-search',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        baseUrl: 'https://search.example/v2',
+        model: 'deepseek-v4-pro',
+        apiKey: 'sk-secret-new',
+        enabledByDefault: false,
+      }),
+    });
+    assert.strictEqual(savedWebSearch.status, 200);
+    assert.strictEqual(savedWebSearch.json.webSearch.baseUrl, 'https://search.example/v2');
+    assert.strictEqual(savedWebSearch.json.webSearch.hasApiKey, true);
+    assert.strictEqual(Object.hasOwn(savedWebSearch.json.webSearch, 'apiKey'), false);
+    assert.ok(!savedWebSearch.body.includes('sk-secret-new'));
+    const webSearchCall = pluginCalls.find(call => call.type === 'save-web-search');
+    assert.strictEqual(webSearchCall.input.apiKey, 'sk-secret-new');
 
     const closedRegister = await invoke(routeAuth, {
       method: 'POST',
@@ -298,6 +347,12 @@ async function testAuthRoutesIssueSessionCookieAndAdminRoutesEnforceRole() {
     });
     assert.strictEqual(userList.status, 403);
     assert.strictEqual(userList.json.error.code, 'ADMIN_REQUIRED');
+    const userWebSearch = await invoke(legacyUserAdminRoutes.routeAdmin, {
+      url: '/api/admin/web-search',
+      headers: { cookie: 'chatui_session=legacy-user-session-token-123456' },
+    });
+    assert.strictEqual(userWebSearch.status, 403);
+    assert.strictEqual(userWebSearch.json.error.code, 'ADMIN_REQUIRED');
 
     const logout = await invoke(routeAuth, {
       method: 'POST',

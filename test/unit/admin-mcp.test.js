@@ -413,6 +413,8 @@ async function testAdminServiceUsesCredentialedJsonEndpoints() {
     if (url === '/api/admin/mcp-servers' && options.method === 'GET') return jsonResponse({ servers: [] });
     if (url === '/api/admin/mcp-servers' && options.method === 'PUT') return jsonResponse({ servers: [] });
     if (url === '/api/admin/mcp-servers/test') return jsonResponse({ connected: true, toolCount: 0, tools: [] });
+    if (url === '/api/admin/web-search' && options.method === 'GET') return jsonResponse({ webSearch: { baseUrl: 'https://search.example/v1', model: 'deepseek-pro', enabledByDefault: true, hasApiKey: true, configured: true } });
+    if (url === '/api/admin/web-search' && options.method === 'PUT') return jsonResponse({ webSearch: { baseUrl: 'https://search.example/v2', model: 'deepseek-v4', enabledByDefault: false, hasApiKey: true, configured: true } });
     return jsonResponse({ error: { code: 'ADMIN_REQUIRED', message: '当前账号不是管理员' } }, 403);
   };
 
@@ -423,6 +425,8 @@ async function testAdminServiceUsesCredentialedJsonEndpoints() {
   await adminService.listMcpServers(fetchImpl);
   await adminService.saveMcpServers({ servers: [{ id: 'demo', url: 'https://mcp.example.com/mcp', authMode: 'none' }] }, fetchImpl);
   await adminService.testMcpServer({ id: 'demo', url: 'https://mcp.example.com/mcp', authMode: 'none' }, fetchImpl);
+  await adminService.getWebSearchConfig(fetchImpl);
+  await adminService.saveWebSearchConfig({ baseUrl: 'https://search.example/v2', model: 'deepseek-v4', apiKey: 'sk-new-key', enabledByDefault: false }, fetchImpl);
 
   assert.deepStrictEqual(calls.map(call => `${call.options.method} ${call.url}`), [
     'GET /api/auth/session',
@@ -432,6 +436,8 @@ async function testAdminServiceUsesCredentialedJsonEndpoints() {
     'GET /api/admin/mcp-servers',
     'PUT /api/admin/mcp-servers',
     'POST /api/admin/mcp-servers/test',
+    'GET /api/admin/web-search',
+    'PUT /api/admin/web-search',
   ]);
   assert.ok(calls.every(call => call.options.credentials === 'same-origin'));
   assert.ok(calls.every(call => call.options.cache === 'no-store'));
@@ -448,9 +454,9 @@ async function testAdminServiceUsesCredentialedJsonEndpoints() {
   );
 }
 
-function createWorkflowFixture({ initialSession, servers = [], tools = null, testConnected = true } = {}) {
+function createWorkflowFixture({ initialSession, servers = [], tools = null, testConnected = true, url = 'http://localhost/admin', webSearch = null } = {}) {
   const html = fs.readFileSync(path.join(__dirname, '../../client/admin.html'), 'utf8');
-  const dom = new JSDOM(html, { url: 'http://localhost/admin' });
+  const dom = new JSDOM(html, { url });
   const document = dom.window.document;
   const workflowTools = Array.isArray(tools)
     ? tools
@@ -463,6 +469,16 @@ function createWorkflowFixture({ initialSession, servers = [], tools = null, tes
     servers: JSON.parse(JSON.stringify(servers)),
     savedPayloads: [],
     testedServers: [],
+    webSearch: webSearch
+      ? {
+          baseUrl: String(webSearch.baseUrl || ''),
+          model: String(webSearch.model || ''),
+          enabledByDefault: webSearch.enabledByDefault !== false,
+          hasApiKey: webSearch.hasApiKey === true,
+          configured: webSearch.configured === true,
+        }
+      : { baseUrl: '', model: '', enabledByDefault: true, hasApiKey: false, configured: false },
+    savedWebSearchPayloads: [],
   };
   const service = {
     async getSession() { return state.session; },
@@ -500,6 +516,21 @@ function createWorkflowFixture({ initialSession, servers = [], tools = null, tes
         };
       });
       return { servers: state.servers };
+    },
+    async getWebSearchConfig() { return { webSearch: { ...state.webSearch } }; },
+    async saveWebSearchConfig(payload) {
+      state.savedWebSearchPayloads.push(JSON.parse(JSON.stringify(payload)));
+      const baseUrl = String(payload.baseUrl || state.webSearch.baseUrl || '');
+      const model = String(payload.model || state.webSearch.model || '');
+      const hasApiKey = !!String(payload.apiKey || '').trim() || state.webSearch.hasApiKey === true;
+      state.webSearch = {
+        baseUrl,
+        model,
+        enabledByDefault: payload.enabledByDefault !== false,
+        hasApiKey,
+        configured: Boolean(baseUrl && model && hasApiKey),
+      };
+      return { webSearch: { ...state.webSearch } };
     },
     async testMcpServer(server) {
       state.testedServers.push(server);
@@ -1689,8 +1720,12 @@ function testAdminMcpUiAndDeploymentWiring() {
   assert.ok(adminDocument.querySelector('aside.admin-sidebar'), 'admin console must use a standard sidebar shell');
   assert.ok(adminDocument.querySelector('header.admin-topbar'), 'admin console must use a standard top bar');
   assert.ok(adminDocument.querySelector('main.admin-main'));
-  assert.strictEqual(adminDocument.querySelectorAll('.admin-nav-item').length, 1);
-  assert.strictEqual(adminDocument.querySelector('.admin-nav-item')?.textContent.trim(), 'MCP 服务');
+  assert.strictEqual(adminDocument.querySelectorAll('.admin-nav-item').length, 2);
+  assert.deepStrictEqual(
+    [...adminDocument.querySelectorAll('.admin-nav-item')].map(item => item.textContent.trim()),
+    ['MCP 服务', '联网搜索'],
+  );
+  assert.strictEqual(adminDocument.querySelector('[data-admin-nav="web-search"]')?.getAttribute('href'), '/admin?view=web-search');
   assert.ok(adminDocument.querySelector('.admin-sidebar-account'));
   assert.ok(adminDocument.getElementById('adminSidebarUser'));
   assert.ok(adminDocument.getElementById('adminSidebarLogout'));
@@ -1722,6 +1757,10 @@ function testAdminMcpUiAndDeploymentWiring() {
   assert.match(adminCss, /\.admin-empty-actions/);
   assert.match(adminCss, /\.admin-empty-icon \.admin-mcp-logo/);
   assert.match(adminCss, /\.admin-editor-view/);
+  assert.match(adminCss, /\.admin-web-search-view/);
+  assert.match(adminCss, /\.admin-web-search-form/);
+  assert.match(adminCss, /\.admin-web-search-fields\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s,
+    'web search fields must keep URL, API Key, and model in one compact row');
   assert.match(adminCss, /\.admin-editor-bar/);
   assert.match(adminCss, /\.admin-editor-body/);
   assert.match(adminCss, /\.admin-editor-group/);
@@ -2003,6 +2042,139 @@ function testAdminPageIsServedAtAdminRoute() {
   assert.strictEqual(index.body.includes('accountModal'), false);
 }
 
+async function testAdminWebSearchWorkflowOrdersUrlKeyModelAndSavesSecret() {
+  const fixture = createWorkflowFixture({
+    url: 'http://localhost/admin?view=web-search',
+    initialSession: {
+      authenticated: true,
+      user: { id: 'u-admin', username: 'admin', role: 'admin' },
+      setupRequired: false,
+    },
+    webSearch: {
+      baseUrl: 'https://search.example/v1',
+      model: 'deepseek-pro',
+      enabledByDefault: true,
+      hasApiKey: true,
+      configured: true,
+    },
+  });
+  const { dom, document, state, workflow } = fixture;
+  try {
+    workflow.init();
+    await waitFor(() => workflow.getState().view === 'web-search' && workflow.getState().loadingWebSearch === false);
+
+    assert.strictEqual(document.getElementById('adminTopbarTitle')?.textContent, '联网搜索');
+    assert.ok(document.querySelector('[data-admin-nav="web-search"]')?.classList.contains('is-active'));
+    assert.ok(!document.querySelector('[data-admin-nav="mcp"]')?.classList.contains('is-active'));
+    const form = document.getElementById('adminWebSearchForm');
+    assert.ok(form, 'web search view must render its admin form');
+    const initialKey = document.getElementById('adminWebSearchApiKey');
+    const baseUrlInput = document.getElementById('adminWebSearchBaseUrl');
+    const modelInput = document.getElementById('adminWebSearchModel');
+    assert.strictEqual(baseUrlInput?.value, 'https://search.example/v1');
+    assert.strictEqual(modelInput?.value, 'deepseek-pro');
+    assert.strictEqual(document.getElementById('adminWebSearchEnabledByDefault')?.checked, true);
+    assert.strictEqual(initialKey?.value, '', 'stored API key must not be echoed into the form');
+    assert.match(initialKey?.placeholder || '', /已保存，留空保持不变/);
+    assert.strictEqual(initialKey?.getAttribute('aria-required'), 'true');
+    assert.strictEqual(document.getElementById('adminWebSearchClearApiKey'), null,
+      'a required API key must not expose a clear-to-empty action');
+    const keyField = initialKey.closest('.admin-field');
+    assert.ok(keyField?.textContent.includes('API Key') && keyField?.textContent.includes('必填'));
+    assert.strictEqual(keyField?.textContent.includes('可选'), false);
+    const fieldOrder = [...form.querySelectorAll('.admin-web-search-fields > .admin-field')]
+      .map(field => field.querySelector('input')?.id);
+    assert.deepStrictEqual(fieldOrder, ['adminWebSearchBaseUrl', 'adminWebSearchApiKey', 'adminWebSearchModel'],
+      'web search fields must follow URL, API Key, model order');
+    assert.ok((baseUrlInput.compareDocumentPosition(initialKey) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      'Base URL field must appear before API Key');
+    assert.ok((initialKey.compareDocumentPosition(modelInput) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      'API Key field must appear before model');
+
+    initialKey.value = 'sk-new-key';
+    initialKey.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    const toggle = document.getElementById('adminWebSearchKeyToggle');
+    assert.strictEqual(toggle.disabled, false);
+    toggle.click();
+    assert.strictEqual(initialKey.type, 'text', 'API key visibility toggle must work before saving');
+    toggle.click();
+    assert.strictEqual(initialKey.type, 'password');
+
+    baseUrlInput.value = 'https://search.example/v2';
+    modelInput.value = 'deepseek-v4-pro';
+    document.getElementById('adminWebSearchEnabledByDefault').checked = false;
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => state.savedWebSearchPayloads.length === 1);
+    assert.deepStrictEqual(state.savedWebSearchPayloads[0], {
+      baseUrl: 'https://search.example/v2',
+      model: 'deepseek-v4-pro',
+      enabledByDefault: false,
+      apiKey: 'sk-new-key',
+    });
+    await waitFor(() => document.getElementById('adminWebSearchSaveBtn')?.disabled === false);
+    assert.match(document.getElementById('adminNotice')?.textContent || '', /已保存并立即生效/);
+    assert.ok(!document.getElementById('adminBody').innerHTML.includes('sk-new-key'));
+
+    const savedKeyInput = document.getElementById('adminWebSearchApiKey');
+    assert.strictEqual(savedKeyInput.value, '');
+    assert.match(savedKeyInput.placeholder, /已保存，留空保持不变/);
+    assert.strictEqual(document.getElementById('adminWebSearchClearApiKey'), null);
+    document.getElementById('adminWebSearchModel').value = 'deepseek-v4';
+    document.getElementById('adminWebSearchForm').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => state.savedWebSearchPayloads.length === 2);
+    assert.deepStrictEqual(state.savedWebSearchPayloads[1], {
+      baseUrl: 'https://search.example/v2',
+      model: 'deepseek-v4',
+      enabledByDefault: false,
+    });
+    assert.strictEqual(state.webSearch.hasApiKey, true, 'a blank edit must preserve the stored API key');
+  } finally {
+    dom.window.close();
+  }
+}
+
+async function testAdminWebSearchRequiresApiKeyBeforeFirstSave() {
+  const fixture = createWorkflowFixture({
+    url: 'http://localhost/admin?view=web-search',
+    initialSession: {
+      authenticated: true,
+      user: { id: 'u-admin', username: 'admin', role: 'admin' },
+      setupRequired: false,
+    },
+    webSearch: {
+      baseUrl: 'https://search.example/v1',
+      model: 'deepseek-pro',
+      enabledByDefault: true,
+      hasApiKey: false,
+      configured: false,
+    },
+  });
+  const { dom, document, state, workflow } = fixture;
+  try {
+    workflow.init();
+    await waitFor(() => workflow.getState().view === 'web-search' && workflow.getState().loadingWebSearch === false);
+    const form = document.getElementById('adminWebSearchForm');
+    const keyInput = document.getElementById('adminWebSearchApiKey');
+    assert.strictEqual(keyInput.required, true, 'a missing API key must be marked required');
+    assert.match(keyInput.closest('.admin-field')?.textContent || '', /API Key\s*必填/);
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => (document.getElementById('adminNotice')?.textContent || '').includes('请填写 API Key'));
+    assert.strictEqual(state.savedWebSearchPayloads.length, 0);
+
+    keyInput.value = 'sk-first-key';
+    keyInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await waitFor(() => state.savedWebSearchPayloads.length === 1);
+    assert.deepStrictEqual(state.savedWebSearchPayloads[0], {
+      baseUrl: 'https://search.example/v1',
+      model: 'deepseek-pro',
+      enabledByDefault: true,
+      apiKey: 'sk-first-key',
+    });
+  } finally {
+    dom.window.close();
+  }
+}
 module.exports = [
   testAdminMcpMenuSeparatesSecretsAndPreservesExistingValues,
   testMcpConnectionTestReusesStoredTokenAndReturnsSafeTools,
@@ -2025,4 +2197,6 @@ module.exports = [
   testAdminPageAutoInitializesFromModuleRegistry,
   testAdminWorkflowHidesRegistrationAfterAdminExists,
   testAdminPageIsServedAtAdminRoute,
+  testAdminWebSearchWorkflowOrdersUrlKeyModelAndSavesSecret,
+  testAdminWebSearchRequiresApiKeyBeforeFirstSave,
 ];

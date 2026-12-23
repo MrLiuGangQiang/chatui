@@ -35,13 +35,13 @@ function createAgentToolRuntime({
   baseUrl = '',
   providerCapabilities = null,
   webSearchCapability = null,
+  webSearchConfig = null,
   onArtifactsReady = null,
   upstreamFetch = null,
   errorLog = null,
   now = () => new Date(),
 } = {}) {
   if (!request) throw new TypeError('Agent request is required');
-  const resolvedBaseUrl = String(baseUrl || upstream?.baseUrl || '').trim();
   const mcpAdapter = createMcpToolAdapter({ pluginService, request });
   const imageAdapter = createImageToolAdapter({
     request,
@@ -53,9 +53,9 @@ function createAgentToolRuntime({
   });
   const webSearchAdapter = createWebSearchToolAdapter({
     request,
-    upstream,
-    baseUrl: resolvedBaseUrl,
+    webSearchConfig,
     webSearchCapability,
+    upstreamTimeoutMs: Number(upstream?.upstreamTimeoutMs) || undefined,
     upstreamFetch,
     errorLog,
     now,
@@ -123,6 +123,10 @@ function createAgentToolRuntime({
         timeoutMs: call.timeoutMs,
         request: call.request,
         round: call.round,
+        onTextDelta: call.onTextDelta,
+        onReasoningDelta: call.onReasoningDelta,
+        onSources: call.onSources,
+        onReset: call.onReset,
       });
     }
     throw registryError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400);

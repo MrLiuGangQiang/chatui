@@ -16,6 +16,9 @@ const PUBLIC_SERVER_ERROR_CODES = new Set([
   'MCP_ADMIN_UNAVAILABLE',
   'MCP_CONFIG_PATH_MISSING',
   'MCP_CONFIG_WRITE_FAILED',
+  'WEB_SEARCH_ADMIN_UNAVAILABLE',
+  'WEB_SEARCH_CONFIG_PATH_MISSING',
+  'WEB_SEARCH_CONFIG_WRITE_FAILED',
 ]);
 
 function adminRouteError(message, code, statusCode) {
@@ -72,10 +75,38 @@ function createAdminRoutes({ accountService, pluginService, errorLog } = {}) {
     return pluginService;
   }
 
+  function requireWebSearchAdmin() {
+    if (!pluginService
+      || typeof pluginService.adminWebSearchConfig !== 'function'
+      || typeof pluginService.saveWebSearchConfig !== 'function') {
+      throw adminRouteError('联网搜索后台配置暂不可用，请稍后重试', 'WEB_SEARCH_ADMIN_UNAVAILABLE', 503);
+    }
+    return pluginService;
+  }
+
   async function routeAdmin(req, res) {
     const pathname = String(req.url || '').split('?')[0];
     try {
       await requireAdmin(req);
+
+      if (pathname === '/api/admin/web-search') {
+        const webSearchService = requireWebSearchAdmin();
+        if (req.method === 'GET') {
+          const webSearch = await Promise.resolve(webSearchService.adminWebSearchConfig());
+          return sendJson(res, 200, { webSearch }, ADMIN_HEADERS);
+        }
+        if (req.method === 'PUT') {
+          requireJson(req);
+          const body = parseJson(await readBody(req, { maxBytes: MAX_ADMIN_BODY_BYTES }));
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw adminRouteError('请提交有效的联网搜索配置', 'WEB_SEARCH_CONFIG_INVALID', 400);
+          }
+          const webSearch = await webSearchService.saveWebSearchConfig(body);
+          return sendJson(res, 200, { webSearch }, ADMIN_HEADERS);
+        }
+        return methodNotAllowed(res);
+      }
+
       const service = requirePluginAdmin();
 
       if (pathname === '/api/admin/mcp-servers') {

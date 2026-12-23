@@ -44,7 +44,8 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_RESPONSE_TOO_LARGE: '模型响应过大，已停止处理。请缩小问题范围后重试。',
   AGENT_STREAM_INVALID_EVENT: '模型响应格式异常，请重试；如果反复失败，请检查模型或网关配置。',
   AGENT_MODEL_TOOLS_UNSUPPORTED: '当前模型接口不支持 Responses 或工具调用，请切换支持该能力的模型或网关后重试。',
-  AGENT_WEB_SEARCH_UNSUPPORTED: '联网搜索已开启，但当前模型或网关不支持可用的联网搜索方式。请切换支持联网搜索的模型或 Endpoint 后重试，或在工具面板关闭联网搜索。',
+  AGENT_WEB_SEARCH_UNSUPPORTED: '当前联网搜索服务或配置的搜索模型不支持可用的搜索方式。请联系管理员检查搜索配置，或在工具面板关闭联网搜索后重试。',
+  AGENT_WEB_SEARCH_UNCONFIGURED: '联网搜索尚未在管理后台配置，请联系管理员，或在工具面板关闭联网搜索后重试。',
   AGENT_MODEL_FAILED: 'AI 没有正常返回内容，请重试；如果反复失败，请切换模型或检查 Endpoint。',
   AGENT_UPSTREAM_AUTH_FAILED: '模型服务鉴权失败，请检查 API Key、Endpoint 权限和模型配置后重试。',
   AGENT_UPSTREAM_RATE_LIMITED: '模型服务请求过于频繁或额度不足，请稍后重试或检查账户额度。',
@@ -400,6 +401,9 @@ async function runAgentJob(job, {
         pluginService,
         baseUrl: job.baseUrl,
         webSearchCapability,
+        webSearchConfig: typeof pluginService?.webSearchConfig === 'function'
+          ? pluginService.webSearchConfig()
+          : null,
         errorLog,
         resources: request.resources,
         artifacts: job.artifacts,

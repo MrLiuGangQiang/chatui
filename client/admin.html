@@ -6,7 +6,7 @@
   <title>ChatUI 管理后台</title>
   <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml" />
   <link rel="shortcut icon" href="/favicon.svg?v=2" type="image/svg+xml" />
-  <link rel="stylesheet" href="/styles/admin.css?v=1.0.0-admin-mcp-console-16-compact-editor-head" />
+  <link rel="stylesheet" href="/styles/admin.css?v=1.2.1-url-key-model-order" />
 </head>
 <body class="admin-page admin-mode-auth">
   <div class="admin-shell">
@@ -19,9 +19,13 @@
       </a>
       <nav class="admin-nav" aria-label="系统配置">
         <span class="admin-nav-label">系统配置</span>
-        <a class="admin-nav-item is-active" href="/admin" aria-current="page" aria-label="MCP 服务" title="MCP 服务">
+        <a class="admin-nav-item is-active" href="/admin" data-admin-nav="mcp" aria-current="page" aria-label="MCP 服务" title="MCP 服务">
           <svg class="admin-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
           <span>MCP 服务</span>
+        </a>
+        <a class="admin-nav-item" href="/admin?view=web-search" data-admin-nav="web-search" aria-label="联网搜索" title="联网搜索">
+          <svg class="admin-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/><path d="M8 11h6M11 8v6"/></svg>
+          <span>联网搜索</span>
         </a>
       </nav>
       <div class="admin-sidebar-footer">
@@ -82,7 +86,7 @@
   </div>
   <script src="/client/runtime/module-registry.js?v=1.0.0"></script>
   <script src="/shared/rich-text.js?v=1.0.0-admin-mcp-console-16-compact-editor-head"></script>
-  <script src="/client/services/admin-service.js?v=1.0.0-admin-mcp-console-16-compact-editor-head"></script>
-  <script src="/client/features/admin/workflow.js?v=1.0.0-admin-mcp-console-16-compact-editor-head"></script>
+  <script src="/client/services/admin-service.js?v=1.1.0-server-web-search"></script>
+  <script src="/client/features/admin/workflow.js?v=1.2.2-url-key-model-order"></script>
 </body>
 </html>

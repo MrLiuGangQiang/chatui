@@ -1988,6 +1988,95 @@ async function testAgentKernelDoesNotFallbackForNonSearchErrors() {
   assert.strictEqual(fallbackCalls, 0, 'auth, rate-limit, timeout, and network failures must not be misread as search incompatibility');
 }
 
+async function testAgentKernelStreamsBuiltinSearchOutputIntoItsTraceStep() {
+  const events = [];
+  const traces = [];
+  let turn = 0;
+  let sawDraft = false;
+  let sawLiveBeforeReturn = false;
+  const searchDescriptor = tool('search_web', {
+    title: '联网搜索',
+    capability: 'web_search',
+    cachePolicy: 'never',
+    toolName: 'search_web',
+  });
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async ({ onTextDelta }) => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          reasoning: '',
+          functionCalls: [toolCall('search_1', 'search_web', { query: '测试搜索' })],
+          nativeTools: [],
+        };
+      }
+      onTextDelta('最终回答');
+      return {
+        text: '最终回答',
+        reasoning: '',
+        streamedText: true,
+        functionCalls: [],
+        nativeTools: [],
+      };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [searchDescriptor], providerTools: [] }),
+      async execute(call) {
+        call.onReasoningDelta('先搜索。');
+        call.onTextDelta('草稿');
+        sawDraft = traces.some(trace => trace.steps.some(step => (
+          step.toolName === 'search_web' && step.liveText === '草稿'
+        )));
+        call.onReset();
+        call.onTextDelta('搜索');
+        sawLiveBeforeReturn = traces.some(trace => trace.steps.some(step => (
+          step.toolName === 'search_web'
+          && step.status === 'running'
+          && step.liveText === '搜索'
+          && !step.liveReasoning
+        )));
+        call.onReasoningDelta('先搜索。');
+        call.onTextDelta('结果');
+        call.onSources([{ url: 'https://example.com/a', title: '来源 A' }]);
+        return {
+          content: JSON.stringify({
+            ok: true,
+            query: '测试搜索',
+            answer: '搜索结果',
+            sources: [{ url: 'https://example.com/a', title: '来源 A' }],
+            sourceCount: 1,
+          }),
+          display: {
+            capability: 'web_search',
+            label: '联网搜索（1 个来源）',
+            summary: '已完成联网搜索，找到 1 个来源',
+          },
+        };
+      },
+    },
+    onEvent: event => events.push(event),
+    onTrace: trace => traces.push(trace),
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(sawDraft, true, 'search deltas must publish a running trace before the tool returns');
+  assert.strictEqual(sawLiveBeforeReturn, true, 'reset and later search deltas must update the same running search step');
+  const searchStep = result.trace.steps.find(step => step.toolName === 'search_web');
+  assert.ok(searchStep);
+  assert.strictEqual(searchStep.status, 'completed');
+  assert.strictEqual(searchStep.liveText, '搜索结果');
+  assert.strictEqual(searchStep.liveReasoning, '先搜索。');
+  assert.strictEqual(searchStep.liveSourceCount, 1, 'sources discovered by the search tool must be visible in its live step');
+  assert.deepStrictEqual(
+    events.filter(event => event.type === 'text_delta').map(event => event.delta),
+    ['最终回答'],
+    'search sub-response text must not leak into the final answer stream',
+  );
+  assert.strictEqual(result.text, '最终回答');
+}
+
 module.exports = [
   testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff,
   testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate,
@@ -2050,4 +2139,5 @@ module.exports = [
   testAgentKernelPreservesUpstreamErrorWhenAllSearchCandidatesFail,
   testAgentKernelDoesNotFallbackAfterSearchOutputStarted,
   testAgentKernelDoesNotFallbackForNonSearchErrors,
+  testAgentKernelStreamsBuiltinSearchOutputIntoItsTraceStep,
 ];

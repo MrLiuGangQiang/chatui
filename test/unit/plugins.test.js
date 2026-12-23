@@ -184,6 +184,9 @@ function createPluginWorkflowFixture(initialSelected = [], panelPlugins = PANEL_
     },
     clearClientToken: connectionId => { delete state.clientTokens[connectionId]; },
     webSearchEnabled: () => state.webSearchEnabled !== false,
+    ...(options.webSearchState
+      ? { webSearchState: () => ({ ...options.webSearchState, enabled: state.webSearchEnabled !== false }) }
+      : {}),
     saveWebSearchEnabled: enabled => {
       state.webSearchEnabled = enabled !== false;
       state.savedWebSearch.push(state.webSearchEnabled);
@@ -3231,6 +3234,77 @@ async function testBackendDefaultMcpSelectionUsesSafeAuthorizedTools() {
   assert.deepStrictEqual(service.defaultSelectedToolIds({ [clientPlugin.connectionId]: 'user-token' }), ['server:search', 'client:profile']);
 }
 
+async function testWebSearchServerConfigPersistsSecretAndPublishesPolicy() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-web-search-config-'));
+  const filePath = path.join(directory, 'plugins.json');
+  try {
+    const service = createPluginService({ configPath: filePath, assertUrl: async () => true });
+    assert.deepStrictEqual(service.publicWebSearchConfig(), { configured: false, enabledByDefault: true });
+    await assert.rejects(
+      () => service.saveWebSearchConfig({
+        baseUrl: 'https://search.example/v1',
+        model: 'deepseek-pro',
+        enabledByDefault: true,
+      }),
+      error => error.code === 'WEB_SEARCH_API_KEY_REQUIRED',
+    );
+    const saved = await service.saveWebSearchConfig({
+      baseUrl: 'https://search.example/v1/',
+      apiKey: 'Bearer sk-search-secret',
+      model: 'deepseek-pro',
+      enabledByDefault: false,
+    });
+    assert.deepStrictEqual(saved, {
+      baseUrl: 'https://search.example/v1',
+      model: 'deepseek-pro',
+      enabledByDefault: false,
+      hasApiKey: true,
+      configured: true,
+    });
+    assert.strictEqual(Object.hasOwn(saved, 'apiKey'), false, 'admin config must never return the stored API key');
+    assert.deepStrictEqual(service.publicWebSearchConfig(), { configured: true, enabledByDefault: false });
+    assert.strictEqual(service.webSearchConfig().apiKey, 'sk-search-secret');
+    let persisted = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    assert.strictEqual(persisted.webSearch.apiKey, 'sk-search-secret');
+
+    const kept = await service.saveWebSearchConfig({
+      baseUrl: 'https://search.example/v2',
+      model: 'deepseek-v4-pro',
+      enabledByDefault: true,
+    });
+    assert.strictEqual(kept.hasApiKey, true, 'a blank API key must preserve the stored key');
+    assert.strictEqual(service.webSearchConfig().apiKey, 'sk-search-secret');
+
+    await service.saveMcpServers([{ id: 'demo', url: 'https://mcp.example.com/mcp', authMode: 'none' }]);
+    persisted = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    assert.strictEqual(persisted.webSearch.model, 'deepseek-v4-pro', 'saving MCP servers must preserve server web search config');
+    assert.strictEqual(persisted.webSearch.apiKey, 'sk-search-secret');
+
+    await assert.rejects(
+      () => service.saveWebSearchConfig({
+        baseUrl: 'https://search.example/v2',
+        model: 'deepseek-v4-pro',
+        enabledByDefault: true,
+        clearApiKey: true,
+      }),
+      error => error.code === 'WEB_SEARCH_API_KEY_REQUIRED',
+    );
+    assert.strictEqual(service.adminWebSearchConfig().hasApiKey, true);
+    assert.strictEqual(service.webSearchConfig().apiKey, 'sk-search-secret');
+    assert.strictEqual(service.publicWebSearchConfig().configured, true);
+    await assert.rejects(
+      () => service.saveWebSearchConfig({
+        baseUrl: 'https://search.example/v2',
+        apiKey: 'sk-search-secret',
+        model: '',
+      }),
+      error => error.code === 'WEB_SEARCH_CONFIG_INCOMPLETE',
+    );
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 function testWebSearchToolPreferenceDefaultsOnAndPersistsGlobally() {
   const storage = createMemoryStorage();
   assert.strictEqual(pluginService.WEB_SEARCH_ENABLED_KEY, 'chatui.tools.web-search-enabled.v1');
@@ -3250,6 +3324,41 @@ function testWebSearchToolPreferenceDefaultsOnAndPersistsGlobally() {
   }), false);
 }
 
+function testWebSearchStateFollowsServerPolicyAndUserOverride() {
+  const storage = createMemoryStorage();
+  const unconfigured = pluginService.webSearchState(storage, { configured: false, enabledByDefault: true });
+  assert.strictEqual(unconfigured.configured, false);
+  assert.strictEqual(unconfigured.enabled, false);
+  assert.strictEqual(unconfigured.source, 'unconfigured');
+
+  const defaultOff = pluginService.webSearchState(storage, { configured: true, enabledByDefault: false });
+  assert.strictEqual(defaultOff.enabled, false, 'server default off applies when the user has no explicit choice');
+  assert.strictEqual(defaultOff.source, 'server-default');
+  const defaultOn = pluginService.webSearchState(storage, { configured: true, enabledByDefault: true });
+  assert.strictEqual(defaultOn.enabled, true);
+
+  pluginService.saveWebSearchEnabled(false, storage);
+  assert.strictEqual(pluginService.webSearchState(storage, { configured: true, enabledByDefault: true }).enabled, false,
+    'an explicit user switch must override the server default');
+  pluginService.saveWebSearchEnabled(true, storage);
+  assert.strictEqual(pluginService.webSearchState(storage, { configured: true, enabledByDefault: false }).enabled, true,
+    'user-enabled mode must remain explicit when server default is off');
+}
+
+function testWebSearchPolicyIsAppliedFromPublicConfiguration() {
+  const storage = createMemoryStorage();
+  try {
+    pluginService.applyWebSearchPolicy({ configured: false, enabledByDefault: true });
+    assert.strictEqual(pluginService.webSearchEnabled(storage), false);
+    pluginService.applyWebSearchPolicy({ configured: true, enabledByDefault: false });
+    assert.strictEqual(pluginService.webSearchEnabled(storage), false);
+    pluginService.applyWebSearchPolicy({ configured: true, enabledByDefault: true });
+    assert.strictEqual(pluginService.webSearchEnabled(storage), true);
+  } finally {
+    pluginService.applyWebSearchPolicy({ configured: true, enabledByDefault: true });
+  }
+}
+
 async function testBuiltInWebSearchToolIsGlobalAndEnabledByDefault() {
   const fixture = createPluginWorkflowFixture([], []);
   const { dom, document, state, workflow } = fixture;
@@ -3259,7 +3368,7 @@ async function testBuiltInWebSearchToolIsGlobalAndEnabledByDefault() {
     const row = builtinList.querySelector('.plugin-builtin-row[data-builtin-tool="web-search"]');
     assert.ok(row, 'the tools panel must render the built-in web search tool');
     assert.strictEqual(row.querySelector('.plugin-name')?.textContent.trim(), '联网搜索');
-    assert.match(row.textContent, /自动适配当前 Endpoint 与模型/);
+    assert.match(row.textContent, /由管理后台提供 Endpoint、Key 与模型/);
     assert.strictEqual(typeof workflow.webSearchEnabled, 'function');
     assert.strictEqual(typeof workflow.setWebSearchEnabled, 'function');
     assert.strictEqual(workflow.webSearchEnabled(), true, 'web search must default on');
@@ -3299,6 +3408,29 @@ async function testBuiltInWebSearchToolIsGlobalAndEnabledByDefault() {
   }
 }
 
+function testBuiltInWebSearchToolShowsUnconfiguredStateAndCannotBeEnabled() {
+  const fixture = createPluginWorkflowFixture([], [], {
+    webSearchEnabled: false,
+    webSearchState: { configured: false, enabledByDefault: true },
+  });
+  const { dom, document, state, workflow } = fixture;
+  return workflow.loadPlugins().then(() => {
+    try {
+      const row = document.querySelector('#builtinToolList .plugin-builtin-row[data-builtin-tool="web-search"]');
+      assert.ok(row);
+      assert.match(row.textContent, /等待管理后台配置/);
+      assert.match(row.textContent, /未配置/);
+      const switchInput = row.querySelector('input[role="switch"]');
+      assert.strictEqual(switchInput.disabled, true);
+      assert.strictEqual(workflow.webSearchEnabled(), false);
+      assert.strictEqual(workflow.setWebSearchEnabled(true), false);
+      assert.deepStrictEqual(state.savedWebSearch, []);
+    } finally {
+      dom.window.close();
+    }
+  });
+}
+
 module.exports = [
   testMcpServersConfigNormalizesAndRejectsLegacyShapes,
   testRichTextSanitizationAndMultilineNormalization,
@@ -3322,8 +3454,12 @@ module.exports = [
   testPluginEnablePreferenceFiltersSelectedTools,
   testPluginPreferenceDefaultsIgnoreLegacyVersions,
   testPluginServiceIgnoresRetiredGlobalMcpToggle,
+  testWebSearchServerConfigPersistsSecretAndPublishesPolicy,
   testWebSearchToolPreferenceDefaultsOnAndPersistsGlobally,
+  testWebSearchStateFollowsServerPolicyAndUserOverride,
+  testWebSearchPolicyIsAppliedFromPublicConfiguration,
   testBuiltInWebSearchToolIsGlobalAndEnabledByDefault,
+  testBuiltInWebSearchToolShowsUnconfiguredStateAndCannotBeEnabled,
   testPluginConfigEntryReplacesGlobalToggleAndOpensPanel,
   testMcpConfigBadgeShowsEnabledServiceCount,
   testEmptyMcpCatalogDoesNotShowStaleSelectedTools,

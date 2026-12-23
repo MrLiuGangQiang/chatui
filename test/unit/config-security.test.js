@@ -108,14 +108,19 @@ function testLegacySearchModelIsRemovedFromLocalConfiguration() {
 
 async function testLoadPublicContextPublishesServerWebSearchPolicy() {
   const registryKey = Symbol.for('chatui.module-registry.v1');
-  const previousRegistry = globalThis[registryKey];
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, registryKey);
   const applied = [];
-  globalThis[registryKey] = {
-    get(name) {
-      if (name !== 'pluginService') return null;
-      return { applyWebSearchPolicy: policy => { applied.push({ ...policy }); return policy; } };
+  Object.defineProperty(globalThis, registryKey, {
+    configurable: true,
+    enumerable: previousDescriptor?.enumerable ?? false,
+    writable: true,
+    value: {
+      get(name) {
+        if (name !== 'pluginService') return null;
+        return { applyWebSearchPolicy: policy => { applied.push({ ...policy }); return policy; } };
+      },
     },
-  };
+  });
   try {
     const { workflow, state } = createConfigHarness({}, {
       window: {
@@ -136,8 +141,8 @@ async function testLoadPublicContextPublishesServerWebSearchPolicy() {
     assert.deepStrictEqual(state.webSearch, { configured: false, enabledByDefault: false });
     assert.deepStrictEqual(applied, [{ configured: false, enabledByDefault: false }]);
   } finally {
-    if (previousRegistry === undefined) delete globalThis[registryKey];
-    else globalThis[registryKey] = previousRegistry;
+    if (previousDescriptor) Object.defineProperty(globalThis, registryKey, previousDescriptor);
+    else delete globalThis[registryKey];
   }
 }
 

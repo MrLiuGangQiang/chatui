@@ -1,7 +1,6 @@
 'use strict';
 
 const assert = require('assert');
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
@@ -24,75 +23,114 @@ function orderOf(entries, pathSuffix) {
   return entries.findIndex(entry => entry.urlPath.endsWith(pathSuffix));
 }
 
-function testDefaultSidebarStaysTranslucent() {
-  // Design 29 stage 1 moved the sidebar material into the surfaces domain and
-  // its values into skin control points. The visual contract stays identical:
-  // strongly translucent glass, no left colour bar.
+function testDefaultSidebarUsesDeepSeekNeutralSurface() {
   const surfaces = read('styles/surfaces/session-sidebar.css');
   const defaults = read('styles/skins/default/skin.css');
   const rule = surfaces.match(/\.session-sidebar,[^}]*\{([^}]*)\}/);
   assert.ok(rule, 'the sidebar domain must style the sidebar surface');
   const declarations = rule[1];
-  assert.ok(/background:\s*transparent/.test(declarations), 'the domain must clear the opaque canvas');
+  assert.ok(/background:\s*transparent/.test(declarations), 'the domain must keep a transparent base');
   assert.ok(/background-color:\s*var\(--sidebar-fill\)/.test(declarations), 'the sidebar fill must come from a skin control point');
-  assert.ok(/backdrop-filter:\s*blur\(var\(--sidebar-blur\)\)/.test(declarations), 'the glass blur must come from a skin control point');
+  assert.ok(/background-image:\s*var\(--sidebar-veil\)/.test(declarations), 'the sidebar veil control point must be consumed');
+  assert.ok(/backdrop-filter:\s*blur\(var\(--sidebar-blur\)\)/.test(declarations), 'the sidebar blur control point must be consumed');
 
   const tokens = defaults
     .split('\n')
     .filter(line => line.trim().startsWith('--sidebar-'))
     .join('\n');
-  assert.ok(tokens.includes('--sidebar-fill'), 'the default skin must own the authoritative sidebar fill');
-  const alpha = tokens.match(/--sidebar-fill:\s*rgba\([^)]*?,\s*(0?\.\d+)\)/);
-  assert.ok(alpha && Number(alpha[1]) <= 0.25, 'the default sidebar veil must stay strongly translucent (about 88% transparent)');
-  const blur = tokens.match(/--sidebar-blur:\s*(\d+)px/);
-  assert.ok(blur && Number(blur[1]) >= 8, 'the default sidebar must keep a glass blur');
+  assert.match(tokens, /--sidebar-fill:\s*#f9fafb;/, 'the default sidebar must use the quiet light-gray surface');
+  assert.match(tokens, /--sidebar-veil:\s*none;/, 'the default sidebar must not layer a gradient veil');
+  assert.match(tokens, /--sidebar-border:\s*#eceef2;/, 'the default sidebar must keep a subtle divider');
+  assert.match(tokens, /--sidebar-blur:\s*0px;/, 'the default sidebar must be flat without blur');
+  assert.match(tokens, /--sidebar-saturate:\s*1;/, 'the default sidebar must keep neutral saturation');
   assert.ok(!/inset\s+\d+px\s+0\s+0/.test(declarations + tokens), 'the sidebar must not gain a left colour bar');
-
-  // Recurrence gate: the material must not be re-inlined into one skin file.
-  assert.ok(
-    !/\.session-sidebar[^{]*\{/.test(defaults.slice(defaults.indexOf('Current session emphasis'))),
-    'the default skin must not re-inline the sidebar material now owned by the surfaces domain'
-  );
+  assert.ok(!/\.session-sidebar[^{]*\{/.test(defaults), 'the default skin must not re-inline sidebar material owned by the surfaces domain');
 }
 
-function testDefaultActiveSessionUsesProminentAccentSelection() {
+function testDefaultActiveSessionUsesSoftBlueSelection() {
   const defaults = read('styles/skins/default/skin.css');
   const selectionRe = /html\[data-skin="default"\] \.session-tab\.active,\s*html\[data-skin="default"\] \.session-tab\.active:hover\s*\{([^}]*)\}/;
   const match = defaults.match(selectionRe);
   assert.ok(match, 'default skin must own a scoped active-session selection rule');
 
   const body = match[1];
-  const wash = body.match(/background:\s*rgba\(68,\s*93,\s*232,\s*\.(\d+)\)/);
-  assert.ok(wash && Number(wash[1]) >= 15, 'active session must use a dense enough accent wash');
-  const border = body.match(/border-color:\s*rgba\(68,\s*93,\s*232,\s*\.(\d+)\)/);
-  assert.ok(border && Number(border[1]) >= 35, 'active session must keep a visible accent border');
+  assert.match(body, /background:\s*#e4edfd\s*!important/i, 'active session must use the pale blue row fill');
+  assert.match(body, /border-color:\s*transparent\s*!important/i, 'active session must not draw an outline');
   assert.ok(!/inset\s+\d+px\s+0\s+0/.test(body), 'active session must not use a left colour bar');
 
   const titleAt = defaults.indexOf('html[data-skin="default"] .session-tab.active .session-title');
   assert.ok(titleAt >= 0, 'default active session must style its title');
   const titleBody = defaults.slice(defaults.indexOf('{', titleAt) + 1, defaults.indexOf('}', titleAt));
-  assert.ok(/color:\s*var\(--skin-accent-hover\)/.test(titleBody), 'active session title must use the darker accent');
+  assert.match(titleBody, /color:\s*var\(--skin-accent\)/, 'active session title must use the brand blue');
   const weight = titleBody.match(/font-weight:\s*(\d+)/);
   assert.ok(weight && Number(weight[1]) >= 700, 'active session title must be bold');
 
   const metaAt = defaults.indexOf('html[data-skin="default"] .session-tab.active small');
   assert.ok(metaAt >= 0, 'default active session must style its metadata');
   const metaBody = defaults.slice(defaults.indexOf('{', metaAt) + 1, defaults.indexOf('}', metaAt));
-  assert.ok(/color:\s*var\(--skin-accent-hover\)/.test(metaBody), 'active session metadata must use the darker accent');
+  assert.match(metaBody, /color:\s*var\(--skin-accent-hover\)/, 'active session metadata must use the darker blue');
   assert.ok(/font-weight:\s*600/.test(metaBody), 'active session metadata must stay clearly emphasised');
 }
-function testDefaultSkinShipsTheApprovedCanvas() {
-  // Freeze the user-selected 2026-09-17 canvas so it cannot be silently replaced.
-  const approvedCanvasSha256 = 'a1c74f070fb41a45b6ad8fb42ce7407d428f90d875a795693cae35c59d98ca34';
+
+function testDefaultSkinAdaptsConversationAndWaitingSurfaces() {
   const defaults = read('styles/skins/default/skin.css');
-  assert.ok(defaults.includes('Default scenic canvas'), 'default skin must own the approved scenic canvas pass');
-  assert.ok(defaults.includes('url("./scenery.jpg?v=3")'), 'default skin must reference the approved pale blue-violet wave background');
-  const canvas = fs.readFileSync(path.join(ROOT, 'styles/skins/default/scenery.jpg'));
-  const magic = canvas.subarray(0, 8).toString('hex');
-  assert.ok(magic.startsWith('ffd8ff') || magic.startsWith('89504e470d0a1a0a'), 'default background asset must be a JPEG or PNG raster');
-  assert.strictEqual(crypto.createHash('sha256').update(canvas).digest('hex'), approvedCanvasSha256, 'default background must be the approved user-selected artwork');
+  const scopedAt = defaults.indexOf('html[data-skin="default"] {');
+  assert.ok(scopedAt > 0, 'default skin must keep a scoped token block');
+  const globalRoots = defaults.slice(0, scopedAt).match(/:root\s*\{([\s\S]*?)\n\}/g)?.join('\n') || '';
+  for (const leaked of ['--msg-accent:', '--composer-accent:', '--msg-action-busy-bg:']) {
+    assert.ok(!globalRoots.includes(leaked), `default-only domain token ${leaked} must stay scoped so other skins do not change`);
+  }
+  const scopedRoot = defaults.slice(scopedAt).match(/^html\[data-skin="default"\]\s*\{([\s\S]*?)\n\}/)?.[1] || '';
+  for (const fragment of [
+    '--msg-accent: var(--skin-accent)',
+    '--composer-accent: var(--skin-accent)',
+    '--msg-text-faint: var(--skin-faint)',
+    '--composer-surface-veil: var(--skin-surface-soft)',
+    '--msg-action-busy-bg: var(--skin-accent-soft)',
+  ]) {
+    assert.ok(scopedRoot.includes(fragment), `default scoped root must publish ${fragment}`);
+  }
+  assert.match(
+    defaults,
+    /html\[data-skin="default"\] \.message\.user \.bubble\s*\{[^}]*color:\s*var\(--skin-text\)\s*!important/s,
+    'default user bubbles must keep message copy on the primary text colour',
+  );
+  assert.match(
+    defaults,
+    /html\[data-skin="default"\] \.intent-reasoning-trace\.is-running \.intent-reasoning-status-dot,\s*html\[data-skin="default"\] \.intent-waiting-surface\.is-running \.intent-reasoning-status-dot\s*\{[^}]*color:\s*var\(--skin-accent\)\s*!important/s,
+    'running waiting surfaces must use the blue progress accent',
+  );
+  assert.match(
+    defaults,
+    /html\[data-skin="default"\] \.reasoning-panel,[\s\S]*?background:\s*var\(--skin-thought\)\s*!important/,
+    'reasoning panels must use the default thought surface token',
+  );
+  assert.match(
+    defaults,
+    /html\[data-skin="default"\] \.generated-image-slot-skeleton\s*\{[^}]*var\(--skin-surface-subtle\)/s,
+    'image waiting slots must use the neutral waiting surface tokens',
+  );
+}
+
+function testDefaultSkinUsesFlatWhiteCanvas() {
+  const defaults = read('styles/skins/default/skin.css');
+  assert.ok(!/scenery\.jpg/.test(defaults), 'default skin must not reference scenic artwork');
+  assert.match(
+    defaults,
+    /html\[data-skin="default"\] body\s*\{[^}]*background-color:\s*var\(--skin-canvas\)\s*!important/s,
+    'default skin must paint the white canvas token',
+  );
+  assert.match(
+    defaults,
+    /html\[data-skin="default"\] body\s*\{[^}]*background-image:\s*none\s*!important/s,
+    'default skin must suppress background artwork',
+  );
+  assert.ok(
+    !fs.existsSync(path.join(ROOT, 'styles/skins/default/scenery.jpg')),
+    'default skin must not ship the retired scenery asset',
+  );
   const bundle = staticBundle.buildBundleBody(cssEntries(), 'css').toString('utf8');
-  assert.ok(bundle.includes('url("/styles/skins/default/scenery.jpg?v=3")'), 'bundle must rewrite the default background to its public path');
+  assert.ok(!bundle.includes('/styles/skins/default/scenery.jpg'), 'bundle must not reference default scenic artwork');
 }
 
 function testSkinBootScriptAppliesOnlyKnownSkinBeforeBody() {
@@ -127,8 +165,10 @@ function testSkinCssLoadsAfterDefaultThemeInStableOrder() {
 function testDefaultSkinExtractsTokensAndAliasesCurrentPalette() {
   const defaults = read('styles/skins/default/skin.css');
   for (const fragment of [
-    '--skin-canvas: #f7f8fb',
-    '--skin-accent: #445de8',
+    '--skin-canvas: #ffffff',
+    '--skin-accent: #305af4',
+    '--skin-text: #0f1115',
+    '--skin-border: #e5e7eb',
     '--ann-accent: var(--skin-accent)',
     '--usage-accent: var(--skin-accent)',
     '--chatui-canvas: var(--skin-canvas)',
@@ -563,9 +603,10 @@ module.exports = [
   testEverySkinKeepsTheActiveSessionDistinct,
   testSnowSkinKeepsMessagesTransparentAndSidebarTranslucent,
   testSkinsNeverRevealTheLegacyInlineImageDownloadRow,
-  testDefaultSkinShipsTheApprovedCanvas,
-  testDefaultSidebarStaysTranslucent,
-  testDefaultActiveSessionUsesProminentAccentSelection,
+  testDefaultSkinAdaptsConversationAndWaitingSurfaces,
+  testDefaultSkinUsesFlatWhiteCanvas,
+  testDefaultSidebarUsesDeepSeekNeutralSurface,
+  testDefaultActiveSessionUsesSoftBlueSelection,
   testSnowSkinShipsItsAlpineBackground,
   testSnowSkinKeepsAnnouncementFeedbackAndStatsOnTheGlacierPalette,
   testSkinSwitcherTriggerUsesAColourfulPaletteIcon,

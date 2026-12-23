@@ -1,57 +1,54 @@
-/* ChatUI skin tokens — default skin extraction.
- * The current ChatUI look (flat + calm light theme) is frozen as the default
- * skin. Existing stylesheets keep owning layout and component rules; this file
- * extracts their effective palette into one canonical `--skin-*` contract and
- * aliases the legacy variable names back to it. Each skin lives in its own
- * `styles/skins/<id>/` folder and overrides only `--skin-*`, so token-driven
- * components follow automatically.
+/* ChatUI skin tokens — default skin (DeepSeek-inspired neutral palette).
+ * Existing stylesheets keep owning layout and component rules; this file
+ * defines the canonical `--skin-*` tokens and aliases the shared variable
+ * names back to them. Non-default skins override their own token palettes.
  */
 
 :root {
   --skin-id: "default";
-  --skin-canvas: #f7f8fb;
+  --skin-canvas: #ffffff;
   --skin-surface: #ffffff;
   --skin-surface-soft: #fbfcfe;
-  --skin-surface-subtle: #f2f4f7;
-  --skin-surface-hover: #eef1f6;
-  --skin-text: #202329;
-  --skin-muted: #606a79;
-  --skin-muted-strong: #4b5464;
-  --skin-faint: #687281;
-  --skin-border: #e6e9ef;
-  --skin-border-strong: #d9dee8;
-  --skin-accent: #445de8;
-  --skin-accent-hover: #3348c4;
-  --skin-accent-soft: #edf1ff;
-  --skin-accent-border: #d9dffe;
+  --skin-surface-subtle: #f1f4f9;
+  --skin-surface-hover: #e9eef6;
+  --skin-text: #0f1115;
+  --skin-muted: #59616d;
+  --skin-muted-strong: #3f4854;
+  --skin-faint: #646d79;
+  --skin-border: #e5e7eb;
+  --skin-border-strong: #d7dce4;
+  --skin-accent: #305af4;
+  --skin-accent-hover: #2447d4;
+  --skin-accent-soft: #edf3fe;
+  --skin-accent-border: #d5e1fd;
   --skin-accent-contrast: #ffffff;
   --skin-danger: #c93636;
   --skin-success: #087a57;
   --skin-warning: #8f5b10;
   --skin-danger-soft: #fff2f2;
   --skin-user-bubble: #eef3ff;
-  --skin-user-bubble-border: #dfe7ff;
-  --skin-thought: #f6f7f9;
-  --skin-code: #f6f8fa;
-  --skin-shadow: 0 8px 24px rgba(31, 35, 41, .06);
-  --skin-shadow-lg: 0 18px 50px rgba(31, 35, 41, .12);
+  --skin-user-bubble-border: #dce6ff;
+  --skin-thought: #f7f8fa;
+  --skin-code: #f7f8fa;
+  --skin-shadow: 0 4px 16px rgba(15, 17, 21, .05);
+  --skin-shadow-lg: 0 12px 36px rgba(15, 17, 21, .10);
   --skin-radius: 18px;
 
   /* Shared topbar launcher gradient. Each skin retunes these four stops so
      the utility icons stay inside its palette instead of carrying a baked-in
      indigo/teal/rose gradient. */
-  --skin-launcher-a: #38bdf8;
-  --skin-launcher-b: #445de8;
-  --skin-launcher-c: #8b5cf6;
-  --skin-launcher-pulse: #67e8f9;
+  --skin-launcher-a: #6b8cff;
+  --skin-launcher-b: #305af4;
+  --skin-launcher-c: #2447d4;
+  --skin-launcher-pulse: #c6d7ff;
 
   /* Skin control points for the session sidebar domain
      (consumer: styles/surfaces/session-sidebar.css) */
-  --sidebar-fill: rgba(255, 255, 255, .12);
-  --sidebar-veil: linear-gradient(180deg, rgba(240, 244, 248, .20), rgba(228, 235, 242, .16));
-  --sidebar-border: rgba(214, 224, 235, .55);
-  --sidebar-blur: 12px;
-  --sidebar-saturate: 1.04;
+  --sidebar-fill: #f9fafb;
+  --sidebar-veil: none;
+  --sidebar-border: #eceef2;
+  --sidebar-blur: 0px;
+  --sidebar-saturate: 1;
 
   /* Calm-theme component tokens (consumer: styles/calm-theme.css) */
   --chatui-accent-ring: rgba(68, 93, 232, .10);
@@ -238,55 +235,148 @@
   --chatui-shadow: var(--skin-shadow) !important;
   --chatui-shadow-lg: var(--skin-shadow-lg) !important;
 }
-/* Default scenic canvas.
- * The user-approved pale blue-violet wave artwork is the default skin background.
- * A near-opaque white veil keeps the original light look and text
- * contrast; the artwork stays visible behind the interface. */
+/* Default-only domain tokens. Keeping these on the scoped root prevents the
+ * default palette refinements from changing the on-demand ink/snow/serene skins. */
+html[data-skin="default"] {
+  --chatui-accent-ring: color-mix(in srgb, var(--skin-accent) 14%, transparent);
+  --chatui-shadow-2: rgba(15, 17, 21, .06);
+  --chatui-faint: var(--skin-faint);
+  --chatui-success: var(--skin-success);
+  --chatui-warning: var(--skin-warning);
+  --calm-overlay-dark: rgba(15, 17, 21, .84);
+  --calm-scrim-soft: rgba(15, 17, 21, .62);
+  --calm-fade: rgba(255, 255, 255, 0);
+  --shadow-sm: 0 1px 2px rgba(15, 17, 21, .05) !important;
+  --shadow: 0 1px 3px rgba(15, 17, 21, .07) !important;
+  --shadow-md: 0 4px 12px rgba(15, 17, 21, .08) !important;
+  --ds-surface-soft: var(--skin-surface-soft) !important;
+  --ds-code-border: var(--skin-border) !important;
+  --ds-code-text: var(--skin-text) !important;
+  --ds-code-muted: var(--skin-muted) !important;
 
-html[data-skin="default"] body,
-body {
-  background-color: var(--skin-canvas) !important;
-  background-image:
-    linear-gradient(180deg, rgba(247, 248, 251, .70) 0%, rgba(247, 248, 251, .58) 50%, rgba(243, 245, 249, .74) 100%),
-    url("./scenery.jpg?v=3") !important;
-  background-position: center, center 58% !important;
-  background-size: cover, cover !important;
-  background-repeat: no-repeat, no-repeat !important;
-  background-attachment: scroll, scroll !important;
+  /* Shared message, composer and action domain aliases. The standalone
+     domain sheets keep legacy literals as fallbacks; the default skin must
+     publish every alias so those panels follow the neutral/blue palette. */
+  --msg-accent: var(--skin-accent);
+  --msg-accent-hover: var(--skin-accent-hover);
+  --msg-accent-soft: var(--skin-accent-soft);
+  --msg-accent-border: var(--skin-accent-border);
+  --msg-accent-ring: color-mix(in srgb, var(--skin-accent) 28%, transparent);
+  --msg-accent-teal: var(--skin-accent);
+  --msg-accent-teal-soft: var(--skin-accent-soft);
+  --msg-text-strong: var(--skin-text);
+  --msg-text-body: var(--skin-text);
+  --msg-text-heading: var(--skin-text);
+  --msg-text-muted: var(--skin-muted);
+  --msg-text-faint: var(--skin-faint);
+  --msg-surface: var(--skin-surface);
+  --msg-surface-soft: var(--skin-surface-soft);
+  --msg-surface-subtle: var(--skin-surface-subtle);
+  --msg-line: var(--skin-border);
+  --msg-scrim: rgba(15, 17, 21, .58);
+  --msg-success: var(--skin-success);
+
+  --composer-accent: var(--skin-accent);
+  --composer-accent-hover: var(--skin-accent-hover);
+  --composer-accent-soft: var(--skin-accent-soft);
+  --composer-accent-border: var(--skin-accent-border);
+  --composer-accent-ring: color-mix(in srgb, var(--skin-accent) 26%, transparent);
+  --composer-accent-teal: var(--skin-accent);
+  --composer-accent-teal-soft: var(--skin-accent-soft);
+  --composer-text-strong: var(--skin-text);
+  --composer-text-body: var(--skin-text);
+  --composer-text-heading: var(--skin-text);
+  --composer-text-muted: var(--skin-muted);
+  --composer-text-faint: var(--skin-faint);
+  --composer-surface: var(--skin-surface);
+  --composer-surface-subtle: var(--skin-surface-subtle);
+  --composer-surface-glass: var(--skin-surface);
+  --composer-surface-veil: var(--skin-surface-soft);
+  --composer-line: var(--skin-border);
+  --composer-line-strong: var(--skin-border-strong);
+  --composer-sky-border: var(--skin-border-strong);
+  --composer-sky-glow: transparent;
+  --composer-shadow-1: rgba(15, 17, 21, .06);
+  --composer-shadow-2: rgba(15, 17, 21, .08);
+  --composer-shadow-3: rgba(15, 17, 21, .12);
+  --composer-inset-glow: rgba(255, 255, 255, .90);
+  --composer-danger: var(--skin-danger);
+  --composer-danger-border: color-mix(in srgb, var(--skin-danger) 42%, transparent);
+  --composer-danger-soft: var(--skin-danger-soft);
+  --composer-success: var(--skin-success);
+  --composer-success-soft: color-mix(in srgb, var(--skin-success) 12%, var(--skin-surface));
+
+  --msg-action-fg: var(--skin-muted);
+  --msg-action-bg: color-mix(in srgb, var(--skin-surface) 86%, transparent);
+  --msg-action-border: var(--skin-border);
+  --msg-action-shadow: none;
+  --msg-action-hover-fg: var(--skin-accent);
+  --msg-action-hover-bg: var(--skin-accent-soft);
+  --msg-action-hover-border: var(--skin-accent-border);
+  --msg-action-hover-shadow: none;
+  --msg-action-active-fg: var(--skin-accent-hover);
+  --msg-action-active-bg: var(--skin-accent-soft);
+  --msg-action-success-fg: var(--skin-success);
+  --msg-action-success-bg: color-mix(in srgb, var(--skin-success) 10%, var(--skin-surface));
+  --msg-action-busy-fg: var(--skin-accent);
+  --msg-action-busy-bg: var(--skin-accent-soft);
+  --msg-action-danger-fg: var(--skin-danger);
+  --msg-action-danger-bg: var(--skin-danger-soft);
+  --msg-action-disabled-fg: var(--skin-faint);
 }
 
-/* The chat column must not repaint an opaque canvas over the artwork.
- * Welcome hero and feature cards stay as white surfaces on top. */
+/* Default skin: pure white canvas and a quiet neutral sidebar.
+ * The palette follows a restrained white, light-gray and soft-blue direction
+ * while preserving ChatUI's existing layout and controls.
+ */
+html[data-skin="default"] body {
+  background-color: var(--skin-canvas) !important;
+  background-image: none !important;
+}
+
 html[data-skin="default"] .shell-app.app,
 html[data-skin="default"] .main,
 html[data-skin="default"] .messages {
-  background: transparent !important;
+  background: var(--skin-canvas) !important;
+  background-image: none !important;
 }
 
-/* The composition intentionally sits above any per-layer decorative
- * pseudo backgrounds from the base theme so the artwork stays visible. */
 html[data-skin="default"] body::before,
 html[data-skin="default"] body::after {
   background-image: none !important;
 }
-/* Current session emphasis.
- * The glass sidebar needs a stronger state than a neutral chip: the active
- * session keeps the default accent family but uses a denser wash, visible
- * blue border, darker title and stronger metadata colour. */
-html[data-skin="default"] .session-tab.active,
-html[data-skin="default"] .session-tab.active:hover {
-  background: rgba(68, 93, 232, .18) !important;
-  border-color: rgba(68, 93, 232, .42) !important;
-  color: var(--skin-accent-hover) !important;
+
+html[data-skin="default"] .session-new-btn,
+html[data-skin="default"] .session-new-btn:hover,
+html[data-skin="default"] .session-new-btn:focus-visible,
+html[data-skin="default"] .session-new-btn:active {
+  border-color: var(--skin-border) !important;
+  background: var(--skin-surface) !important;
+  color: var(--skin-text) !important;
+  box-shadow: 0 1px 2px rgba(15, 17, 21, .04) !important;
 }
 
+html[data-skin="default"] .session-new-btn:hover,
+html[data-skin="default"] .session-new-btn:focus-visible,
+html[data-skin="default"] .session-new-btn:active {
+  border-color: var(--skin-border-strong) !important;
+  background: var(--skin-surface-soft) !important;
+}
+
+html[data-skin="default"] .session-new-btn span,
+html[data-skin="default"] .session-new-btn svg {
+  color: inherit !important;
+}
+
+html[data-skin="default"] .session-tab.active,
 html[data-skin="default"] .session-tab.active:hover {
-  background: rgba(68, 93, 232, .24) !important;
-  border-color: rgba(68, 93, 232, .52) !important;
+  background: #e4edfd !important;
+  border-color: transparent !important;
+  color: var(--skin-accent) !important;
 }
 
 html[data-skin="default"] .session-tab.active .session-title {
-  color: var(--skin-accent-hover) !important;
+  color: var(--skin-accent) !important;
   font-weight: 700 !important;
 }
 
@@ -298,4 +388,346 @@ html[data-skin="default"] .session-tab.active small {
 html[data-skin="default"] .session-tab.active .session-delete-btn,
 html[data-skin="default"] .session-tab.active .session-rename-btn {
   color: var(--skin-accent-hover) !important;
+}
+
+/* Conversation surfaces and message controls.
+ * The shared layers keep their legacy fallbacks; these scoped rules are the
+ * authoritative default-skin palette for readable message cards, quoting,
+ * code blocks, reasoning traces, image progress and the composer runtime. */
+html[data-skin="default"] .message.user .bubble {
+  background: var(--skin-user-bubble) !important;
+  border-color: var(--skin-user-bubble-border) !important;
+  color: var(--skin-text) !important;
+}
+
+html[data-skin="default"] .message.user .content,
+html[data-skin="default"] .message.user .plain-text,
+html[data-skin="default"] .message.assistant .content,
+html[data-skin="default"] .message.assistant .markdown-body {
+  color: var(--skin-text) !important;
+}
+
+html[data-skin="default"] .sent-quote-preview {
+  background: var(--skin-surface) !important;
+  border-left-color: var(--skin-accent) !important;
+  color: var(--skin-text) !important;
+}
+
+html[data-skin="default"] .sent-quote-preview:hover {
+  background: var(--skin-accent-soft) !important;
+}
+
+html[data-skin="default"] .sent-quote-label,
+html[data-skin="default"] .quote-preview-label {
+  color: var(--skin-accent) !important;
+}
+
+html[data-skin="default"] .sent-quote-text,
+html[data-skin="default"] .quote-preview-text {
+  color: var(--skin-muted-strong) !important;
+}
+
+html[data-skin="default"] .message.quote-target-flash::before {
+  background: linear-gradient(180deg, var(--skin-accent) 0%, var(--skin-accent-hover) 100%) !important;
+}
+
+html[data-skin="default"] .message.assistant .content.markdown-body .code-block,
+html[data-skin="default"] .message.error .content.markdown-body .code-block,
+html[data-skin="default"] .markdown-body .code-block,
+html[data-skin="default"] .markdown-body > pre {
+  background: var(--skin-code) !important;
+  border-color: var(--skin-border) !important;
+}
+
+html[data-skin="default"] .markdown-body .code-lang {
+  color: var(--skin-muted) !important;
+}
+
+html[data-skin="default"] .markdown-body .code-block > .code-copy-icon:not(.copied):not(.copy-failed),
+html[data-skin="default"] .markdown-body .code-block > .mermaid-toggle-btn:not(.is-error),
+html[data-skin="default"] .markdown-body .code-block > .mermaid-render-toggle:not(.is-error) {
+  color: var(--skin-muted) !important;
+  background: var(--skin-surface) !important;
+  border-color: var(--skin-border) !important;
+}
+
+html[data-skin="default"] .markdown-body .code-block > .code-copy-icon:not(.copied):not(.copy-failed):hover,
+html[data-skin="default"] .markdown-body .code-block > .mermaid-toggle-btn:not(.is-error):hover,
+html[data-skin="default"] .markdown-body .code-block > .mermaid-render-toggle:not(.is-error):hover {
+  color: var(--skin-accent) !important;
+  background: var(--skin-accent-soft) !important;
+  border-color: var(--skin-accent-border) !important;
+}
+
+html[data-skin="default"] .markdown-body .code-block > .code-expand-toggle {
+  background: var(--skin-surface-subtle) !important;
+  border-top-color: var(--skin-border) !important;
+  color: var(--skin-muted-strong) !important;
+  box-shadow: none !important;
+}
+
+html[data-skin="default"] .markdown-body .code-block > .code-expand-toggle:hover,
+html[data-skin="default"] .markdown-body .code-block > .code-expand-toggle:focus-visible {
+  background: var(--skin-accent-soft) !important;
+  border-top-color: var(--skin-accent-border) !important;
+  color: var(--skin-accent) !important;
+}
+
+@media (max-width: 840px) {
+  html[data-skin="default"] .msg-actions button.icon-action-btn,
+  html[data-skin="default"] .msg-actions a.icon-action-btn {
+    color: var(--skin-muted) !important;
+    background: var(--skin-surface) !important;
+    border-color: var(--skin-border) !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  html[data-skin="default"] .msg-actions button.icon-action-btn:hover,
+  html[data-skin="default"] .msg-actions button.icon-action-btn:focus-visible,
+  html[data-skin="default"] .msg-actions a.icon-action-btn:hover {
+    color: var(--skin-accent) !important;
+    background: var(--skin-accent-soft) !important;
+    border-color: var(--skin-accent-border) !important;
+  }
+
+  html[data-skin="default"] .msg-actions button.icon-action-btn.copied {
+    color: var(--skin-success) !important;
+    background: color-mix(in srgb, var(--skin-success) 10%, var(--skin-surface)) !important;
+    border-color: color-mix(in srgb, var(--skin-success) 24%, var(--skin-border)) !important;
+  }
+
+  html[data-skin="default"] .msg-actions button.icon-action-btn.refreshing,
+  html[data-skin="default"] .msg-actions button.icon-action-btn.downloading,
+  html[data-skin="default"] .msg-actions button.icon-action-btn.busy {
+    color: var(--skin-accent) !important;
+    background: var(--skin-accent-soft) !important;
+    border-color: var(--skin-accent-border) !important;
+  }
+
+  html[data-skin="default"] .msg-actions button.icon-action-btn.copy-failed,
+  html[data-skin="default"] .msg-actions button.icon-action-btn.failed,
+  html[data-skin="default"] .msg-actions button.icon-action-btn.error {
+    color: var(--skin-danger) !important;
+    background: var(--skin-danger-soft) !important;
+    border-color: color-mix(in srgb, var(--skin-danger) 24%, var(--skin-border)) !important;
+  }
+
+  html[data-skin="default"] .msg-actions button.icon-action-btn:disabled {
+    color: var(--skin-faint) !important;
+    background: var(--skin-surface-subtle) !important;
+    border-color: var(--skin-border) !important;
+  }
+}
+
+/* Waiting timeline and reasoning panel. */
+html[data-skin="default"] .intent-reasoning-trace,
+html[data-skin="default"] .intent-waiting-surface {
+  --intent-reasoning-rail: color-mix(in srgb, var(--skin-muted) 34%, transparent);
+  --intent-reasoning-current-bg: var(--skin-accent-soft);
+  border-color: var(--skin-border) !important;
+  background: var(--skin-surface-soft) !important;
+  box-shadow: 0 2px 10px rgba(15, 17, 21, .04) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-trace > summary:hover,
+html[data-skin="default"] .intent-waiting-surface > summary:hover {
+  background: color-mix(in srgb, var(--skin-surface-hover) 64%, transparent) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-trace.is-running .intent-reasoning-status-dot,
+html[data-skin="default"] .intent-waiting-surface.is-running .intent-reasoning-status-dot {
+  color: var(--skin-accent) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-step.is-current {
+  background: var(--skin-accent-soft) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-step-live {
+  border-color: var(--skin-border) !important;
+  background: var(--skin-surface) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-step-status {
+  background: var(--skin-surface-subtle) !important;
+  color: var(--skin-muted-strong) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-step-status.is-completed {
+  background: color-mix(in srgb, var(--skin-success) 11%, var(--skin-surface)) !important;
+  color: var(--skin-success) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-step-status.is-running {
+  background: var(--skin-accent-soft) !important;
+  color: var(--skin-accent) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-step-status.is-failed {
+  background: var(--skin-danger-soft) !important;
+  color: var(--skin-danger) !important;
+}
+
+html[data-skin="default"] .intent-reasoning-step-status.is-pending {
+  background: var(--skin-surface-subtle) !important;
+  color: var(--skin-muted-strong) !important;
+}
+
+html[data-skin="default"] .reasoning-panel,
+html[data-skin="default"] .reasoning-panel.reasoning-live-panel,
+html[data-skin="default"] .reasoning-panel.reasoning-live-panel.reasoning-done,
+html[data-skin="default"] .message.assistant .reasoning-live-panel.reasoning-panel {
+  background: var(--skin-thought) !important;
+  border-color: var(--skin-border) !important;
+  color: var(--skin-muted-strong) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-skin="default"] .reasoning-panel.reasoning-empty {
+  background: color-mix(in srgb, var(--skin-warning) 8%, var(--skin-surface)) !important;
+  border-color: color-mix(in srgb, var(--skin-warning) 30%, var(--skin-border)) !important;
+}
+
+html[data-skin="default"] .reasoning-head,
+html[data-skin="default"] .reasoning-live-panel .reasoning-head {
+  color: var(--skin-muted-strong) !important;
+}
+
+html[data-skin="default"] .reasoning-title {
+  color: var(--skin-text) !important;
+}
+
+html[data-skin="default"] .reasoning-panel.reasoning-done .reasoning-title,
+html[data-skin="default"] .reasoning-panel.reasoning-empty .reasoning-title {
+  color: var(--skin-muted-strong) !important;
+}
+
+html[data-skin="default"] .reasoning-panel.reasoning-empty .reasoning-title,
+html[data-skin="default"] .reasoning-panel.reasoning-empty .reasoning-content {
+  color: var(--skin-warning) !important;
+}
+
+html[data-skin="default"] .reasoning-content,
+html[data-skin="default"] .reasoning-live-panel .reasoning-content,
+html[data-skin="default"] .message.assistant .reasoning-live-panel .reasoning-content {
+  color: var(--skin-muted-strong) !important;
+}
+
+/* Image generation waiting slots and result actions. */
+html[data-skin="default"] .generated-image-batch-slot {
+  background: var(--skin-surface-subtle) !important;
+}
+
+html[data-skin="default"] .generated-image-batch-slot[data-image-batch-slot-state="done"] {
+  background: transparent !important;
+}
+
+html[data-skin="default"] .generated-image-slot-pending {
+  color: var(--skin-muted) !important;
+}
+
+html[data-skin="default"] .generated-image-slot-skeleton {
+  background: linear-gradient(110deg, var(--skin-surface-subtle) 8%, var(--skin-surface-hover) 18%, var(--skin-surface-subtle) 33%) !important;
+  background-size: 200% 100% !important;
+}
+
+html[data-skin="default"] .image-download-row a,
+html[data-skin="default"] .image-download-row button {
+  color: var(--skin-accent) !important;
+  background: var(--skin-accent-soft) !important;
+  border-color: var(--skin-accent-border) !important;
+}
+
+html[data-skin="default"] .image-download-row a:hover,
+html[data-skin="default"] .image-download-row button:hover {
+  background: var(--skin-accent-border) !important;
+}
+
+/* Composer runtime: active reasoning is blue, matching the rest of the skin. */
+html[data-skin="default"] .composer-actions .composer-runtime-switch .reasoning-menu-btn:hover,
+html[data-skin="default"] .composer-actions .composer-runtime-switch .reasoning-menu-btn.active,
+html[data-skin="default"] .composer-actions .composer-runtime-switch .reasoning-menu-btn[aria-expanded="true"] {
+  background: var(--skin-accent-soft) !important;
+  color: var(--skin-accent) !important;
+}
+
+html[data-skin="default"] .composer-actions .composer-runtime-switch .reasoning-menu-btn.active .runtime-control-value,
+html[data-skin="default"] .composer-actions .composer-runtime-switch .reasoning-menu-btn[aria-expanded="true"] .runtime-control-value {
+  color: var(--skin-accent) !important;
+}
+
+/* Right-side history directory: flat paper surface, blue active row. */
+html[data-skin="default"] .history-anchor-nav {
+  --history-anchor-bg: var(--skin-surface);
+  --history-anchor-border: var(--skin-border);
+  --history-anchor-accent: var(--skin-accent);
+  --history-anchor-accent-2: var(--skin-accent-hover);
+  --history-anchor-text: var(--skin-muted-strong);
+  filter: none !important;
+}
+
+html[data-skin="default"] .history-anchor-panel {
+  background: var(--skin-surface) !important;
+  border-color: var(--skin-border) !important;
+  box-shadow: -16px 16px 40px rgba(15, 17, 21, .10) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-skin="default"] .history-anchor-toggle {
+  color: var(--skin-muted) !important;
+}
+
+html[data-skin="default"] .history-anchor-nav.is-expanded .history-anchor-toggle,
+html[data-skin="default"] .history-anchor-toggle:hover {
+  color: var(--skin-accent) !important;
+  background: var(--skin-surface) !important;
+  border-color: var(--skin-border) !important;
+  box-shadow: var(--skin-shadow) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-skin="default"] .history-anchor-head {
+  border-bottom-color: var(--skin-border) !important;
+}
+
+html[data-skin="default"] .history-anchor-count {
+  color: var(--skin-accent-hover) !important;
+  background: var(--skin-accent-soft) !important;
+  border-color: var(--skin-accent-border) !important;
+}
+
+html[data-skin="default"] .history-anchor-item.active {
+  color: var(--skin-accent) !important;
+  background: var(--skin-accent-soft) !important;
+  box-shadow: none !important;
+}
+
+html[data-skin="default"] .history-anchor-item.active::before {
+  background: var(--skin-accent) !important;
+  box-shadow: none !important;
+}
+
+html[data-skin="default"] .history-anchor-rail-bar::before {
+  background: currentColor !important;
+}
+
+html[data-skin="default"] .history-anchor-item:hover,
+html[data-skin="default"] .history-anchor-item.hover {
+  color: var(--skin-text) !important;
+  background: var(--skin-surface-hover) !important;
+}
+
+/* Destructive sidebar actions need distinct text/background contrast. */
+html[data-skin="default"] .session-delete-btn:hover,
+html[data-skin="default"] .session-tab.active .session-delete-btn:hover,
+html[data-skin="default"] .session-clear-all-btn:hover {
+  color: var(--skin-danger) !important;
+  background: var(--skin-danger-soft) !important;
+  border-color: color-mix(in srgb, var(--skin-danger) 24%, var(--skin-border)) !important;
 }

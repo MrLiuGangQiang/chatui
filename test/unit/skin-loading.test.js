@@ -74,7 +74,8 @@ function testInactiveSkinsNeverReachTheDocumentStyles() {
     assert.ok(!bundle.includes(`data-skin="${id}"`), `the bundle must not carry ${id} rules while ${id} is inactive`);
     assert.ok(!bundle.includes(`/styles/skins/${id}/`), `the bundle must not reference ${id} assets while ${id} is inactive`);
   }
-  assert.ok(bundle.includes('url("/styles/skins/default/scenery.jpg?v=3")'), 'the bundled default canvas must keep its rewritten public url');
+  assert.ok(bundle.includes('--skin-canvas: #ffffff'), 'the bundle must carry the default white canvas');
+  assert.ok(!bundle.includes('/styles/skins/default/scenery.jpg'), 'the bundle must not reference retired default scenery');
 }
 
 function testPostSkinOverrideLoadsAfterEverySkin() {
@@ -124,11 +125,10 @@ function testSurfacesDomainOwnsSidebarAndDefaultSkinOwnsItsTokens() {
   for (const token of ['--sidebar-fill', '--sidebar-veil', '--sidebar-border', '--sidebar-blur', '--sidebar-saturate']) {
     assert.ok(defaults.includes(`${token}:`), `the default skin must define the authoritative ${token} value`);
   }
-  // Translucent control is per-skin: the default keeps a strongly sheer sidebar.
-  const fill = defaults.match(/--sidebar-fill:\s*rgba\([^)]*?,\s*(0?\.\d+)\)/);
-  assert.ok(fill && Number(fill[1]) <= 0.25, 'the default sidebar veil must stay strongly translucent');
+  assert.ok(defaults.includes('--sidebar-fill: #f9fafb;'), 'the default sidebar must use the quiet light-gray surface');
+  assert.ok(defaults.includes('--sidebar-veil: none;'), 'the default sidebar must not layer a gradient veil');
   const blur = defaults.match(/--sidebar-blur:\s*(\d+)px/);
-  assert.ok(blur && Number(blur[1]) >= 8, 'the default sidebar must keep a glass blur');
+  assert.ok(blur && Number(blur[1]) === 0, 'the default sidebar must be flat without blur');
 }
 
 function testSidebarDomainDoesNotLeakOntoOtherSkins() {

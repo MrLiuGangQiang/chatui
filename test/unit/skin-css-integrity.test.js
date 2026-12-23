@@ -31,14 +31,14 @@ const SIDEBAR_CONTROL_POINTS = [
 ];
 
 // The sidebar material lives in the surfaces domain and receives its approved
-// default values from the skin. Pin these exact values so accidental drift
-// cannot make the default glass opaque or remove its material.
+// default values from the skin. Pin these exact values so the default stays a
+// flat light-gray surface without gradients or blur.
 const DEFAULT_SIDEBAR_MATERIAL_VALUES = {
-  '--sidebar-fill': 'rgba(255, 255, 255, .12)',
-  '--sidebar-veil': 'linear-gradient(180deg, rgba(240, 244, 248, .20), rgba(228, 235, 242, .16))',
-  '--sidebar-border': 'rgba(214, 224, 235, .55)',
-  '--sidebar-blur': '12px',
-  '--sidebar-saturate': '1.04',
+  '--sidebar-fill': '#f9fafb',
+  '--sidebar-veil': 'none',
+  '--sidebar-border': '#eceef2',
+  '--sidebar-blur': '0px',
+  '--sidebar-saturate': '1',
 };
 
 function readBuffer(relativePath) {

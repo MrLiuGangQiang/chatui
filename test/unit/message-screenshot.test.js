@@ -145,7 +145,7 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.match(index, /class="screenshot-btn[^"]*"[^>]*title="截图"[^>]*aria-label="截图"/,
     'the message action must be named simply 截图');
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
-  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.1-screenshot-accent'));
+  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.2-screenshot-line-color'));
   assert.ok(index.includes('styles/message-screenshot.css?v=1.2.9-no-scroll-clipping'));
   assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.7-cleanup-unused-hooks'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
@@ -183,19 +183,44 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(!css.includes('border-top: 1px solid #e8eef6'), 'the exported footer must not add a divider border');
 }
 
-function testScreenshotButtonUsesDedicatedColorfulAccent() {
+function testScreenshotButtonUsesColorOnlyWithoutSurfaceChrome() {
   const root = path.join(__dirname, '..', '..');
   const css = fs.readFileSync(path.join(root, 'styles/message-actions-text.css'), 'utf8');
   const selector = '.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn)';
   const start = css.indexOf(selector);
-  assert.ok(start >= 0, '截图按钮需要独立的彩色样式，不能沿用中性灰色操作样式');
+  assert.ok(start >= 0, '截图按钮需要独立的彩色文字样式');
   const end = css.indexOf('\n}', start);
   assert.ok(end > start, '截图按钮彩色样式规则必须完整');
-  const rule = css.slice(start, end + 2);
-  assert.match(rule, /color:\s*#1d4ed8\s*!important;/, '截图按钮文字与图标应使用清晰的蓝色强调色');
-  assert.match(rule, /background:\s*linear-gradient\(/, '截图按钮应带有清晰的彩色背景');
+  const baseRule = css.slice(start, end + 2);
+  assert.match(baseRule, /color:\s*#2563eb\s*!important;/, '截图按钮文字与图标应使用蓝色强调色');
+  assert.doesNotMatch(baseRule, /(?:background|border|box-shadow|padding)(?:-[a-z-]+)?\s*:/,
+    '截图按钮只能着色，不能增加背景、边框、阴影或改变按钮布局');
   const hoverStart = css.indexOf(selector + ':hover', start);
-  assert.ok(hoverStart > start, '截图按钮需要独立的悬停彩色样式');
+  assert.ok(hoverStart > start, '截图按钮需要独立的悬停文字颜色');
+  const hoverEnd = css.indexOf('\n}', hoverStart);
+  const hoverRule = css.slice(hoverStart, hoverEnd + 2);
+  assert.match(hoverRule, /color:\s*#1d4ed8\s*!important;/, '截图按钮悬停时保持彩色强调');
+  assert.doesNotMatch(hoverRule, /(?:background|border|box-shadow|padding)(?:-[a-z-]+)?\s*:/,
+    '截图按钮悬停不能增加与其他消息操作不同的表面或边框');
+}
+
+function testScreenshotIconUsesSameLineStyleAsOtherMessageActions() {
+  const root = path.join(__dirname, '..', '..');
+  const css = fs.readFileSync(path.join(root, 'styles/message-actions-text.css'), 'utf8');
+  const start = css.indexOf('.msg-actions button.icon-action-btn svg path');
+  assert.ok(start >= 0, '消息操作图标线型规则必须存在');
+  const end = css.indexOf('\n}', start);
+  assert.ok(end > start, '消息操作图标线型规则必须完整');
+  const rule = css.slice(start, end + 2);
+  assert.ok(rule.includes('.msg-actions button.icon-action-btn svg circle'),
+    '截图相机镜头的圆形节点必须使用同一套线型规则');
+  assert.match(rule, /fill:\s*none\s*!important;/, '图标图形必须保持无填充线条风格');
+  assert.match(rule, /stroke:\s*currentColor\s*!important;/, '图标描边必须跟随按钮颜色');
+  assert.match(rule, /stroke-width:\s*1\.5\s*!important;/, '图标线条粗细必须与其他消息操作一致');
+  assert.match(rule, /stroke-linecap:\s*round\s*!important;/, '图标端点必须使用圆角');
+  assert.match(rule, /stroke-linejoin:\s*round\s*!important;/, '图标拐角必须使用圆角');
+  assert.match(rule, /vector-effect:\s*non-scaling-stroke\s*!important;/,
+    '图标缩放后描边粗细不能变化');
 }
 
 function testLongScreenshotContentNeverBecomesScrollContainer() {
@@ -797,7 +822,8 @@ module.exports = [
   testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature,
   testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControls,
   testScreenshotActionUsesSimpleLabelAndPreviewStylesExist,
-  testScreenshotButtonUsesDedicatedColorfulAccent,
+  testScreenshotButtonUsesColorOnlyWithoutSurfaceChrome,
+  testScreenshotIconUsesSameLineStyleAsOtherMessageActions,
   testLongScreenshotContentNeverBecomesScrollContainer,
   testRenderMessageScreenshotPreparesContentAndReturnsSignedPng,
   testRenderMessageScreenshotRejectsOversizedContentAndCleansUp,

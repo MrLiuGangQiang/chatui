@@ -100,21 +100,22 @@
 }
 
 .sent-quote-preview{
-  display:grid!important;
-  grid-template-columns:auto minmax(0,1fr)!important;
+  display:flex!important;
   align-items:center!important;
-  gap:8px!important;
+  gap:7px!important;
   width:100%!important;
   max-width:100%!important;
-  margin:0 0 6px!important;
-  padding:6px 8px!important;
+  margin:0 0 7px!important;
+  padding:1px 4px 1px 8px!important;
   border:0!important;
-  border-left:3px solid var(--msg-accent-teal, #14b8a6)!important;
-  border-radius:7px!important;
-  background:var(--msg-accent-teal-soft, var(--chatui-accent-soft, rgba(20,184,166,.1)))!important;
+  border-left:2px solid var(--skin-accent-border, var(--msg-accent-border, #cbd5e1))!important;
+  border-left-color:color-mix(in srgb, var(--skin-accent, #2563eb) 40%, var(--skin-accent-border, #cbd5e1))!important;
+  border-radius:0!important;
+  background:transparent!important;
   color:inherit!important;
   cursor:pointer!important;
   text-align:left!important;
+  transition:background-color .16s ease,border-color .16s ease,color .16s ease!important;
 }
 /* Quote previews remain visible only when the user explicitly chose to quote a message. */
 .message.user .sent-quote-preview.sent-quote-preview--pending{
@@ -132,24 +133,44 @@
 .message.user .plain-text{
   text-align:start!important;
 }
-.sent-quote-preview:hover{background:var(--msg-accent-teal-soft, var(--chatui-accent-soft, rgba(20,184,166,.16)))!important;}
+.sent-quote-preview:hover,
+.sent-quote-preview:focus-visible{
+  border-left-color:var(--skin-accent, var(--msg-accent, #2563eb))!important;
+  background:transparent!important;
+  background:color-mix(in srgb, var(--skin-accent, #2563eb) 6%, transparent)!important;
+}
+.sent-quote-preview:hover .sent-quote-label,
+.sent-quote-preview:focus-visible .sent-quote-label{
+  color:var(--skin-accent-hover, var(--skin-accent, var(--msg-accent, #2563eb)))!important;
+}
+.sent-quote-preview:hover .sent-quote-text,
+.sent-quote-preview:focus-visible .sent-quote-text{
+  color:var(--skin-text, var(--msg-text-heading, #334155))!important;
+}
+.sent-quote-preview:focus-visible{
+  outline:2px solid var(--skin-accent, var(--msg-accent, #2563eb))!important;
+  outline-offset:2px!important;
+}
 .sent-quote-label{
-  color:var(--msg-success, #0f766e)!important;
+  flex:0 0 auto!important;
+  color:var(--skin-accent, var(--msg-success, #0f766e))!important;
   font-size:12px!important;
-  font-weight:700!important;
-  line-height:1.2!important;
+  font-weight:600!important;
+  line-height:1.4!important;
   white-space:nowrap!important;
 }
 .sent-quote-text{
+  flex:1 1 auto!important;
   min-width:0!important;
   overflow:hidden!important;
   text-overflow:ellipsis!important;
   white-space:nowrap!important;
-  color:var(--msg-text-heading, #475569)!important;
+  color:var(--skin-muted-strong, var(--msg-text-heading, #475569))!important;
   font-size:12px!important;
-  line-height:1.35!important;
+  line-height:1.4!important;
 }
 .message.quote-target-flash{
+  --quote-target-accent:var(--skin-accent, var(--msg-accent, #2563eb));
   position:relative!important;
 }
 .message.quote-target-flash::before{
@@ -159,20 +180,64 @@
   top:8px!important;
   bottom:8px!important;
   left:-8px!important;
-  width:5px!important;
+  width:2px!important;
   min-height:24px!important;
-  border-radius:999px!important;
-  background:linear-gradient(180deg,var(--msg-accent, #4d6bfe) 0%,var(--msg-accent-teal, #14b8a6) 100%)!important;
-  opacity:1!important;
+  border-radius:2px!important;
+  background:var(--quote-target-accent)!important;
+  opacity:0;
   z-index:3!important;
   pointer-events:none!important;
+  animation:quoteTargetIndicator 2.2s ease-out both!important;
 }
 .message.user.quote-target-flash::before{
   left:auto!important;
   right:-8px!important;
 }
 .message.quote-target-flash .bubble{
+  position:relative!important;
+  isolation:isolate!important;
   outline:0!important;
+}
+.message.quote-target-flash .bubble::after{
+  content:""!important;
+  display:block!important;
+  position:absolute!important;
+  inset:-3px -8px!important;
+  border-radius:12px!important;
+  background:var(--quote-target-accent)!important;
+  opacity:0;
+  z-index:-1!important;
+  pointer-events:none!important;
+  animation:quoteTargetWash 2.2s ease-out both!important;
+}
+.message.user.quote-target-flash .bubble::after{
+  display:block!important;
+  inset:0!important;
+  border-radius:inherit!important;
+}
+@keyframes quoteTargetIndicator{
+  0%{opacity:0;transform:scaleY(.62);box-shadow:0 0 0 0 color-mix(in srgb,var(--quote-target-accent) 24%,transparent);}
+  16%{opacity:1;transform:scaleY(1);box-shadow:0 0 0 0 color-mix(in srgb,var(--quote-target-accent) 24%,transparent);}
+  48%{opacity:1;transform:scaleY(1);box-shadow:0 0 0 4px color-mix(in srgb,var(--quote-target-accent) 8%,transparent);}
+  100%{opacity:0;transform:scaleY(1);box-shadow:0 0 0 6px transparent;}
+}
+@keyframes quoteTargetWash{
+  0%{opacity:0;}
+  16%{opacity:.075;}
+  52%{opacity:.045;}
+  100%{opacity:0;}
+}
+@media (prefers-reduced-motion:reduce){
+  .message.quote-target-flash::before{
+    animation:none!important;
+    opacity:1!important;
+    transform:none!important;
+    box-shadow:none!important;
+  }
+  .message.quote-target-flash .bubble::after{
+    animation:none!important;
+    opacity:.06!important;
+  }
 }
 @media (max-width:640px){
   .msg-actions,

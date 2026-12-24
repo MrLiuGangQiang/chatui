@@ -13,18 +13,37 @@
     const normalizeQuoteText = deps.normalizeQuoteText || messageDomain.normalizeQuoteText || ((text = '', limit = 1200) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, limit));
     const escapeHtml = deps.escapeHtml || messageDomain.escapeHtmlLocal || (value => String(value ?? '').replace(/[&<>"'`]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[ch])));
 
+    function formatSentQuotePreviewText(value = '', limit = 48) {
+      return normalizeQuoteText(value, 1200)
+        .replace(/(^|\s)#{1,6}\s+/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, limit);
+    }
+
     function renderSentQuotePreview(value) {
       const quote = readQuoteContext(value);
       if (!quote) return '';
       const context = escapeHtml(JSON.stringify(quote));
-      const text = escapeHtml(normalizeQuoteText(quote.content, 48));
-      return `<button class="sent-quote-preview" type="button" data-quote-context="${context}" title="jump to quoted message"><span class="sent-quote-label">&#24341;&#29992;</span><span class="sent-quote-text">${text}</span></button>`;
+      const text = escapeHtml(formatSentQuotePreviewText(quote.content, 48));
+      return `<button class="sent-quote-preview" type="button" data-quote-context="${context}" title="点击跳转到被引用的消息"><span class="sent-quote-label">&#24341;&#29992;</span><span class="sent-quote-text">${text}</span></button>`;
+    }
+
+    function hasVisibleSentQuotePreview(html = '') {
+      const classPattern = /class\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+      let match;
+      while ((match = classPattern.exec(String(html || ''))) !== null) {
+        const tokens = String(match[1] ?? match[2] ?? '').split(/\s+/).filter(Boolean);
+        if (tokens.includes('sent-quote-preview') && !tokens.includes('sent-quote-preview--pending')) return true;
+      }
+      return false;
     }
 
     function withSentQuotePreview(html = '', quoteContext = '') {
       const preview = renderSentQuotePreview(quoteContext);
-      if (!preview || /class=["'][^"']*sent-quote-preview/.test(String(html || ''))) return String(html || '');
-      return `${preview}${String(html || '')}`;
+      const source = String(html || '');
+      if (!preview || hasVisibleSentQuotePreview(source)) return source;
+      return `${preview}${source}`;
     }
 
     return Object.freeze({ renderSentQuotePreview, withSentQuotePreview });

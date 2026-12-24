@@ -252,6 +252,58 @@
       return nodes.find(node => messageRoleFromNode(node) === ctx.role && normalizeQuoteText(getNodeRawText(node) || node.textContent || '', 1200) === ctx.content) || null;
     }
 
+    let quoteJumpSequence = 0;
+    let quoteFlashSequence = 0;
+    let activeQuoteFlashCleanup = null;
+    let activeQuoteScrollCancel = null;
+
+    function prefersReducedMotion() {
+      try {
+        const media = root.matchMedia?.('(prefers-reduced-motion: reduce)')
+          || documentRef?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)');
+        return !!media?.matches;
+      } catch {
+        return false;
+      }
+    }
+
+    function clearQuoteTargetFlash() {
+      const cleanup = activeQuoteFlashCleanup;
+      activeQuoteFlashCleanup = null;
+      cleanup?.();
+    }
+
+    function flashQuoteTarget(target) {
+      if (!target?.classList) return;
+      clearQuoteTargetFlash();
+      target.classList.remove('quote-target-flash');
+      if (target.dataset) delete target.dataset.quoteFlash;
+      void target.offsetWidth;
+      const token = String(++quoteFlashSequence);
+      target.classList.add('quote-target-flash');
+      if (target.dataset) target.dataset.quoteFlash = token;
+      let timer = 0;
+      let cleaned = false;
+      let cleanup = () => {};
+      const onAnimationEnd = event => {
+        if (event?.target !== target) return;
+        if (event?.animationName && !event.animationName.startsWith('quoteTarget')) return;
+        cleanup();
+      };
+      cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (timer) root.clearTimeout?.(timer);
+        target.removeEventListener?.('animationend', onAnimationEnd);
+        target.classList.remove('quote-target-flash');
+        if (target.dataset?.quoteFlash === token) delete target.dataset.quoteFlash;
+        if (activeQuoteFlashCleanup === cleanup) activeQuoteFlashCleanup = null;
+      };
+      activeQuoteFlashCleanup = cleanup;
+      target.addEventListener?.('animationend', onAnimationEnd);
+      timer = root.setTimeout?.(cleanup, prefersReducedMotion() ? 1800 : 2400) || 0;
+    }
+
     function scrollQuotedMessageToStart(target, margin = 18) {
       if (!target?.isConnected) return false;
       // A quote jump is an explicit user navigation action. Cancel every pending
@@ -264,21 +316,68 @@
       try { root.ChatUIScrollDebug?.releaseBottomScrollLock?.({ bumpVersion: true, suppressMs: 2600 }); } catch {}
       try { root.ChatUIScrollDebug?.cleanupBottomScrollLock?.(); } catch {}
       const messages = deps.$?.('messages') || target.closest?.('#messages,.messages');
+      const jumpId = ++quoteJumpSequence;
+      activeQuoteScrollCancel?.();
+      activeQuoteScrollCancel = null;
+      const smooth = typeof messages?.scrollTo === 'function' && !prefersReducedMotion();
       if (!messages?.getBoundingClientRect) {
-        target.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+        target.scrollIntoView?.({ block: 'start', behavior: smooth ? 'smooth' : 'auto' });
         return true;
       }
-      const applyScroll = () => {
-        if (!target.isConnected) return;
+      const computeTop = () => {
+        if (!target.isConnected) return null;
         const messagesRect = messages.getBoundingClientRect();
         const targetRect = target.getBoundingClientRect();
-        const top = Math.max(0, messages.scrollTop + targetRect.top - messagesRect.top - margin);
-        if (typeof messages.scrollTo === 'function') messages.scrollTo({ top, behavior: 'auto' });
-        else messages.scrollTop = top;
+        if (!Number.isFinite(targetRect?.top) || !Number.isFinite(messagesRect?.top)) return null;
+        return Math.max(0, (Number(messages.scrollTop) || 0) + targetRect.top - messagesRect.top - margin);
       };
-      applyScroll();
-      root.requestAnimationFrame?.(() => { applyScroll(); root.requestAnimationFrame?.(applyScroll); });
-      [80, 180, 360].forEach(ms => root.setTimeout?.(applyScroll, ms));
+      const applyScroll = (behavior = 'auto') => {
+        if (jumpId !== quoteJumpSequence) return;
+        const top = computeTop();
+        if (top === null) return;
+        try {
+          if (typeof messages.scrollTo === 'function') messages.scrollTo({ top, behavior });
+          else messages.scrollTop = top;
+        } catch {
+          messages.scrollTop = top;
+        }
+      };
+      const initialTop = computeTop();
+      if (initialTop !== null && Math.abs(initialTop - (Number(messages.scrollTop) || 0)) < 2) return true;
+      if (!smooth) {
+        applyScroll('auto');
+        root.requestAnimationFrame?.(() => {
+          applyScroll('auto');
+          root.requestAnimationFrame?.(() => applyScroll('auto'));
+        });
+        [80, 180, 360].forEach(ms => root.setTimeout?.(() => applyScroll('auto'), ms));
+        return true;
+      }
+      const userScrollEvents = ['wheel', 'touchstart', 'pointerdown'];
+      let fallbackTimer = 0;
+      let settled = false;
+      let cancel = () => {};
+      const cancelOnUserScroll = () => cancel();
+      const settle = () => {
+        if (settled || jumpId !== quoteJumpSequence) return;
+        settled = true;
+        cancel();
+        applyScroll('auto');
+        root.requestAnimationFrame?.(() => applyScroll('auto'));
+      };
+      const onScrollEnd = () => settle();
+      cancel = () => {
+        if (fallbackTimer) root.clearTimeout?.(fallbackTimer);
+        fallbackTimer = 0;
+        messages.removeEventListener?.('scrollend', onScrollEnd);
+        userScrollEvents.forEach(type => messages.removeEventListener?.(type, cancelOnUserScroll));
+        if (activeQuoteScrollCancel === cancel) activeQuoteScrollCancel = null;
+      };
+      activeQuoteScrollCancel = cancel;
+      messages.addEventListener?.('scrollend', onScrollEnd, { once: true });
+      userScrollEvents.forEach(type => messages.addEventListener?.(type, cancelOnUserScroll, { passive: true }));
+      applyScroll('smooth');
+      fallbackTimer = root.setTimeout?.(settle, 700) || 0;
       return true;
     }
 
@@ -286,19 +385,32 @@
       const target = findQuotedMessageNode(quote);
       if (!target) return false;
       scrollQuotedMessageToStart(target, 18);
-      target.classList.remove('quote-target-flash');
-      void target.offsetWidth;
-      target.classList.add('quote-target-flash');
-      target.dataset.quoteFlash = String(Date.now());
-      const clearFlash = () => { target.classList.remove('quote-target-flash'); delete target.dataset.quoteFlash; };
-      target.addEventListener?.('animationend', clearFlash, { once: true });
-      setTimeout(clearFlash, 3000);
+      flashQuoteTarget(target);
       return true;
     }
 
+    const quoteJumpOwner = Symbol('quoteJumpOwner');
     function bindSentQuotePreviews(root) {
+      const container = deps.$?.('messages')
+        || documentRef?.getElementById?.('messages')
+        || (root?.classList?.contains('messages') ? root : null)
+        || root?.closest?.('#messages,.messages');
+      if (container?.addEventListener && container.__chatuiQuoteJumpOwner !== quoteJumpOwner) {
+        if (container.__chatuiQuoteJumpHandler) container.removeEventListener('click', container.__chatuiQuoteJumpHandler);
+        const handler = event => {
+          if (event.defaultPrevented) return;
+          const button = event.target?.closest?.('.sent-quote-preview');
+          if (!button || button.classList?.contains('sent-quote-preview--pending')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          jumpToQuotedMessage(button.dataset.quoteContext || '');
+        };
+        container.__chatuiQuoteJumpOwner = quoteJumpOwner;
+        container.__chatuiQuoteJumpHandler = handler;
+        container.addEventListener('click', handler);
+      }
       root?.querySelectorAll?.('.sent-quote-preview').forEach(button => {
-        if (button.dataset.quoteJumpBound === '1') return;
+        if (button.classList?.contains('sent-quote-preview--pending') || button.dataset.quoteJumpBound === '1') return;
         button.dataset.quoteJumpBound = '1';
         button.addEventListener('click', event => {
           event.preventDefault();
@@ -658,6 +770,7 @@
           e.dataset.enhancedHash = rawHash;
         }
         if (e.dataset.progressiveRendering !== '1') syncWebPreviews(e, rawValue);
+        bindSentQuotePreviews(e);
         reconcileActionState();
         if (e.classList?.contains('assistant')
             && e.querySelector?.('img.generated-thumb')
@@ -813,6 +926,7 @@
               hydrateMessageMedia(e, { save: false });
               e.dataset.enhancedHash = rawHash;
             }
+            bindSentQuotePreviews(e);
           }
           cleanupGeneratedImageNumberArtifacts(e);
         }

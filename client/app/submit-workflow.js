@@ -191,7 +191,6 @@
             emitTaskEvent(sessionId,taskEvents.ATTACHMENT_CAPTURED,{submissionId});
             const parseContextValue=submitHelpers.parseContextValue;
             const quotedMessage=resumePendingSubmit?.quoteContext?parseContextValue(resumePendingSubmit.quoteContext):(state.editingIndex===null?getQuotedMessage?.():(state.editingQuoteContext?parseContextValue(state.editingQuoteContext):null)),quoteContext=submitHelpers.quoteContextJson(resumePendingSubmit?.quoteContext||quotedMessage||"");
-            const withPendingQuotePreview=submitHelpers.withPendingQuotePreview;
             let quotedImageContext=parseContextValue(quotedMessage?.imageContext),quotedImageAttachments=[],quotedImageRestoreFailure=null;
             const inheritedQuotedImageContext=submitHelpers.inheritQuotedImageContext?.({
               quotedMessage,
@@ -287,7 +286,10 @@
             const hasQuotedMessage=!!quotedMessage;
 
             if(!replacement&&(quoteContext||attachments.some(isImageAttachment))){
-              const refreshedUserHtml=withPendingQuotePreview(renderUserMessageWithAttachments(promptText,attachments),quoteContext);
+              const quotePreviewFactory=root?.ChatUIApp?.appContext?.getWorkflowModule?.('quotePreview')?.createQuotePreview;
+              const quotePreviewInstance=typeof quotePreviewFactory==='function'?quotePreviewFactory({}):null;
+              const withSentQuotePreview=typeof quotePreviewInstance?.withSentQuotePreview==='function'?quotePreviewInstance.withSentQuotePreview:(typeof root?.withSentQuotePreview==='function'?root.withSentQuotePreview:(html=>String(html||'')));
+              const refreshedUserHtml=withSentQuotePreview(renderUserMessageWithAttachments(promptText,attachments),quoteContext);
               const refreshedRawText=buildUserMessageContent(promptText,attachments);
               const messages=isTargetActive()?state.messages:targetSession.messages||[];
               const message=messages.find(e=>"user"===e?.role&&String(e.messageIndex)===String(messageIndex))||[...messages].reverse().find(e=>"user"===e?.role);

@@ -408,27 +408,30 @@ html[data-skin="default"] .message.assistant .markdown-body {
 }
 
 html[data-skin="default"] .sent-quote-preview {
-  background: var(--skin-surface) !important;
+  background: transparent !important;
   border-left-color: var(--skin-accent) !important;
+  border-left-color: color-mix(in srgb, var(--skin-accent) 44%, var(--skin-user-bubble-border)) !important;
   color: var(--skin-text) !important;
 }
 
-html[data-skin="default"] .sent-quote-preview:hover {
-  background: var(--skin-accent-soft) !important;
+html[data-skin="default"] .sent-quote-preview:hover,
+html[data-skin="default"] .sent-quote-preview:focus-visible {
+  background: transparent !important;
+  background: color-mix(in srgb, var(--skin-accent) 6%, transparent) !important;
+  border-left-color: var(--skin-accent) !important;
 }
 
-html[data-skin="default"] .sent-quote-label,
 html[data-skin="default"] .quote-preview-label {
+  color: var(--skin-accent) !important;
+}
+
+html[data-skin="default"] .sent-quote-label {
   color: var(--skin-accent) !important;
 }
 
 html[data-skin="default"] .sent-quote-text,
 html[data-skin="default"] .quote-preview-text {
   color: var(--skin-muted-strong) !important;
-}
-
-html[data-skin="default"] .message.quote-target-flash::before {
-  background: linear-gradient(180deg, var(--skin-accent) 0%, var(--skin-accent-hover) 100%) !important;
 }
 
 html[data-skin="default"] .message.assistant .content.markdown-body .code-block,

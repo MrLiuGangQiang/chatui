@@ -3,6 +3,8 @@
 const assert = require('assert');
 const jobWorkflow = require('../../client/app/job-workflow');
 const submitWorkflow = require('../../client/app/submit-workflow');
+require('../../client/app/app-context');
+require('../../client/features/messages/quote-preview');
 const taskState = require('../../client/core/task-state');
 
 function memoryStorage() {
@@ -245,6 +247,53 @@ async function testQuotedAndCurrentAttachmentsArePassedToAgent() {
   }
 }
 
+async function testExplicitQuoteRefreshKeepsVisiblePreview() {
+  const quotedMessage = {
+    id: 'quoted-visible-1',
+    role: 'assistant',
+    content: '被引用的回答内容',
+    rawText: '被引用的回答内容',
+  };
+  let agentOptions = null;
+  const fixture = createSubmitFixture({
+    quotedMessage,
+    agentWorkflow: {
+      runAgent: async options => {
+        agentOptions = options;
+        options.onDurableHandoff?.();
+        return { ok: true };
+      },
+    },
+  });
+  fixture.state.attachments = [{
+    name: 'photo.png',
+    type: 'image/png',
+    dataUrl: 'data:image/png;base64,QUJD',
+    src: 'indexeddb://photo.png',
+  }];
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    const messageHtml = String(fixture.state.messages.find(message => message.role === 'user')?.html || '');
+    const displayHtml = String(fixture.session.display.find(item => item.role === 'user')?.html || '');
+    for (const html of [messageHtml, displayHtml]) {
+      assert.match(html, /class="sent-quote-preview"/,
+        'an explicitly quoted message must keep its visible quote preview after attachment refresh');
+      assert.ok(!html.includes('sent-quote-preview--pending'),
+        'explicit quotes must not be downgraded to the hidden pending placeholder');
+      assert.ok(html.includes('被引用的回答内容'), 'the visible preview must carry the quoted text');
+    }
+    assert.strictEqual(agentOptions?.quotedMessage?.id, 'quoted-visible-1');
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
 async function testEditResendPassesReplacementIndexToAgent() {
   let agentOptions = null;
   const fixture = createSubmitFixture({
@@ -442,6 +491,7 @@ async function testStaleRuntimeBlocksAgentSubmitBeforeUiMutationOrDispatch() {
 module.exports = [
   testNormalSubmitUsesAgentOnly,
   testQuotedAndCurrentAttachmentsArePassedToAgent,
+  testExplicitQuoteRefreshKeepsVisiblePreview,
   testEditResendPassesReplacementIndexToAgent,
   testAgentFailureFailsClosed,
   testAgentFailureBeforeHandoffCommitsTaskFailure,

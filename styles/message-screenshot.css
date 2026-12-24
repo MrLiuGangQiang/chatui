@@ -274,7 +274,7 @@
 .chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content strong,
 .chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content b {
   color: #111c2e !important;
-  font-weight: 650 !important;
+  font-weight: 700 !important;
 }
 
 .chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content em,
@@ -590,7 +590,7 @@
 .chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content th {
   border-bottom-color: #d6e0eb !important;
   color: #172338 !important;
-  font-weight: 650 !important;
+  font-weight: 600 !important;
 }
 
 .chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content tbody tr:last-child td {
@@ -651,7 +651,7 @@
   width: min(100%, 420px) !important;
   max-height: 320px !important;
   margin: 0 !important;
-  border-radius: 8px !important;
+  border-radius: 2px !important;
 }
 
 .chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content img.user-attachment-image {
@@ -684,7 +684,7 @@
   margin: 0 !important;
   color: #2563eb !important;
   font-size: 12px !important;
-  font-weight: 650 !important;
+  font-weight: 600 !important;
   line-height: 1.45 !important;
   white-space: nowrap !important;
 }
@@ -1112,7 +1112,7 @@
   border-radius: 10px !important;
   font-family: inherit !important;
   font-size: 13px !important;
-  font-weight: 650 !important;
+  font-weight: 600 !important;
   line-height: 1 !important;
   white-space: nowrap !important;
   box-shadow: none !important;

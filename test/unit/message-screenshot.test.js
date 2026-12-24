@@ -145,7 +145,7 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.match(index, /class="screenshot-btn[^"]*"[^>]*title="截图"[^>]*aria-label="截图"/,
     'the message action must be named simply 截图');
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
-  assert.ok(index.includes('styles/message-screenshot.css?v=1.2.7-preview-single-close'));
+  assert.ok(index.includes('styles/message-screenshot.css?v=1.2.8-release-style-fixes'));
   assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.7-cleanup-unused-hooks'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
   assert.ok(!css.includes('.chatui-screenshot-kaleidoscope'), 'the decorative kaleidoscope effect must stay removed');

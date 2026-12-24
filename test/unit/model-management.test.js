@@ -246,6 +246,87 @@ function testAgentModelDropdownFloatsWithoutExpandingConfigGridOverflow() {
     'closing the selector must restore the menu to its normal layout state');
 }
 
+function testConfigSelectPortalsMenuAndCommitsFirstOptionActivation() {
+  const dom = new JSDOM(`
+    <div id="configModal" class="modal show">
+      <div class="config-dialog">
+        <div class="config-grid">
+          <label>
+            <span>聊天模型</span>
+            <select id="chatModel">
+              <option value="">请选择模型</option>
+              <option value="chat-a">chat-a</option>
+              <option value="chat-b">chat-b</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+  `, { url: 'https://chatui.example/' });
+  const { window } = dom;
+  const document = window.document;
+  try {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    const changes = [];
+    const workflow = customSelect.createCustomSelectWorkflow({
+      getElement: id => document.getElementById(id),
+      document,
+      window,
+    });
+    workflow.enhanceConfigSelects(['chatModel']);
+    const select = document.getElementById('chatModel');
+    const wrapper = select.closest('.custom-select');
+    const trigger = wrapper.querySelector('.custom-select-trigger');
+    const menu = wrapper.querySelector('.custom-select-menu');
+    trigger.getBoundingClientRect = () => ({ left: 120, right: 380, top: 162, bottom: 200, width: 260, height: 38 });
+    menu.getBoundingClientRect = () => ({ left: 120, right: 380, top: 208, bottom: 408, width: 260, height: 200 });
+    select.addEventListener('change', () => changes.push(select.value));
+
+    trigger.dispatchEvent(new window.Event('pointerdown', { bubbles: true, cancelable: true }));
+    assert.strictEqual(wrapper.classList.contains('open'), true);
+    assert.strictEqual(menu.parentNode, document.body,
+      'the scrollable config dialog menu must be portaled to body before options can receive focus');
+    assert.strictEqual(document.querySelector('.config-grid').contains(menu), false);
+    assert.strictEqual(menu.classList.contains('portal-menu'), true);
+    assert.strictEqual(menu.style.position, 'fixed');
+    assert.strictEqual(menu.style.maxHeight, '250px', 'the portaled menu must keep its bounded scroll height');
+
+    const option = menu.querySelector('[data-value="chat-b"]');
+    option.dispatchEvent(new window.Event('pointerdown', { bubbles: true, cancelable: true }));
+    option.focus();
+    assert.strictEqual(wrapper.classList.contains('open'), true,
+      'moving focus into the portaled option must not close the menu');
+    option.dispatchEvent(new window.Event('pointerup', { bubbles: true, cancelable: true }));
+
+    assert.strictEqual(select.value, 'chat-b', 'the first option activation must commit immediately');
+    assert.deepStrictEqual(changes, ['chat-b']);
+    assert.strictEqual(wrapper.classList.contains('open'), false);
+    assert.strictEqual(menu.parentNode, wrapper, 'closing must restore the menu into the selector wrapper');
+    assert.strictEqual(menu.getAttribute('style'), null);
+
+    trigger.dispatchEvent(new window.Event('pointerdown', { bubbles: true, cancelable: true }));
+    menu.dispatchEvent(new window.Event('scroll'));
+    assert.strictEqual(wrapper.classList.contains('open'), true,
+      'scrolling the portaled option list itself must not trigger the document scroll-close guard');
+
+    select.innerHTML = '<option value="chat-a">chat-a</option><option value="chat-c">chat-c</option>';
+    workflow.refreshCustomSelectOptions(select);
+    assert.strictEqual(menu.querySelectorAll('.custom-select-option').length, 2,
+      'option refreshes must still reach a menu that is currently portaled to body');
+    select.value = 'chat-c';
+    workflow.updateCustomSelect(select);
+    assert.strictEqual(menu.querySelector('[data-value="chat-c"]').classList.contains('selected'), true,
+      'selection state updates must reach the portaled menu');
+
+    workflow.closeAllCustomSelects();
+    assert.strictEqual(menu.parentNode, wrapper);
+    assert.strictEqual(wrapper.classList.contains('open'), false);
+  } finally {
+    dom.window.close();
+  }
+}
+
 function testIndexConfigExposesDedicatedAgentModelSelector() {
   const root = path.join(__dirname, '..', '..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -286,6 +367,7 @@ module.exports = [
   testModelUiControllerCommitsSuccessAndRecoversFailureState,
   testModelCoreClassifiesExplicitInferredAndUnknownCapabilities,
   testBrowserModelFacadeKeepsUnknownModelsAvailableToBothSelectors,
+  testConfigSelectPortalsMenuAndCommitsFirstOptionActivation,
   testIndexConfigExposesDedicatedAgentModelSelector,
   testConfigCustomSelectEnhancesAgentModelControl,
   testAgentModelDropdownFloatsWithoutExpandingConfigGridOverflow,

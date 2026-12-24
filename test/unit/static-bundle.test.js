@@ -136,6 +136,9 @@ function testManifestLoadsRuntimeContractsInDependencyOrder() {
   const chatWorkflowIndex = indexOf('/client/app/chat-workflow.js');
   const imageWorkflowIndex = indexOf('/client/app/image-workflow.js');
   const regenerateWorkflowIndex = indexOf('/client/app/regenerate-workflow.js');
+  const modernScreenshotIndex = indexOf('/vendor/modern-screenshot.min.js');
+  const messageScreenshotIndex = indexOf('/client/features/messages/message-screenshot.js');
+  const messageWorkflowIndex = indexOf('/client/app/message-workflow.js');
 
   for (const [label, index] of Object.entries({
     registryIndex, responsesOutputIndex, taskContinuityIndex, textHashIndex, imageExecutionIndex,
@@ -144,7 +147,7 @@ function testManifestLoadsRuntimeContractsInDependencyOrder() {
     imageGenerationServiceIndex, chatServiceIndex, executionStatusIndex, formattingIndex,
     attachmentsWorkflowIndex, streamCheckpointIndex, sessionRecoveryIndex, sessionDisplayIndex,
     imageEditorIndex, submitHelpersIndex, submitPolicyIndex, submitWorkflowIndex, chatWorkflowIndex,
-    imageWorkflowIndex, regenerateWorkflowIndex,
+    imageWorkflowIndex, regenerateWorkflowIndex, modernScreenshotIndex, messageScreenshotIndex, messageWorkflowIndex,
   })) {
     assert.ok(index >= 0, `${label} must be present in the browser manifest`);
   }
@@ -176,6 +179,10 @@ function testManifestLoadsRuntimeContractsInDependencyOrder() {
   assert.ok(executionStatusIndex < formattingIndex && executionStatusIndex < chatWorkflowIndex
     && executionStatusIndex < imageWorkflowIndex,
   'execution status policy must load before status formatting and chat/image workflows');
+  assert.ok(registryIndex < modernScreenshotIndex
+    && modernScreenshotIndex < messageScreenshotIndex
+    && messageScreenshotIndex < messageWorkflowIndex,
+  'modern-screenshot and the message screenshot workflow must load before message action binding');
 
   for (const retired of [
     '/shared/route-intent.js',

@@ -3,6 +3,8 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { JSDOM } = require('jsdom');
+const configWorkflow = require('../../client/app/config-workflow');
 
 function testConfigDialogKeepsOnlyOperationalCopy() {
   const index = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
@@ -26,7 +28,7 @@ function testConfigDialogKeepsOnlyOperationalCopy() {
   assert.ok(index.includes('data-prompt-fullscreen="systemPrompt"'));
   assert.ok(index.includes('data-prompt-fullscreen="imageStylePrompt"'));
   assert.ok(index.includes('flat-theme.css?v=2.2.28-reasoning-density'));
-  assert.ok(index.includes('config-workflow.js?v=1.3.2-icon-fullscreen-toolbar'));
+  assert.ok(index.includes('config-workflow.js?v=1.3.3-dialog-focus-select-fix'));
 }
 
 function testBackupActionsLiveInsideConnectionCard() {
@@ -89,7 +91,62 @@ function testRootConfigModalControlsDelegateToConfigWorkflow() {
   assert.ok(app.includes('function closeConfigModal(...args){return getConfigWorkflow().closeConfigModal(...args)}'),
     'root config modal closing must delegate to the config workflow');
   assert.ok(!app.includes('setTimeout(()=>$("baseUrl")?.focus(),0)'),
-    'opening configuration must not focus Endpoint Base URL ahead of the required API Key');
+    'opening configuration must not jump focus into Endpoint Base URL or API Key');
+}
+
+async function testOpeningConfigModalFocusesDialogInsteadOfApiKey() {
+  const dom = new JSDOM(`
+    <button id="sidebarConfigBtn" type="button">设置</button>
+    <div id="configModal" class="modal" aria-hidden="true">
+      <section class="config-dialog" role="dialog" aria-modal="true" tabindex="-1">
+        <input id="apiKey" type="password" />
+      </section>
+    </div>
+  `, { url: 'https://chatui.example/' });
+  const { window } = dom;
+  const document = window.document;
+  let customSelectCloses = 0;
+  try {
+    const workflow = configWorkflow.createConfigWorkflow({
+      state: { sessions: [], models: [], modelMeta: {}, activeSessionId: '' },
+      getElement: id => document.getElementById(id),
+      localStorage: window.localStorage,
+      sessionStorage: window.sessionStorage,
+      document,
+      window,
+      setTimeout: window.setTimeout.bind(window),
+      CONFIG_KEY: 'config',
+      renderModelOptions() {},
+      updateCustomSelect() {},
+      enhanceConfigSelects() {},
+      closeAllCustomSelects() { customSelectCloses += 1; },
+      getActiveSession: () => ({}),
+      saveSessionsMeta() {},
+      toast() {},
+      isSessionBusy: () => false,
+      renderSessionModelArea() {},
+    });
+
+    workflow.openConfigModal();
+    await new Promise(resolve => window.setTimeout(resolve, 10));
+    const modal = document.getElementById('configModal');
+    const dialog = modal.querySelector('.config-dialog');
+    const apiKey = document.getElementById('apiKey');
+    assert.ok(modal.classList.contains('show'));
+    assert.strictEqual(document.activeElement, dialog,
+      'opening configuration should focus the dialog container, not the API Key input');
+    assert.notStrictEqual(document.activeElement, apiKey,
+      'opening configuration must not focus the API Key and trigger the mobile keyboard');
+    assert.strictEqual(customSelectCloses, 1, 'opening the modal should clear stale custom select menus');
+
+    workflow.closeConfigModal();
+    assert.strictEqual(customSelectCloses, 2, 'closing the modal should restore any portaled custom select menu');
+    assert.strictEqual(document.activeElement, document.getElementById('sidebarConfigBtn'),
+      'closing should return focus to the settings trigger');
+    assert.strictEqual(modal.classList.contains('show'), false);
+  } finally {
+    dom.window.close();
+  }
 }
 
 function testConfigDialogUsesCompactResponsiveLayout() {
@@ -136,5 +193,6 @@ module.exports = [
   testConnectionBackupActionsShareTheConnectionHeader,
   testEndpointUrlPrecedesRequiredApiKey,
   testRootConfigModalControlsDelegateToConfigWorkflow,
+  testOpeningConfigModalFocusesDialogInsteadOfApiKey,
   testConfigDialogUsesCompactResponsiveLayout
 ];

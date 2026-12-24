@@ -50,6 +50,21 @@ function testBrowserVendorPackagesStayInSync() {
   }
 }
 
+function testModernScreenshotVendorMatchesInstalledVersion() {
+  const version = packageJson.devDependencies['modern-screenshot'];
+  assertExactVersion(version, 'modern-screenshot');
+  assert.strictEqual(packageLock.packages[''].devDependencies['modern-screenshot'], version,
+    'modern-screenshot root lock metadata must match package.json');
+  assert.strictEqual(packageLock.packages['node_modules/modern-screenshot']?.version, version,
+    'modern-screenshot installed lock version must match package.json');
+  const vendor = fs.readFileSync(path.join(ROOT, 'vendor/modern-screenshot.min.js'));
+  const installed = fs.readFileSync(path.join(ROOT, 'node_modules/modern-screenshot/dist/index.js'));
+  assert.strictEqual(Buffer.compare(vendor, installed), 0,
+    'vendor/modern-screenshot.min.js must be byte-identical to the installed browser bundle');
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes(`vendor/modern-screenshot.min.js?v=${version}`),
+    'index.html must cache-bust the exact vendored modern-screenshot version');
+}
 function testUndiciDependencyAndOverrideStayInSync() {
   const version = packageJson.dependencies.undici;
   assertExactVersion(version, 'undici');
@@ -69,6 +84,7 @@ function testDependencyLoaderHasExplicitCacheRevision() {
 
 module.exports = [
   testBrowserVendorPackagesStayInSync,
+  testModernScreenshotVendorMatchesInstalledVersion,
   testUndiciDependencyAndOverrideStayInSync,
   testDependencyLoaderHasExplicitCacheRevision,
 ];

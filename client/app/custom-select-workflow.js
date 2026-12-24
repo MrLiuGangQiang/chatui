@@ -4,15 +4,23 @@
   const SELECT_VIEWPORT_GUTTER = 8;
   const SELECT_ANCHOR_GAP = 8;
   const COMPACT_SELECT_MAX_WIDTH = 640;
-  const FALLBACK_MENU_MAX_HEIGHT = 230;
+  const FALLBACK_MENU_MAX_HEIGHT = 250;
+  const COMPACT_MENU_MAX_HEIGHT = 'min(42dvh, 320px)';
 
   function createCustomSelectWorkflow(deps = {}) {
     const { getElement, document, window } = deps;
+    const menuBySelect = new WeakMap();
+    const ownerByMenu = new WeakMap();
+    const placeholderBySelect = new WeakMap();
     let viewportGuardsBound = false;
+
+    function menuForSelect(select) {
+      return menuBySelect.get(select) || select?.querySelector?.('.custom-select-menu') || null;
+    }
 
     function clearCustomSelectMenuPosition(menu) {
       if (!menu?.style) return;
-      ['position', 'left', 'right', 'top', 'bottom', 'width', 'max-height', 'z-index'].forEach(property => {
+      ['left', 'right', 'top', 'bottom', 'width', 'max-height'].forEach(property => {
         menu.style.removeProperty(property);
       });
     }
@@ -32,18 +40,60 @@
       };
     }
 
-    // Config dialogs scroll inside .config-grid. A viewport-fixed popup stays out
-    // of that scroll overflow, so opening it cannot add a scrollbar or squeeze
-    // the sibling connection card.
+    function applyPortalMenuState(menu) {
+      if (!menu?.style) return;
+      menu.classList.add('portal-menu');
+      menu.style.setProperty('position', 'fixed', 'important');
+      menu.style.setProperty('z-index', '80', 'important');
+      menu.style.setProperty('display', 'block', 'important');
+      menu.style.setProperty('opacity', '1', 'important');
+      menu.style.setProperty('transform', 'none', 'important');
+      menu.style.setProperty('pointer-events', 'auto', 'important');
+      menu.style.setProperty('overflow-y', 'auto', 'important');
+      menu.style.setProperty('overscroll-behavior', 'contain', 'important');
+      menu.style.setProperty('-webkit-overflow-scrolling', 'touch', 'important');
+      menu.style.setProperty('max-height', `${FALLBACK_MENU_MAX_HEIGHT}px`, 'important');
+    }
+
+    // A fixed child of the scrollable config grid can still trigger a grid scroll
+    // when an option receives focus. The scroll guard then closes the menu before
+    // pointerup, which makes the first selection look ignored. Portaling the menu
+    // to body removes that ancestor relationship while retaining the visual anchor.
+    function portalCustomSelectMenu(wrapper, menu) {
+      if (!wrapper || !menu) return null;
+      menuBySelect.set(wrapper, menu);
+      ownerByMenu.set(menu, wrapper);
+      if (menu.parentNode !== document.body) {
+        if (!placeholderBySelect.has(wrapper)) {
+          const placeholder = document.createComment('custom-select-menu');
+          placeholderBySelect.set(wrapper, placeholder);
+          menu.parentNode?.insertBefore?.(placeholder, menu);
+        }
+        document.body.appendChild(menu);
+      }
+      applyPortalMenuState(menu);
+      return menu;
+    }
+
     function positionCustomSelectMenu(wrapper) {
       const trigger = wrapper?.querySelector?.('.custom-select-trigger');
-      const menu = wrapper?.querySelector?.('.custom-select-menu');
+      const menu = menuForSelect(wrapper);
       if (!trigger || !menu) return null;
-      if (isCompactSelectViewport()) {
-        clearCustomSelectMenuPosition(menu);
-        return null;
-      }
+      clearCustomSelectMenuPosition(menu);
       const viewport = viewportDimensions();
+
+      if (isCompactSelectViewport()) {
+        menu.style.setProperty('position', 'fixed', 'important');
+        menu.style.setProperty('left', '14px', 'important');
+        menu.style.setProperty('right', '14px', 'important');
+        menu.style.setProperty('top', 'auto', 'important');
+        menu.style.setProperty('bottom', 'calc(72px + env(safe-area-inset-bottom))', 'important');
+        menu.style.setProperty('width', 'auto', 'important');
+        menu.style.setProperty('max-height', COMPACT_MENU_MAX_HEIGHT, 'important');
+        menu.style.setProperty('z-index', '80', 'important');
+        return;
+      }
+
       const triggerRect = trigger.getBoundingClientRect?.();
       if (!triggerRect || !viewport.width || !viewport.height) return null;
 
@@ -54,29 +104,27 @@
         Math.min(Number(triggerRect.left) || 0, viewport.width - width - SELECT_VIEWPORT_GUTTER),
       );
 
-      clearCustomSelectMenuPosition(menu);
-      menu.style.position = 'fixed';
-      menu.style.left = `${left}px`;
-      menu.style.width = `${width}px`;
-      menu.style.right = 'auto';
-      menu.style.bottom = 'auto';
-      menu.style.zIndex = '80';
-      menu.style.top = `${Number(triggerRect.bottom) + SELECT_ANCHOR_GAP}px`;
+      menu.style.setProperty('position', 'fixed', 'important');
+      menu.style.setProperty('left', `${left}px`, 'important');
+      menu.style.setProperty('width', `${width}px`, 'important');
+      menu.style.setProperty('right', 'auto', 'important');
+      menu.style.setProperty('bottom', 'auto', 'important');
+      menu.style.setProperty('z-index', '80', 'important');
+      menu.style.setProperty('top', `${Number(triggerRect.bottom) + SELECT_ANCHOR_GAP}px`, 'important');
 
       const cssMaxHeight = Number.parseFloat(window?.getComputedStyle?.(menu)?.maxHeight) || FALLBACK_MENU_MAX_HEIGHT;
       const measuredHeight = Number(menu.getBoundingClientRect?.().height) || 0;
       const preferredHeight = Math.min(measuredHeight || cssMaxHeight, cssMaxHeight);
       const spaceBelow = Math.max(0, viewport.height - (Number(triggerRect.bottom) + SELECT_ANCHOR_GAP) - SELECT_VIEWPORT_GUTTER);
       const spaceAbove = Math.max(0, Number(triggerRect.top) - SELECT_ANCHOR_GAP - SELECT_VIEWPORT_GUTTER);
+      let menuMaxHeight = Math.min(cssMaxHeight, spaceBelow);
       if (preferredHeight > spaceBelow && spaceAbove > spaceBelow) {
-        const maxHeight = Math.min(cssMaxHeight, spaceAbove);
-        if (maxHeight < cssMaxHeight) menu.style.maxHeight = `${maxHeight}px`;
-        const visibleHeight = Math.min(preferredHeight, maxHeight);
-        menu.style.top = `${Math.max(SELECT_VIEWPORT_GUTTER, Number(triggerRect.top) - SELECT_ANCHOR_GAP - visibleHeight)}px`;
-      } else if (spaceBelow < cssMaxHeight) {
-        menu.style.maxHeight = `${spaceBelow}px`;
+        menuMaxHeight = Math.min(cssMaxHeight, spaceAbove);
+        const visibleHeight = Math.min(preferredHeight, menuMaxHeight);
+        menu.style.setProperty('top', `${Math.max(SELECT_VIEWPORT_GUTTER, Number(triggerRect.top) - SELECT_ANCHOR_GAP - visibleHeight)}px`, 'important');
       }
-      return { left, top: Number.parseFloat(menu.style.top) || 0, width };
+      menu.style.setProperty('max-height', `${Math.max(0, menuMaxHeight)}px`, 'important');
+      return;
     }
 
     function bindViewportGuards() {
@@ -86,20 +134,21 @@
         document?.querySelectorAll?.('.config-dialog .custom-select.open').forEach(positionCustomSelectMenu);
       });
       document?.addEventListener?.('scroll', event => {
-        if (event?.target?.closest?.('.custom-select')) return;
-        if (!document.querySelector?.('.config-dialog .custom-select.open')) return;
+        if (event?.target?.closest?.('.custom-select, .custom-select-menu')) return;
+        if (!document.querySelector?.('.config-dialog .custom-select.open, body > .custom-select-menu.portal-menu')) return;
         closeAllCustomSelects();
       }, true);
     }
 
     function restoreCustomSelectMenu(menu) {
       if (!menu) return;
-      const owner = menu.closest?.('.custom-select') || menu.__ownerSelect;
-      if (owner?.__menuPlaceholder && menu.parentNode !== owner) {
-        owner.__menuPlaceholder.replaceWith(menu);
-        owner.__menuPlaceholder = null;
-      } else if (menu.parentNode === document.body && menu.__ownerSelect) {
-        menu.__ownerSelect.appendChild(menu);
+      const owner = menu.closest?.('.custom-select') || ownerByMenu.get(menu);
+      const placeholder = owner ? placeholderBySelect.get(owner) : null;
+      if (placeholder && menu.parentNode !== owner) {
+        placeholder.replaceWith(menu);
+        placeholderBySelect.delete(owner);
+      } else if (menu.parentNode === document.body && owner) {
+        owner.appendChild(menu);
       }
       menu.removeAttribute('style');
       menu.classList.remove('portal-menu');
@@ -109,8 +158,7 @@
       document.querySelectorAll('.custom-select.open').forEach(select => {
         if (select === except) return;
         select.classList.remove('open');
-        restoreCustomSelectMenu(select.querySelector('.custom-select-menu')
-          || document.querySelector(`body > .custom-select-menu.portal-menu[data-owner-id="${select.dataset.selectId || ''}"]`));
+        restoreCustomSelectMenu(menuForSelect(select));
       });
       if (!except) document.querySelectorAll('body > .custom-select-menu.portal-menu').forEach(restoreCustomSelectMenu);
     }
@@ -137,14 +185,14 @@
       const select = selectElement?.closest('.custom-select');
       const value = select?.querySelector('.custom-select-value');
       if (value) renderCustomSelectLabel(value, selectElement.selectedOptions?.[0]);
-      select?.querySelectorAll('.custom-select-option').forEach(option => {
+      menuForSelect(select)?.querySelectorAll('.custom-select-option').forEach(option => {
         option.classList.toggle('selected', option.dataset.value === selectElement.value);
       });
     }
 
     function refreshCustomSelectOptions(selectElement) {
       const select = selectElement?.closest('.custom-select');
-      const menu = select?.querySelector('.custom-select-menu');
+      const menu = menuForSelect(select);
       if (!select || !menu) return;
       menu.innerHTML = '';
       [...selectElement.options].forEach(option => {
@@ -160,7 +208,8 @@
           event.preventDefault();
           event.stopPropagation();
           selectElement.value = option.value;
-          selectElement.dispatchEvent(new Event('change', { bubbles: true }));
+          const EventCtor = document?.defaultView?.Event || root?.Event || Event;
+          selectElement.dispatchEvent(new EventCtor('change', { bubbles: true }));
           updateCustomSelect(selectElement);
           closeAllCustomSelects();
         };
@@ -191,21 +240,24 @@
         menu.setAttribute('role', 'listbox');
         selectElement.parentNode.insertBefore(wrapper, selectElement);
         wrapper.append(selectElement, trigger, menu);
+        menuBySelect.set(wrapper, menu);
+        menu.addEventListener('click', event => event.stopPropagation());
         trigger.addEventListener('pointerdown', event => {
           event.preventDefault();
           event.stopPropagation();
           const open = !wrapper.classList.contains('open');
           closeAllCustomSelects(wrapper);
+          const inConfigDialog = !!wrapper.closest?.('.config-dialog');
           if (open) {
-            // Float before removing display:none so the open menu never enters
-            // the grid's overflow and never feeds a transient scrollbar width
-            // back into the anchor measurement.
-            const floatingConfigSelect = wrapper.closest?.('.config-dialog') && positionCustomSelectMenu(wrapper);
             wrapper.classList.add('open');
-            if (floatingConfigSelect) positionCustomSelectMenu(wrapper);
+            if (inConfigDialog) {
+              portalCustomSelectMenu(wrapper, menu);
+              positionCustomSelectMenu(wrapper);
+            }
           } else {
             wrapper.classList.remove('open');
-            if (wrapper.closest?.('.config-dialog')) clearCustomSelectMenuPosition(menu);
+            if (inConfigDialog) restoreCustomSelectMenu(menu);
+            else clearCustomSelectMenuPosition(menu);
           }
         });
         trigger.addEventListener('click', event => {

@@ -475,16 +475,25 @@
 
     function openConfigModal(){
       if(activePromptFullscreen)exitPromptFullscreen({restoreFocus:false});
+      closeAllCustomSelects?.();
+      const modal=getElement("configModal");
       document.body.classList.add("modal-open");
-      getElement("configModal").classList.add("show");
-      getElement("configModal").setAttribute("aria-hidden","false");
-      window.setTimeout.call(window,()=>getElement("apiKey")?.focus(),0);
+      modal.classList.add("show");
+      modal.setAttribute("aria-hidden","false");
+      window.setTimeout.call(window,()=>{
+        if(!modal?.classList?.contains("show"))return;
+        const dialog=modal.querySelector?.(".config-dialog");
+        try{dialog?.focus?.({preventScroll:true})}catch{try{dialog?.focus?.()}catch{}}
+      },0);
     }
 
     function closeConfigModal(){
       if(activePromptFullscreen)exitPromptFullscreen({restoreFocus:false});
-      const e=getElement("configModal"),t=document?.activeElement;
-      if(t&&e?.contains?.(t)){const e=getElement("sidebarConfigBtn")||getElement("railConfigBtn")||getElement("prompt");e&&!e.disabled?e.focus?.({preventScroll:!0}):t.blur?.()}
+      const e=getElement("configModal"),before=document?.activeElement;
+      const focusWasInModal=!!(before&&(e?.contains?.(before)||before.closest?.("body > .custom-select-menu.portal-menu")));
+      closeAllCustomSelects?.();
+      const t=document?.activeElement;
+      if(focusWasInModal||t&&e?.contains?.(t)){const trigger=getElement("sidebarConfigBtn")||getElement("railConfigBtn")||getElement("prompt");trigger&&!trigger.disabled?trigger.focus?.({preventScroll:!0}):t?.blur?.()}
       document.body.classList.remove("modal-open");
       e?.classList.remove("show");
       e?.setAttribute("aria-hidden","true");

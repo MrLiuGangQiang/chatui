@@ -995,6 +995,14 @@
       const messageCopyText = resolveMessageActionHandler('messageCopyText');
       const showCopySuccess = resolveMessageActionHandler('showCopySuccess');
       const downloadAnswerFile = resolveMessageActionHandler('downloadAnswerFile');
+      const screenshotModule = deps.messageScreenshot
+        || root?.ChatUIApp?.appContext?.getWorkflowModule?.('messageScreenshot')
+        || null;
+      const screenshotMessage = typeof deps.captureMessageScreenshot === 'function'
+        ? deps.captureMessageScreenshot
+        : typeof screenshotModule?.captureMessageScreenshot === 'function'
+          ? screenshotModule.captureMessageScreenshot
+          : null;
       bind('.quote-btn', () => selectQuotedMessage(node));
       bind('.edit-btn', () => editUserMessage?.(node), role === 'user');
       bind('.force-image-btn', () => forceImageFromUserMessage?.(node), role === 'user');
@@ -1007,6 +1015,33 @@
         if (copyText) await copyText(text);
         showCopySuccess?.(node.querySelector('.copy-btn'));
       });
+      const screenshotButton = bind('.screenshot-btn', async () => {
+        const notify = resolveMessageActionHandler('toast');
+        if (!screenshotMessage) {
+          notify?.('消息截图暂不可用，请刷新页面后重试');
+          return;
+        }
+        if (resolveMessageActionState(node) !== MESSAGE_ACTION_STATES.READY) {
+          notify?.('消息生成完成后再截图');
+          return;
+        }
+        const markBusy = resolveMessageActionHandler('markActionButtonBusy');
+        const resetBusy = resolveMessageActionHandler('resetActionButtonState');
+        if (screenshotButton && markBusy) markBusy(screenshotButton);
+        try {
+          const needsImageHydration = typeof deps.resolvePersistedImages === 'function'
+            && node.querySelector?.('img[data-persisted-src], img[src^="indexeddb://"]');
+          await screenshotMessage(node, {
+            trigger: screenshotButton,
+            notify,
+            beforeRender: needsImageHydration ? () => deps.resolvePersistedImages(node) : undefined,
+          });
+        } catch (error) {
+          notify?.(error?.message || '截图失败，请重试');
+        } finally {
+          if (screenshotButton && resetBusy) resetBusy(screenshotButton);
+        }
+      }, role === 'user' || role === 'assistant');
       // Generated-image messages own their download through the image action clone
       // (data-download-all-images); the text-answer download would be a duplicate.
       const hasGeneratedImages = role === 'assistant' && !!node.querySelector?.('img.generated-thumb');

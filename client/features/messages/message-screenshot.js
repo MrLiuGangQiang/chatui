@@ -1,0 +1,754 @@
+(function initChatUIFeaturesMessagesScreenshot(root) {
+  'use strict';
+
+  const appContext = root?.ChatUIApp?.appContext || (() => {
+    try { return typeof require === 'function' ? require('../../app/app-context') : null; } catch { return null; }
+  })();
+
+  const SCREENSHOT_CARD_WIDTH = 760;
+  const MAX_SCREENSHOT_HEIGHT = 14000;
+  const HIGH_RESOLUTION_MAX_HEIGHT = 3600;
+  const FONT_WAIT_TIMEOUT_MS = 1500;
+  const RENDER_TIMEOUT_MS = 30000;
+  const SCREENSHOT_MIME_TYPE = 'image/png';
+  const PROGRESS_MIN_VISIBLE_MS = 500;
+
+  const REMOVED_CONTENT_SELECTORS = Object.freeze([
+    '.reasoning-panel',
+    '.reasoning-live-panel',
+    '.reasoning-live',
+    '.reasoning-head',
+    '.reasoning-content',
+    '.agent-live-trace',
+    '.intent-reasoning-trace',
+    '.intent-waiting-surface',
+    '.pending-feedback',
+    '.pending-orb',
+    '.pending-dots',
+    '.route-execution-preview',
+    '.web-preview-card-actions',
+    '.web-preview-open-btn',
+    '.web-preview-download-btn',
+    '.image-download-row',
+    '.generated-image-actions',
+    '.image-edit-entry',
+    '[data-image-edit-entry]',
+    '[data-image-action-clone]',
+    '.image-icon-btn',
+    '.inline-copy',
+    '.code-copy-icon',
+    '.code-expand-toggle',
+    '.code-expand-header-toggle',
+    '.mermaid-toggle-btn',
+    '.mermaid-render-toggle',
+    '.markdown-error',
+    'button[data-copy-text]',
+    'button[data-download-image]',
+    'button[data-copy-image]',
+    'button[data-share-image]',
+    'button[data-download-all-images]',
+    'script',
+    'style',
+    'link',
+    'meta',
+    'iframe',
+    'object',
+    'embed',
+    'form',
+    'textarea',
+    'select',
+    'input:not([type="checkbox"])',
+  ]);
+
+  function screenshotError(message) {
+    const error = new Error(message);
+    error.code = 'CHATUI_MESSAGE_SCREENSHOT_ERROR';
+    return error;
+  }
+
+  function resolveDate(value) {
+    const candidate = typeof value === 'function' ? value() : value;
+    const date = candidate instanceof Date ? new Date(candidate.getTime()) : new Date(candidate ?? Date.now());
+    return Number.isNaN(date.getTime()) ? new Date() : date;
+  }
+
+  function pad2(value) {
+    return String(value).padStart(2, '0');
+  }
+
+  function formatScreenshotDate(now = new Date()) {
+    const date = resolveDate(now);
+    return `${date.getFullYear()}.${pad2(date.getMonth() + 1)}.${pad2(date.getDate())}`;
+  }
+
+  function resolveLogoHref(documentRef) {
+    try {
+      const base = String(documentRef?.baseURI || '');
+      if (/^(?:https?|file):/i.test(base)) return new URL('./favicon.svg', base).href;
+    } catch {}
+    return './favicon.svg';
+  }
+
+  function sanitizeScreenshotContent(content, documentRef = content?.ownerDocument) {
+    if (!content || !documentRef?.createElement) return content || null;
+
+    for (const selector of REMOVED_CONTENT_SELECTORS) {
+      content.querySelectorAll(selector).forEach(node => node.remove());
+    }
+
+    content.querySelectorAll('.mermaid-source-view[hidden]').forEach(node => node.remove());
+
+    content.querySelectorAll('details').forEach(details => {
+      details.open = true;
+      details.removeAttribute('hidden');
+    });
+
+    content.querySelectorAll('.code-block').forEach(block => {
+      block.classList.remove('code-block-collapsed');
+      block.classList.add('code-block-expanded');
+      const hasLanguageLabel = [...block.children].some(child => child.classList?.contains('code-lang'));
+      if (hasLanguageLabel) block.classList.add('chatui-screenshot-code-has-lang');
+    });
+
+    content.querySelectorAll('pre').forEach(pre => {
+      pre.scrollTop = 0;
+      pre.style.removeProperty('max-height');
+      pre.style.removeProperty('overflow');
+      pre.style.removeProperty('overflow-x');
+      pre.style.removeProperty('overflow-y');
+    });
+
+    content.querySelectorAll('img').forEach(image => {
+      const positiveNumber = value => {
+        const parsed = Number.parseFloat(String(value || ''));
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+      };
+      const width = positiveNumber(image.dataset?.originalWidth)
+        || positiveNumber(image.dataset?.markdownWidth)
+        || positiveNumber(image.dataset?.thumbWidth)
+        || positiveNumber(image.getAttribute?.('width'))
+        || positiveNumber(image.style?.getPropertyValue?.('--markdown-media-w'))
+        || positiveNumber(image.style?.getPropertyValue?.('--thumb-w'));
+      const height = positiveNumber(image.dataset?.originalHeight)
+        || positiveNumber(image.dataset?.markdownHeight)
+        || positiveNumber(image.dataset?.thumbHeight)
+        || positiveNumber(image.getAttribute?.('height'))
+        || positiveNumber(image.style?.getPropertyValue?.('--markdown-media-h'))
+        || positiveNumber(image.style?.getPropertyValue?.('--thumb-h'));
+      if (width && height) image.style?.setProperty?.('--chatui-screenshot-img-ratio', `${width} / ${height}`);
+    });
+
+    content.querySelectorAll('button.sent-quote-preview').forEach(button => {
+      const preview = documentRef.createElement('div');
+      preview.className = button.className;
+      while (button.firstChild) preview.appendChild(button.firstChild);
+      button.replaceWith(preview);
+    });
+
+    content.querySelectorAll('button').forEach(button => {
+      const replacement = documentRef.createElement('span');
+      replacement.className = button.className;
+      while (button.firstChild) replacement.appendChild(button.firstChild);
+      button.replaceWith(replacement);
+    });
+
+    content.querySelectorAll('*').forEach(node => {
+      for (const attr of [...node.attributes]) {
+        const name = attr.name.toLowerCase();
+        if (name.startsWith('on') || name === 'contenteditable' || name === 'tabindex' || name === 'autofocus' || name === 'draggable') {
+          node.removeAttribute(attr.name);
+        }
+      }
+      if (node.matches?.('input[type="checkbox"]')) {
+        node.setAttribute('disabled', '');
+        node.removeAttribute('tabindex');
+      }
+    });
+
+    const walker = documentRef.createTreeWalker?.(content, 128);
+    if (walker) {
+      const comments = [];
+      while (walker.nextNode()) comments.push(walker.currentNode);
+      comments.forEach(comment => comment.remove());
+    }
+
+    content.classList.remove('content');
+    content.classList.add('chatui-screenshot-content', 'markdown-body');
+    return content;
+  }
+
+  function createScreenshotCard(messageNode, options = {}) {
+    if (!messageNode?.querySelector) throw screenshotError('当前消息暂不支持截图');
+    const role = messageNode.classList?.contains('user')
+      ? 'user'
+      : messageNode.classList?.contains('assistant')
+        ? 'assistant'
+        : '';
+    if (!role) throw screenshotError('当前消息暂不支持截图');
+
+    const sourceContent = messageNode.querySelector('.content');
+    if (!sourceContent) throw screenshotError('当前消息暂无可截图内容');
+
+    const documentRef = options.document || messageNode.ownerDocument;
+    if (!documentRef?.createElement) throw screenshotError('当前页面暂不支持消息截图');
+
+    const content = sanitizeScreenshotContent(sourceContent.cloneNode(true), documentRef);
+    const hasContent = String(content.textContent || '').trim().length > 0
+      || !!content.querySelector('img,svg,canvas,video,table,.katex,.mermaid,.generated-image-item,.user-attachment-image');
+    if (!hasContent) throw screenshotError('当前消息暂无可截图内容');
+
+    const now = resolveDate(options.now);
+    const logoHref = options.logoHref || resolveLogoHref(documentRef);
+
+    const card = documentRef.createElement('section');
+    card.className = `chatui-screenshot-card chatui-screenshot-card--${role}`;
+    card.setAttribute('data-chatui-screenshot-card', '1');
+    card.setAttribute('aria-hidden', 'true');
+
+    const paper = documentRef.createElement('div');
+    paper.className = 'chatui-screenshot-paper';
+
+    const header = documentRef.createElement('header');
+    header.className = 'chatui-screenshot-header';
+
+    const brand = documentRef.createElement('div');
+    brand.className = 'chatui-screenshot-brand';
+    const brandLogo = documentRef.createElement('img');
+    brandLogo.className = 'chatui-screenshot-brand-logo';
+    brandLogo.src = logoHref;
+    brandLogo.width = 44;
+    brandLogo.height = 44;
+    brandLogo.alt = 'ChatUI';
+    brandLogo.decoding = 'sync';
+    brandLogo.loading = 'eager';
+    const brandCopy = documentRef.createElement('div');
+    brandCopy.className = 'chatui-screenshot-brand-copy';
+    const brandName = documentRef.createElement('strong');
+    brandName.textContent = 'ChatUI';
+    const brandTagline = documentRef.createElement('span');
+    brandTagline.textContent = '对话摘录';
+    brandCopy.append(brandName, brandTagline);
+    brand.append(brandLogo, brandCopy);
+
+    const roleBadge = documentRef.createElement('span');
+    roleBadge.className = 'chatui-screenshot-role';
+    roleBadge.textContent = role === 'user' ? '我的消息' : 'AI 回答';
+    header.append(brand, roleBadge);
+
+    const body = documentRef.createElement('div');
+    body.className = 'chatui-screenshot-body';
+    body.appendChild(content);
+
+    const footer = documentRef.createElement('footer');
+    footer.className = 'chatui-screenshot-footer';
+
+    const signature = documentRef.createElement('div');
+    signature.className = 'chatui-screenshot-signature';
+    const signatureLogo = documentRef.createElement('img');
+    signatureLogo.className = 'chatui-screenshot-signature-logo';
+    signatureLogo.src = logoHref;
+    signatureLogo.width = 30;
+    signatureLogo.height = 30;
+    signatureLogo.alt = '';
+    signatureLogo.decoding = 'sync';
+    signatureLogo.loading = 'eager';
+    const signatureCopy = documentRef.createElement('div');
+    signatureCopy.className = 'chatui-screenshot-signature-copy';
+    const signatureName = documentRef.createElement('strong');
+    signatureName.textContent = 'ChatUI';
+    const signatureNote = documentRef.createElement('span');
+    signatureNote.textContent = '由 ChatUI 生成 · 对话截图';
+    signatureCopy.append(signatureName, signatureNote);
+    signature.append(signatureLogo, signatureCopy);
+
+    const date = documentRef.createElement('span');
+    date.className = 'chatui-screenshot-date';
+    date.textContent = formatScreenshotDate(now);
+    footer.append(signature, date);
+
+    paper.append(header, body, footer);
+    card.appendChild(paper);
+    return card;
+  }
+
+  async function waitForFonts(documentRef, options = {}) {
+    const ready = documentRef?.fonts?.ready;
+    if (!ready || typeof ready.then !== 'function') return;
+    const setTimer = options.setTimeout || root?.setTimeout || setTimeout;
+    const clearTimer = options.clearTimeout || root?.clearTimeout || clearTimeout;
+    let timerId = null;
+    try {
+      await Promise.race([
+        Promise.resolve(ready).catch(() => undefined),
+        new Promise(resolve => {
+          timerId = setTimer(resolve, FONT_WAIT_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timerId != null) clearTimer(timerId);
+    }
+  }
+
+  async function waitForLayout(windowRef, options = {}) {
+    if (typeof options.waitForLayout === 'function') return options.waitForLayout();
+    const requestFrame = options.requestAnimationFrame || windowRef?.requestAnimationFrame;
+    if (typeof requestFrame === 'function') {
+      await new Promise(resolve => requestFrame(() => resolve()));
+      return;
+    }
+    const setTimer = options.setTimeout || windowRef?.setTimeout || setTimeout;
+    await new Promise(resolve => setTimer(resolve, 0));
+  }
+
+  const activePreviewByDocument = new WeakMap();
+  const activeProgressByDocument = new WeakMap();
+
+  function waitForProgressDelay(ms, windowRef, options = {}) {
+    if (!(ms > 0)) return Promise.resolve();
+    if (typeof options.waitForProgress === 'function') return Promise.resolve(options.waitForProgress(ms));
+    const setTimer = typeof windowRef?.setTimeout === 'function'
+      ? windowRef.setTimeout.bind(windowRef)
+      : setTimeout;
+    return new Promise(resolve => setTimer(resolve, ms));
+  }
+
+  function showScreenshotProgress(documentRef) {
+    activeProgressByDocument.get(documentRef)?.remove?.();
+    const element = documentRef.createElement('div');
+    element.className = 'chatui-screenshot-progress';
+    element.setAttribute('data-chatui-screenshot-progress', '1');
+    element.setAttribute('role', 'status');
+    element.setAttribute('aria-live', 'polite');
+    element.setAttribute('aria-atomic', 'true');
+
+    const backdrop = documentRef.createElement('div');
+    backdrop.className = 'chatui-screenshot-progress-backdrop';
+    backdrop.setAttribute('aria-hidden', 'true');
+
+    const content = documentRef.createElement('div');
+    content.className = 'chatui-screenshot-progress-content';
+    const label = documentRef.createElement('span');
+    label.className = 'chatui-screenshot-progress-label';
+    label.textContent = '截图生成中';
+    const track = documentRef.createElement('span');
+    track.className = 'chatui-screenshot-progress-track';
+    track.setAttribute('aria-hidden', 'true');
+    track.appendChild(documentRef.createElement('span'));
+    content.append(label, track);
+    element.append(backdrop, content);
+
+    const state = {
+      element,
+      startedAt: Date.now(),
+      closed: false,
+      remove() {
+        if (state.closed) return;
+        state.closed = true;
+        element.remove();
+        if (activeProgressByDocument.get(documentRef) === state) activeProgressByDocument.delete(documentRef);
+      },
+    };
+    activeProgressByDocument.set(documentRef, state);
+    documentRef.body.appendChild(element);
+    return state;
+  }
+
+  function clipboardUnsupportedError() {
+    return screenshotError('当前浏览器不支持复制图片，请使用受支持的浏览器并确保通过 HTTPS 访问');
+  }
+
+  function clipboardItemSupports(ClipboardItemCtor, type) {
+    try {
+      return typeof ClipboardItemCtor?.supports !== 'function' || ClipboardItemCtor.supports(type);
+    } catch {
+      return false;
+    }
+  }
+
+  function createIcon(documentRef, paths, className = '') {
+    const svg = documentRef.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    if (className) svg.setAttribute('class', className);
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths) {
+      const path = documentRef.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      svg.appendChild(path);
+    }
+    return svg;
+  }
+
+  async function renderMessageScreenshot(messageNode, options = {}) {
+    const documentRef = options.document || messageNode?.ownerDocument || root?.document;
+    const windowRef = options.window || documentRef?.defaultView || root?.window || root;
+    const screenshotApi = windowRef?.modernScreenshot || root?.modernScreenshot;
+    const domToBlob = options.domToBlob || screenshotApi?.domToBlob;
+    if (typeof domToBlob !== 'function') {
+      throw screenshotError('当前浏览器暂不支持消息截图，请刷新页面后重试');
+    }
+    if (!documentRef?.body) throw screenshotError('当前页面暂不支持消息截图');
+
+    const now = resolveDate(options.now);
+    if (typeof options.beforeRender === 'function') {
+      try {
+        await options.beforeRender();
+      } catch (error) {
+        try { options.logger?.warn?.('[ChatUI screenshot] prepare failed', error); } catch {}
+        throw screenshotError('准备截图内容失败，请重试');
+      }
+    }
+
+    const card = createScreenshotCard(messageNode, { ...options, document: documentRef, now });
+    documentRef.body.appendChild(card);
+    try {
+      await waitForFonts(documentRef, options);
+      await waitForLayout(windowRef, options);
+      const height = typeof options.measureCard === 'function'
+        ? Math.max(0, Math.ceil(Number(options.measureCard(card)) || 0))
+        : Math.max(0, Math.ceil(card.getBoundingClientRect?.().height || card.offsetHeight || 0));
+      if (height > MAX_SCREENSHOT_HEIGHT) {
+        throw screenshotError('消息内容较长，暂时无法生成单张截图，请分段后重试');
+      }
+
+      const scale = height > HIGH_RESOLUTION_MAX_HEIGHT ? 1 : 2;
+      let blob;
+      try {
+        blob = await domToBlob(card, {
+          type: SCREENSHOT_MIME_TYPE,
+          quality: 1,
+          scale,
+          backgroundColor: '#ffffff',
+          maximumCanvasSize: 16384,
+          timeout: RENDER_TIMEOUT_MS,
+        });
+      } catch (error) {
+        try { options.logger?.warn?.('[ChatUI screenshot] render failed', error); } catch {}
+        throw screenshotError('截图生成失败，请重试');
+      }
+      if (!blob || !(Number(blob.size) > 0) || (blob.type && blob.type !== SCREENSHOT_MIME_TYPE)) {
+        throw screenshotError('截图生成失败，请重试');
+      }
+      return Object.freeze({
+        status: 'rendered',
+        blob,
+        width: SCREENSHOT_CARD_WIDTH,
+        height,
+        scale,
+      });
+    } finally {
+      card.remove();
+    }
+  }
+
+  async function copyScreenshotBlob(blob, options = {}) {
+    const documentRef = options.document || root?.document;
+    const windowRef = options.window || documentRef?.defaultView || root?.window || root;
+    const navigatorRef = options.navigator || windowRef?.navigator || root?.navigator;
+    const ClipboardItemCtor = options.ClipboardItem || windowRef?.ClipboardItem || root?.ClipboardItem;
+    const clipboard = navigatorRef?.clipboard;
+    if (!blob || !(Number(blob.size) > 0) || (blob.type && blob.type !== SCREENSHOT_MIME_TYPE)) {
+      throw screenshotError('截图数据无效，请重新截图');
+    }
+    if (!clipboard || typeof clipboard.write !== 'function' || typeof ClipboardItemCtor !== 'function'
+      || !clipboardItemSupports(ClipboardItemCtor, SCREENSHOT_MIME_TYPE)) {
+      throw clipboardUnsupportedError();
+    }
+    let item;
+    try {
+      item = new ClipboardItemCtor({ [SCREENSHOT_MIME_TYPE]: blob });
+    } catch {
+      throw clipboardUnsupportedError();
+    }
+    let writeResult;
+    try {
+      writeResult = clipboard.write([item]);
+    } catch {
+      throw screenshotError('复制失败，请检查剪贴板权限后重试');
+    }
+    try {
+      await writeResult;
+    } catch {
+      throw screenshotError('复制失败，请检查剪贴板权限后重试');
+    }
+    return Object.freeze({ status: 'copied', blob });
+  }
+
+  function openScreenshotPreview(blob, options = {}) {
+    const documentRef = options.document || root?.document;
+    const windowRef = options.window || documentRef?.defaultView || root?.window || root;
+    const URLApi = options.URL || windowRef?.URL || root?.URL;
+    if (!documentRef?.body || typeof URLApi?.createObjectURL !== 'function') {
+      throw screenshotError('当前页面暂不支持截图预览');
+    }
+    if (!blob || !(Number(blob.size) > 0)) {
+      throw screenshotError('截图数据无效，请重新截图');
+    }
+
+    activePreviewByDocument.get(documentRef)?.close?.({ restoreFocus: false });
+    let objectUrl;
+    try {
+      objectUrl = URLApi.createObjectURL(blob);
+    } catch {
+      throw screenshotError('当前页面暂不支持截图预览');
+    }
+
+    const returnFocus = options.trigger || documentRef.activeElement || null;
+    const hadModalOpen = documentRef.body.classList.contains('modal-open');
+
+    const overlay = documentRef.createElement('div');
+    overlay.className = 'chatui-screenshot-preview';
+    overlay.setAttribute('data-chatui-screenshot-preview', '1');
+    overlay.setAttribute('aria-hidden', 'false');
+
+    const backdrop = documentRef.createElement('div');
+    backdrop.className = 'chatui-screenshot-preview-backdrop';
+    backdrop.setAttribute('data-chatui-screenshot-preview-close', '1');
+
+    const dialog = documentRef.createElement('section');
+    dialog.className = 'chatui-screenshot-preview-dialog';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'chatuiScreenshotPreviewTitle');
+    dialog.setAttribute('tabindex', '-1');
+
+    const header = documentRef.createElement('header');
+    header.className = 'chatui-screenshot-preview-header';
+
+    const heading = documentRef.createElement('div');
+    heading.className = 'chatui-screenshot-preview-heading';
+
+    const mark = documentRef.createElement('span');
+    mark.className = 'chatui-screenshot-preview-mark';
+    mark.appendChild(createIcon(documentRef, [
+      'M4 7.5h3l1.4-2h7.2L17 7.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z',
+      'M12 10a3 3 0 1 0 0 6a3 3 0 0 0 0-6Z',
+    ]));
+
+    const headingCopy = documentRef.createElement('div');
+    headingCopy.className = 'chatui-screenshot-preview-heading-copy';
+    const title = documentRef.createElement('strong');
+    title.id = 'chatuiScreenshotPreviewTitle';
+    title.textContent = '截图预览';
+    const subtitle = documentRef.createElement('span');
+    subtitle.textContent = '已添加 ChatUI 签名，长图可在预览区内滚动查看';
+    headingCopy.append(title, subtitle);
+    heading.append(mark, headingCopy);
+    header.append(heading);
+
+    const stage = documentRef.createElement('div');
+    stage.className = 'chatui-screenshot-preview-stage';
+    const image = documentRef.createElement('img');
+    image.className = 'chatui-screenshot-preview-image';
+    image.alt = '消息截图预览';
+    image.draggable = false;
+    image.src = objectUrl;
+    stage.appendChild(image);
+
+    const footer = documentRef.createElement('footer');
+    footer.className = 'chatui-screenshot-preview-footer';
+    const status = documentRef.createElement('span');
+    status.className = 'chatui-screenshot-preview-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    const scale = Math.max(1, Number(options.scale) || 1);
+    const pixelWidth = Math.max(1, Math.round((Number(options.width) || SCREENSHOT_CARD_WIDTH) * scale));
+    const pixelHeight = Math.max(0, Math.round((Number(options.height) || 0) * scale));
+    const baseStatus = pixelHeight > 0 ? `PNG · ${pixelWidth} × ${pixelHeight}` : 'PNG 图片';
+    let idleStatus = baseStatus;
+    status.textContent = idleStatus;
+
+    const footerActions = documentRef.createElement('div');
+    footerActions.className = 'chatui-screenshot-preview-actions';
+    const footerClose = documentRef.createElement('button');
+    footerClose.type = 'button';
+    footerClose.className = 'chatui-screenshot-preview-secondary';
+    footerClose.setAttribute('data-chatui-screenshot-preview-close', '1');
+    const footerCloseLabel = documentRef.createElement('span');
+    footerCloseLabel.textContent = '关闭';
+    footerClose.append(
+      createIcon(documentRef, ['m6 6 12 12', 'M18 6 6 18']),
+      footerCloseLabel,
+    );
+
+    const copyButton = documentRef.createElement('button');
+    copyButton.type = 'button';
+    copyButton.className = 'chatui-screenshot-preview-copy';
+    const copyIcon = createIcon(documentRef, [
+      'M9 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z',
+      'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
+    ], 'chatui-screenshot-preview-copy-icon');
+    const copyLabel = documentRef.createElement('span');
+    copyLabel.textContent = '复制';
+    copyButton.append(copyIcon, copyLabel);
+    footerActions.append(footerClose, copyButton);
+    footer.append(status, footerActions);
+
+    dialog.append(header, stage, footer);
+    overlay.append(backdrop, dialog);
+    documentRef.body.appendChild(overlay);
+    documentRef.body.classList.add('modal-open');
+
+    let closed = false;
+    let handle = null;
+
+    const removeModalOpenIfUnused = () => {
+      if (hadModalOpen) return;
+      if (documentRef.querySelector?.('.modal.show, .image-preview.show, .announcement-modal.show, [data-chatui-screenshot-preview]')) return;
+      documentRef.body.classList.remove('modal-open');
+    };
+
+    function close({ restoreFocus = true } = {}) {
+      if (closed) return false;
+      closed = true;
+      documentRef.removeEventListener?.('keydown', onKeyDown, true);
+      overlay.remove();
+      try { URLApi.revokeObjectURL?.(objectUrl); } catch {}
+      if (activePreviewByDocument.get(documentRef) === handle) activePreviewByDocument.delete(documentRef);
+      removeModalOpenIfUnused();
+      if (restoreFocus && returnFocus?.isConnected && !returnFocus.disabled) {
+        try { returnFocus.focus({ preventScroll: true }); }
+        catch { try { returnFocus.focus(); } catch {} }
+      }
+      return true;
+    }
+
+    function focusDialog() {
+      try { dialog.focus({ preventScroll: true }); }
+      catch { try { dialog.focus(); } catch {} }
+    }
+
+    function onKeyDown(event) {
+      if (closed || !overlay.isConnected) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = [...dialog.querySelectorAll('button:not([disabled])')];
+      if (!focusable.length) {
+        event.preventDefault();
+        focusDialog();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = documentRef.activeElement;
+      if (event.shiftKey) {
+        if (active === first || active === dialog || !dialog.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    async function handleCopy() {
+      if (closed || copyButton.disabled) return;
+      copyButton.disabled = true;
+      status.textContent = '正在复制…';
+      try {
+        await copyScreenshotBlob(blob, {
+          document: documentRef,
+          window: windowRef,
+          navigator: options.navigator,
+          ClipboardItem: options.ClipboardItem,
+        });
+        if (closed) return;
+        close();
+      } catch (error) {
+        if (closed) return;
+        const message = error?.message || '复制失败，请重试';
+        status.textContent = message;
+        options.notify?.(message);
+      } finally {
+        if (!closed) copyButton.disabled = false;
+      }
+    }
+
+    overlay.addEventListener('click', event => {
+      if (closed) return;
+      if (event.target === overlay || event.target === backdrop
+        || event.target?.closest?.('[data-chatui-screenshot-preview-close]')) {
+        event.preventDefault();
+        close();
+      }
+    });
+    copyButton.addEventListener('click', handleCopy);
+    const syncIdleDimensions = () => {
+      const naturalWidth = Number(image.naturalWidth) || 0;
+      const naturalHeight = Number(image.naturalHeight) || 0;
+      if (naturalWidth > 0 && naturalHeight > 0) {
+        idleStatus = `PNG · ${naturalWidth} × ${naturalHeight}`;
+      }
+      if (!closed && !copyButton.disabled) status.textContent = idleStatus;
+    };
+    image.addEventListener('load', syncIdleDimensions);
+    if (image.complete && image.naturalWidth > 0) syncIdleDimensions();
+    image.addEventListener('error', () => {
+      if (!closed) status.textContent = '截图预览加载失败，请重新截图';
+    }, { once: true });
+    documentRef.addEventListener('keydown', onKeyDown, true);
+
+    handle = Object.freeze({ close, element: overlay, copyButton, objectUrl });
+    activePreviewByDocument.set(documentRef, handle);
+    focusDialog();
+    return handle;
+  }
+
+  async function captureMessageScreenshot(messageNode, options = {}) {
+    const documentRef = options.document || messageNode?.ownerDocument || root?.document;
+    const windowRef = options.window || documentRef?.defaultView || root?.window || root;
+    if (!documentRef?.body) throw screenshotError('当前页面暂不支持消息截图');
+
+    const progress = showScreenshotProgress(documentRef);
+    let rendered;
+    try {
+      rendered = await renderMessageScreenshot(messageNode, { ...options, document: documentRef, window: windowRef });
+      const minimumProgressMs = Number.isFinite(options.minimumProgressMs)
+        ? Math.max(0, options.minimumProgressMs)
+        : PROGRESS_MIN_VISIBLE_MS;
+      const remainingMs = minimumProgressMs - (Date.now() - progress.startedAt);
+      if (remainingMs > 0) await waitForProgressDelay(remainingMs, windowRef, options);
+    } catch (error) {
+      progress.remove();
+      throw error;
+    }
+    progress.remove();
+
+    const preview = openScreenshotPreview(rendered.blob, {
+      ...options,
+      document: documentRef,
+      window: windowRef,
+      trigger: options.trigger || messageNode?.querySelector?.('.screenshot-btn') || documentRef?.activeElement || null,
+      width: rendered.width,
+      height: rendered.height,
+      scale: rendered.scale,
+    });
+    return Object.freeze({
+      status: 'preview',
+      width: rendered.width,
+      height: rendered.height,
+      scale: rendered.scale,
+      preview,
+    });
+  }
+
+  const api = Object.freeze({
+    SCREENSHOT_CARD_WIDTH,
+    MAX_SCREENSHOT_HEIGHT,
+    sanitizeScreenshotContent,
+    createScreenshotCard,
+    formatScreenshotDate,
+    renderMessageScreenshot,
+    openScreenshotPreview,
+    copyScreenshotBlob,
+    captureMessageScreenshot,
+  });
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (appContext?.registerWorkflowModule) appContext.registerWorkflowModule('messageScreenshot', api);
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

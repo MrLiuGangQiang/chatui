@@ -145,7 +145,8 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.match(index, /class="screenshot-btn[^"]*"[^>]*title="截图"[^>]*aria-label="截图"/,
     'the message action must be named simply 截图');
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
-  assert.ok(index.includes('styles/message-screenshot.css?v=1.2.8-release-style-fixes'));
+  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.1-screenshot-accent'));
+  assert.ok(index.includes('styles/message-screenshot.css?v=1.2.9-no-scroll-clipping'));
   assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.7-cleanup-unused-hooks'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
   assert.ok(!css.includes('.chatui-screenshot-kaleidoscope'), 'the decorative kaleidoscope effect must stay removed');
@@ -180,6 +181,46 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(!css.includes('border: 1px solid #dbe4ef'), 'exported images and table cells must not add box borders');
   assert.ok(!css.includes('border-bottom: 1px solid #e8eef6'), 'the exported header must not add a divider border');
   assert.ok(!css.includes('border-top: 1px solid #e8eef6'), 'the exported footer must not add a divider border');
+}
+
+function testScreenshotButtonUsesDedicatedColorfulAccent() {
+  const root = path.join(__dirname, '..', '..');
+  const css = fs.readFileSync(path.join(root, 'styles/message-actions-text.css'), 'utf8');
+  const selector = '.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn)';
+  const start = css.indexOf(selector);
+  assert.ok(start >= 0, '截图按钮需要独立的彩色样式，不能沿用中性灰色操作样式');
+  const end = css.indexOf('\n}', start);
+  assert.ok(end > start, '截图按钮彩色样式规则必须完整');
+  const rule = css.slice(start, end + 2);
+  assert.match(rule, /color:\s*#1d4ed8\s*!important;/, '截图按钮文字与图标应使用清晰的蓝色强调色');
+  assert.match(rule, /background:\s*linear-gradient\(/, '截图按钮应带有清晰的彩色背景');
+  const hoverStart = css.indexOf(selector + ':hover', start);
+  assert.ok(hoverStart > start, '截图按钮需要独立的悬停彩色样式');
+}
+
+function testLongScreenshotContentNeverBecomesScrollContainer() {
+  const root = path.join(__dirname, '..', '..');
+  const css = fs.readFileSync(path.join(root, 'styles/message-screenshot.css'), 'utf8');
+  const selector = '.chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content';
+  const start = css.indexOf(selector + ' {');
+  assert.ok(start >= 0, '消息正文截图容器样式必须存在');
+  const end = css.indexOf('\n}', start);
+  assert.ok(end > start, '消息正文截图容器样式规则必须完整');
+  const rule = css.slice(start, end + 2);
+  assert.match(rule, /overflow:\s*visible\s*!important;/, '截图正文必须显式关闭裁切与内部滚动条');
+  const dom = new JSDOM(`<!doctype html><html><head><style>${rule}</style></head><body>
+    <section class="chatui-screenshot-card" data-chatui-screenshot-card="1">
+      <div class="chatui-screenshot-content markdown-body"><p>长内容</p></div>
+    </section>
+  </body></html>`, { url: 'https://chatui.example/' });
+  try {
+    const content = dom.window.document.querySelector('.chatui-screenshot-content');
+    const style = dom.window.getComputedStyle(content);
+    assert.strictEqual(style.overflowX, 'visible', '截图正文不能被横向裁切规则变成滚动容器');
+    assert.strictEqual(style.overflowY, 'visible', '截图正文不能生成内部滚动条并重新换行裁切末行');
+  } finally {
+    dom.window.close();
+  }
 }
 
 async function testRenderMessageScreenshotPreparesContentAndReturnsSignedPng() {
@@ -756,6 +797,8 @@ module.exports = [
   testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature,
   testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControls,
   testScreenshotActionUsesSimpleLabelAndPreviewStylesExist,
+  testScreenshotButtonUsesDedicatedColorfulAccent,
+  testLongScreenshotContentNeverBecomesScrollContainer,
   testRenderMessageScreenshotPreparesContentAndReturnsSignedPng,
   testRenderMessageScreenshotRejectsOversizedContentAndCleansUp,
   testRenderMessageScreenshotMapsRenderFailureToPlainMessage,

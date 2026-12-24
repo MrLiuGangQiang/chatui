@@ -195,3 +195,21 @@
     content:"已复制";
   }
 }
+
+/* Keep screenshot visually distinct from the neutral message tools. */
+.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn),
+html[data-skin] .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn){
+  color:#1d4ed8!important;
+  border:1px solid rgba(37,99,235,.55)!important;
+  background:linear-gradient(135deg,rgba(37,99,235,.42),rgba(14,165,233,.36))!important;
+  box-shadow:0 1px 2px rgba(37,99,235,.22)!important;
+}
+.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):hover,
+.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):focus-visible,
+html[data-skin] .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):hover,
+html[data-skin] .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):focus-visible{
+  color:#1e40af!important;
+  border-color:rgba(37,99,235,.72)!important;
+  background:linear-gradient(135deg,rgba(37,99,235,.55),rgba(14,165,233,.48))!important;
+  box-shadow:0 2px 8px rgba(37,99,235,.28)!important;
+}

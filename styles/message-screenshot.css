@@ -224,6 +224,7 @@
 /* Message body: independent light typography that stays readable on every skin. */
 .chatui-screenshot-card[data-chatui-screenshot-card] .chatui-screenshot-content {
   display: block !important;
+  overflow: visible !important;
   width: 100% !important;
   max-width: 100% !important;
   margin: 0 !important;

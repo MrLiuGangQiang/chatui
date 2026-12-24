@@ -317,9 +317,9 @@ body,
 .message.assistant .reasoning-live-panel .reasoning-content {
   color: var(--chatui-muted-strong, #555b64) !important;
 }
-.message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content {
-  height: 96px !important;
-  max-height: 96px !important;
+.message .reasoning-live-panel:not(.reasoning-done) .reasoning-content {
+  height: 112px !important;
+  max-height: 112px !important;
   overflow-x: hidden !important;
   overflow-y: auto !important;
   overscroll-behavior: contain;
@@ -327,17 +327,17 @@ body,
   scrollbar-width: thin;
   overflow-anchor: none;
 }
-.message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content::-webkit-scrollbar {
+.message .reasoning-live-panel:not(.reasoning-done) .reasoning-content::-webkit-scrollbar {
   width: 6px;
 }
-.message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content::-webkit-scrollbar-thumb {
+.message .reasoning-live-panel:not(.reasoning-done) .reasoning-content::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: color-mix(in srgb, var(--chatui-muted, #8a919d) 48%, transparent);
 }
 @media (max-width: 640px) {
-  .message[data-streaming="1"] .reasoning-live-panel:not(.reasoning-done) .reasoning-content {
-    height: 88px !important;
-    max-height: 88px !important;
+  .message .reasoning-live-panel:not(.reasoning-done) .reasoning-content {
+    height: 104px !important;
+    max-height: 104px !important;
   }
 }
 .reasoning-title { color: var(--chatui-accent) !important; }

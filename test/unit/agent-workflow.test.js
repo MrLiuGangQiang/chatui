@@ -1204,6 +1204,113 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
   assert.strictEqual(bubble.querySelector('.intent-reasoning-trace'), null);
 }
 
+async function testAgentReasoningChunksKeepWaitingTraceDomStable() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const contentNode = node.querySelector('.content');
+  const fixture = makeFixture({ node });
+  const state = fixture.state;
+  state.reasoningMode = true;
+  const reasoning = reasoningWorkflow.createReasoningWorkflow({
+    state,
+    document: dom.window.document,
+    renderMarkdown: value => '<p>' + formatting.escapeHtml(String(value || '')) + '</p>',
+    bindInlineCopyButtons: () => {},
+    commitStreamingOutput: () => true,
+    scrollToActiveOutput: () => {},
+  });
+  fixture.deps.textThrottleMs = 0;
+  fixture.deps.updateReasoning = reasoning.updateReasoning;
+  fixture.deps.clearPendingFeedback = target => {
+    target.querySelectorAll?.('.pending-feedback').forEach(element => element.remove());
+    target.querySelector?.('.intent-reasoning-trace')?.remove();
+  };
+  const waitingTraceUpdates = [];
+  fixture.deps.updateLiveDisplay = (sessionId, item, role, content, options = {}) => {
+    item.role = role;
+    item.rawText = options.rawText ?? content;
+    item.pending = options.pending ? '1' : '';
+    if (!options.pending) return;
+    if (options.html) {
+      waitingTraceUpdates.push(String(content || ''));
+      contentNode.innerHTML = String(content || '');
+    } else {
+      contentNode.textContent = String(options.rawText ?? content ?? '');
+    }
+  };
+  fixture.deps.updateMessageContentLight = (target, value, options = {}) => {
+    if (options.streamKind === 'chat') target.dataset.streaming = '1';
+    contentNode.textContent = String(value || '');
+  };
+  fixture.deps.updateMessage = (target, value, options = {}) => {
+    if (options.html) contentNode.innerHTML = String(value || '');
+    else contentNode.textContent = String(value || '');
+  };
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  const snapshot = (message, trace = runningTrace, status = 'running') => ({
+    id: 'agentjob-reasoning-stable-trace',
+    status,
+    agentTrace: trace,
+    data: { choices: [{ message }] },
+  });
+  const observed = {};
+  fixture.deps.startAgentJob = async () => snapshot({ content: '', reasoning_content: '' });
+  fixture.deps.waitJobEvent = async options => {
+    options.onUpdate(snapshot({ content: '', reasoning_content: '第一段思考' }));
+    observed.firstTrace = contentNode.querySelector('.intent-reasoning-trace');
+    observed.firstTraceTitle = observed.firstTrace?.querySelector('.intent-reasoning-title');
+    observed.firstPanel = node.querySelector('.reasoning-panel');
+    observed.updatesAfterFirst = waitingTraceUpdates.length;
+
+    options.onUpdate(snapshot({ content: '', reasoning_content: '第一段思考\n第二段思考' }));
+    observed.secondTrace = contentNode.querySelector('.intent-reasoning-trace');
+    observed.secondTraceTitle = observed.secondTrace?.querySelector('.intent-reasoning-title');
+    observed.secondPanel = node.querySelector('.reasoning-panel');
+    observed.updatesAfterSecond = waitingTraceUpdates.length;
+    observed.reasoningText = observed.secondPanel?.querySelector('.reasoning-content')?.textContent || '';
+
+    const finalJob = {
+      ...snapshot(
+        { content: '最终回答', reasoning_content: '第一段思考\n第二段思考' },
+        { ...runningTrace, status: 'ready' },
+        'done',
+      ),
+      metrics: { durationMs: 120 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-reasoning-stable-trace',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.ok(observed.firstTrace, 'the waiting trace should remain visible during reasoning');
+  assert.strictEqual(observed.secondTrace, observed.firstTrace,
+    'reasoning-only deltas must not replace the waiting trace DOM');
+  assert.strictEqual(observed.secondTraceTitle, observed.firstTraceTitle,
+    'the waiting trace title node must keep its identity while thinking streams');
+  assert.strictEqual(observed.updatesAfterSecond, observed.updatesAfterFirst,
+    'unchanged waiting trace state must not trigger redundant DOM updates');
+  assert.strictEqual(observed.secondPanel, observed.firstPanel,
+    'reasoning must keep updating inside the same thinking panel');
+  assert.match(observed.reasoningText, /第二段思考/,
+    'the second reasoning chunk must still render in the thinking panel');
+  dom.window.close();
+}
+
 async function testAgentLiveImageHostSurvivesTextStreamingAndCompletion() {
   const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
   const node = dom.window.document.querySelector('.message');
@@ -3290,6 +3397,7 @@ module.exports = [
   testAgentWorkflowClearsProvisionalTextAfterTextResetRevision,
   testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface,
   testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion,
+  testAgentReasoningChunksKeepWaitingTraceDomStable,
   testAgentLiveImageHostSurvivesTextStreamingAndCompletion,
   testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextStarts,
   testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning,

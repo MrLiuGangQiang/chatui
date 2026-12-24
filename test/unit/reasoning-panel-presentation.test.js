@@ -310,7 +310,6 @@ function testLiveReasoningPanelKeepsOriginalOrderBeforeProcessTimeline() {
 
 function testLiveReasoningBodyStaysBoundedAndFollowsLatestChunk() {
   const fixture = createReasoningFixture();
-  fixture.message.dataset.streaming = '1';
   fixture.message.__displayItem = { id: 'live-reasoning', pending: '1' };
   try {
     fixture.workflow.updateReasoning(fixture.message, '第一段思考', {
@@ -320,8 +319,11 @@ function testLiveReasoningBodyStaysBoundedAndFollowsLatestChunk() {
     });
     const body = fixture.message.querySelector('.reasoning-content');
     const style = fixture.dom.window.getComputedStyle(body);
-    assert.strictEqual(style.height, '96px', 'live thinking must have a fixed compact viewport');
-    assert.strictEqual(style.maxHeight, '96px', 'live thinking must not grow with every chunk');
+    assert.strictEqual(style.fontSize, '13px', 'live thinking text must stay one step smaller than the answer body');
+    assert.strictEqual(fixture.dom.window.getComputedStyle(fixture.message.querySelector('.reasoning-title')).fontSize, '13px',
+      'the live thinking title must match the compact body type scale');
+    assert.strictEqual(style.height, '112px', 'live thinking must have a fixed compact viewport');
+    assert.strictEqual(style.maxHeight, '112px', 'live thinking must not grow with every chunk');
     assert.strictEqual(style.overflowY, 'auto', 'live thinking must scroll instead of growing the message');
 
     Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 320 });

@@ -3207,7 +3207,7 @@ body{
   align-items:center!important;
   gap:7px!important;
   color:var(--flat-x-526275, #526275)!important;
-  font-size:14px!important;
+  font-size:13px!important;
   font-weight:600!important;
   line-height:1.45!important;
 }
@@ -3244,7 +3244,7 @@ body{
   display:block!important;
   padding:0 12px 10px!important;
   color:var(--flat-x-5f6b7a, #5f6b7a)!important;
-  font-size:14px!important;
+  font-size:13px!important;
   line-height:1.72!important;
   border:0!important;
 }
@@ -3345,7 +3345,7 @@ body{
 .reasoning-content{
   padding:0 14px 13px 14px!important;
   color:var(--flat-x-5e6675, #5e6675)!important;
-  font-size:14px!important;
+  font-size:13px!important;
   line-height:1.68!important;
   border-top:1px solid var(--flat-r-23000-23300-23900-72, rgba(230,233,239,.72))!important;
 }
@@ -3717,6 +3717,11 @@ body{
   .message.user .bubble-wrap{max-width:86%!important;}
   .message.assistant .content,
   .message.assistant .markdown-body{font-size:15px!important;line-height:1.68!important;}
+}
+/* Keep thought text compact after the assistant Markdown scale is applied. */
+.message.assistant .reasoning-panel .reasoning-title,
+.message.assistant .reasoning-panel .reasoning-content{
+  font-size:13px!important;
 }
 
 /* DeepSeek minimal pass: remove border-heavy chrome and keep only soft surfaces. */

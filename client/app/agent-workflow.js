@@ -295,6 +295,13 @@
     ]);
   }
 
+  function waitingTraceRenderSignature(trace = {}) {
+    return JSON.stringify([
+      traceSignature(trace),
+      traceStructureSignature(trace),
+    ]);
+  }
+
   function preferNewerAgentTrace(current, next) {
     if (!isPlainObject(current)) return isPlainObject(next) ? next : null;
     if (!isPlainObject(next)) return current;
@@ -1474,17 +1481,18 @@
     function removeLiveAgentTrace(context) {
       const node = resolveNode(context);
       if (!node) return false;
-      const dismiss = typeof deps.dismissIntentReasoningTrace === 'function'
-        ? deps.dismissIntentReasoningTrace
-        : formattingFallback.dismissIntentReasoningTrace;
-      try { dismiss?.(node); } catch {}
       const host = findLiveAgentTraceHost(node);
       if (host?.remove) host.remove();
       else if (host?.parentNode?.removeChild) host.parentNode.removeChild(host);
+      try {
+        node.querySelectorAll?.('.intent-reasoning-trace.agent-tool-progress, .intent-reasoning-trace.agent-process-summary')
+          ?.forEach?.(element => element.remove?.());
+      } catch {}
       return true;
     }
 
     function removeInitialWaitingSurface(context) {
+      if (context && typeof context === 'object') delete context.waitingTraceSignature;
       const node = resolveNode(context);
       if (!node) return false;
       const content = node.querySelector?.('.content');
@@ -1807,6 +1815,12 @@
         if (!context.liveImageHtml) context.liveImageHtml = buildLiveImageHtml(context);
         refreshLiveAgentDisplay(context);
       } else {
+        const waitingSignature = waitingTraceRenderSignature(normalized);
+        const existingWaitingTrace = node?.querySelector?.('.content .intent-reasoning-trace:not(.agent-tool-progress)');
+        if (existingWaitingTrace && context.waitingTraceSignature === waitingSignature) {
+          if (node?.dataset && context.jobId) node.dataset.jobId = context.jobId;
+          return;
+        }
         const html = traceToHtml(normalized, deps);
         if (context.liveItem && typeof deps.updateLiveDisplay === 'function') {
           const follow = shouldFollow();
@@ -1833,6 +1847,7 @@
             responseIndex: context.responseIndex ?? undefined,
           });
         }
+        context.waitingTraceSignature = waitingSignature;
       }
       const current = resolveNode(context);
       if (current?.dataset && context.jobId) current.dataset.jobId = context.jobId;

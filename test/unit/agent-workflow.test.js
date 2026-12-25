@@ -502,6 +502,23 @@ function testBuildAgentMessagesTruncatesReplacementHistory() {
   assert.ok(!messages.some(message => message.content === '需要重答的回答'));
 }
 
+function testBuildAgentMessagesPreservesQuotePriorityWithinCurrentMessageBudget() {
+  const longPrompt = 'P'.repeat(23990);
+  const messages = agentWorkflow.buildAgentMessages({
+    session: { messages: [] },
+    promptText: longPrompt,
+    quotedMessage: { role: 'assistant', content: '关键引用内容' },
+    attachmentNotes: ['较低优先级的附件说明'],
+    config: {},
+  }, { isChatStatusText: formatting.isChatStatusText });
+  const current = messages.at(-1);
+  assert.ok(current.content.length <= 24000, 'the final user message must stay within the transport budget');
+  assert.ok(current.content.includes('引用消息：\n> 关键引用内容'),
+    'an explicit quote must survive even when the current prompt is near the character limit');
+  assert.ok(!current.content.includes('较低优先级的附件说明'),
+    'lower-priority notes must yield before the explicit quote');
+}
+
 function testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory() {
   const history = [
     { role: 'user', content: '给我几个迁移方案' },
@@ -3944,6 +3961,7 @@ module.exports = [
   testBuildAgentRequestUsesGlobalWebSearchPreference,
   testBuildAgentRequestNormalizesBearerClientTokens,
   testBuildAgentMessagesTruncatesReplacementHistory,
+  testBuildAgentMessagesPreservesQuotePriorityWithinCurrentMessageBudget,
   testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory,
   testLongAgentHistorySummaryCoversMessagesThatServerMayTrim,
   testBuildAgentMessagesSkipsRecentReferenceAndManualQuoteAutoRecall,

@@ -2535,6 +2535,75 @@ function testBuildAgentInputDoesNotMarkDeferredCurrentAttachmentsAsAbsent() {
     'history-only context may still warn that the current turn has no new attachment');
 }
 
+function testBuildAgentInputIndexesDeferredHistoryImagesForExplicitFollowUp() {
+  const historyImages = Array.from({ length: contract.AGENT_IMAGE_TASK_MAX }, (_, index) => ({
+    id: `img-history-${index + 1}-generated.png`,
+    type: 'image',
+    name: `generated-${index + 1}.png`,
+    mime: 'image/png',
+    source: 'history',
+    sourceIndex: index + 1,
+    referenceId: 'imgref_generated_batch',
+    deferred: true,
+    bytes: 2048,
+  }));
+  const request = makeRequest({
+    messages: [
+      { role: 'user', content: '这是什么报错' },
+      { role: 'assistant', content: '这是定时任务 401 报错' },
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: '帮我生成16张恐龙图' },
+          ...historyImages.map(resource => ({
+            type: 'input_text',
+            text: contract.createHistoryResourceMarker(resource.id),
+          })),
+        ],
+      },
+      { role: 'assistant', content: '这轮共生成 16 张恐龙图，最后一张是迷惑龙。' },
+      { role: 'user', content: '最后一张是什么龙 有什么特征' },
+    ],
+    resources: historyImages,
+  });
+  const input = buildAgentInput(request);
+  const intentJson = JSON.stringify(input);
+  assert.ok(!intentJson.includes('data:image/png;base64'),
+    'deferred history images must remain metadata-only before resource_read');
+  const systemText = String(input[0]?.content || '');
+  assert.ok(systemText.includes('最后一张') && systemText.includes('resource_read'),
+    'the system prompt must route explicit last-image references through resource_read');
+  assert.ok(systemText.includes('不得声称没有图片') || systemText.includes('不得回答没有图片'),
+    'the system prompt must forbid denying image existence before reading');
+  const historyUser = input.filter(message => message.role === 'user')[1];
+  const historyText = JSON.stringify(historyUser.content);
+  assert.ok(historyText.includes('第 16 张') && historyText.includes(historyImages[15].id),
+    'the generation turn must map its batch ordinal to the exact deferred resource id');
+  assert.ok(historyText.includes('未加载') && historyText.includes('resource_read'),
+    'the generation turn must state that deferred image metadata needs resource_read');
+  const currentUser = input.filter(message => message.role === 'user').at(-1);
+  const currentText = JSON.stringify(currentUser.content);
+  assert.ok(currentText.includes('最后一张是什么龙') && currentText.includes('resource_read'),
+    'an explicit historical image follow-up must tell the model to read the referenced resource');
+  assert.ok(currentText.includes('不得回答没有图片') || currentText.includes('不得声称没有图片'),
+    'the current-turn boundary must not let the model deny image availability');
+
+  const loaded = { ...historyImages.at(-1), data: 'data:image/png;base64,HISTORY_16' };
+  delete loaded.deferred;
+  const loadedInput = buildAgentInput({
+    ...request,
+    resources: historyImages.map((resource, index) => index === historyImages.length - 1 ? loaded : resource),
+  });
+  const loadedHistoryUser = loadedInput.filter(message => message.role === 'user')[1];
+  const loadedCurrentUser = loadedInput.filter(message => message.role === 'user').at(-1);
+  assert.ok(JSON.stringify(loadedHistoryUser).includes('HISTORY_16'),
+    'the loaded tail image must attach to the original generation turn');
+  assert.ok(!JSON.stringify(loadedCurrentUser).includes('HISTORY_16'),
+    'the loaded historical image must not be promoted into the current user turn');
+  assert.ok(JSON.stringify(loadedHistoryUser).includes('第 16 张') && JSON.stringify(loadedHistoryUser).includes('已加载'),
+    'the historical image index must reflect the loaded tail resource');
+}
+
 module.exports = [
   testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks,
   testResponsesDriverStripsDsmlMarkupFromNonStreamingJson,
@@ -2563,6 +2632,7 @@ module.exports = [
   testBuildAgentInputKeepsDeferredResourcesMetadataOnlyUntilLoaded,
   testResponsesDriverRebuildsInputAfterOnDemandResourceLoad,
   testBuildAgentInputDoesNotMarkDeferredCurrentAttachmentsAsAbsent,
+  testBuildAgentInputIndexesDeferredHistoryImagesForExplicitFollowUp,
   testResponsesDriverRoutesCommentaryToProcessChannelAndFinalAnswerToBody,
   testResponsesDriverUsesContentPartPhaseForCommentaryAndFinalAnswer,
   testResponsesDriverResolvesPhaseByOutputIndexWhenDeltaOmitsItemId,

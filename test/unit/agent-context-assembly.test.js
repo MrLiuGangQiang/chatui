@@ -4,6 +4,7 @@ const assert = require('assert');
 const JSZip = require('jszip');
 const contract = require('../../shared/agent-contract');
 const agentWorkflow = require('../../client/app/agent-workflow');
+const messageRecords = require('../../client/app/message-records');
 const { prepareAgentRequestForModel } = require('../../server/services/agent/document-text.service');
 const { buildAgentInput } = require('../../server/services/agent/responses-driver.service');
 
@@ -529,11 +530,206 @@ async function testDeferredResourcesLoadOnlyRequestedAttachment() {
   assert.strictEqual(historyPayload.data, TERMINAL_DATA_URL);
   assert.strictEqual(counters.restoreImage, 1, 'the historical image must be read only after it is requested');
 }
+async function testLatestGeneratedBatchKeepsAllImagesReadable() {
+  const generated = Array.from({ length: contract.AGENT_IMAGE_TASK_MAX }, (_, index) => ({
+    id: `img_generated_batch_${index + 1}`,
+    imageId: `img_generated_batch_${index + 1}`,
+    referenceId: 'imgref_generated_batch',
+    sourceIndex: index + 1,
+    ordinal: index + 1,
+    name: `generated-${index + 1}.png`,
+    type: 'image/png',
+    width: 1024,
+    height: 1024,
+    src: `indexeddb://generated-${index + 1}.png`,
+  }));
+  const session = {
+    id: 'session-generated-batch-history',
+    messages: [
+      { id: 'u-generate', role: 'user', content: 'Generate 16 images', rawText: 'Generate 16 images', messageIndex: '0' },
+      {
+        id: 'a-generate',
+        role: 'assistant',
+        content: 'Generated 16 images',
+        rawText: 'Generated 16 images',
+        responseIndex: '1',
+        imageContext: JSON.stringify({
+          schema_version: 'image_result.v1',
+          mode: 'image',
+          target: 'previous',
+          referenceId: 'imgref_generated_batch',
+          attachments: generated,
+        }),
+      },
+      { id: 'u-followup', role: 'user', content: 'What is the second-to-last image?', rawText: 'What is the second-to-last image?', messageIndex: '2' },
+    ],
+    display: [],
+  };
+  const deps = makeDeps(session);
+  const restoredNames = [];
+  const restoreImage = deps.restoreImageAttachmentsFromContext;
+  deps.restoreImageAttachmentsFromContext = async context => {
+    restoredNames.push(...(context?.attachments || []).map(item => item.name));
+    return restoreImage(context);
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: 'What is the second-to-last image?',
+    rawPromptText: 'What is the second-to-last image?',
+    currentUserMessageIndex: 2,
+    responseIndex: 3,
+  });
+  const historyImages = prepared.request.resources.filter(resource => resource.source === 'history' && resource.type === 'image');
+  assert.strictEqual(historyImages.length, contract.AGENT_IMAGE_TASK_MAX,
+    'a follow-up must keep every image from the latest maximum-size image batch selectable');
+  assert.deepStrictEqual(historyImages.map(resource => resource.sourceIndex),
+    Array.from({ length: contract.AGENT_IMAGE_TASK_MAX }, (_, index) => index + 1));
+  assert.ok(historyImages.every(resource => resource.deferred === true),
+    'history images must remain metadata-only until resource_read requests them');
+  assert.ok(!JSON.stringify(prepared.request).includes('VEVSTUlOQUw'),
+    'building the follow-up request must not embed image bytes');
+  assert.deepStrictEqual(restoredNames, [], 'building the request must not read browser image data');
+  const secondToLast = historyImages.at(-2);
+  assert.strictEqual(secondToLast.sourceIndex, contract.AGENT_IMAGE_TASK_MAX - 1);
+  const loaded = await prepared.resourceLoaders.get(secondToLast.id)();
+  assert.strictEqual(loaded.data, TERMINAL_DATA_URL);
+  assert.deepStrictEqual(restoredNames, [`generated-${contract.AGENT_IMAGE_TASK_MAX - 1}.png`],
+    'the loader must fetch the exact tail image from the browser store');
+}
+
+async function testGeneratedImageFollowUpKeepsCanonicalAssistantTextAndHistoryMapping() {
+  const sessionId = 'session-generated-followup-context';
+  const finalText = [
+    '这轮共生成 16 张，已达到单条消息最多 16 张的上限，因此 20 张没有全部生成。',
+    '',
+    '已完成的 16 种恐龙（每张各一种）：',
+    '',
+    '1. 霸王龙',
+    '16. 迷惑龙',
+    '',
+    '请再发一条消息，让我补上剩下的 4 张，比如原角龙、腔骨龙、双脊龙、橡树龙，我会接着生成。',
+  ].join('\n');
+  const referenceId = 'imgref_agent_agentjob_generated_batch';
+  const generated = Array.from({ length: contract.AGENT_IMAGE_TASK_MAX }, (_, index) => {
+    const ordinal = index + 1;
+    return {
+      id: `img_${referenceId}_${ordinal}`,
+      imageId: `img_${referenceId}_${ordinal}`,
+      referenceId,
+      sourceIndex: ordinal,
+      ordinal,
+      name: `generated-${ordinal}.png`,
+      filename: `generated-${ordinal}.png`,
+      type: 'image/png',
+      mime: 'image/png',
+      width: 1024,
+      height: 1024,
+      src: `indexeddb://generated-${ordinal}.png`,
+      prompt: `第 ${ordinal} 种恐龙`,
+    };
+  });
+  const canonicalAssistant = messageRecords.normalizeCanonicalMessage({
+    id: `${sessionId}:assistant:3`,
+    messageId: `${sessionId}:assistant:3`,
+    turnId: 'turn-generate-dinosaurs',
+    replyToMessageId: `${sessionId}:user:2`,
+    role: 'assistant',
+    content: finalText,
+    rawText: finalText,
+    agentText: finalText,
+    html: `<p>${finalText.replace(/\n/g, '<br>')}</p><div class="generated-image-grid"></div>`,
+    responseIndex: '3',
+    kind: 'image',
+    imageContext: JSON.stringify({
+      schema_version: 'image_result.v1',
+      resultId: 'agent_agentjob_generated_batch',
+      prompt: '帮我生成20张侏罗纪不同的恐龙照片 每种恐龙一张',
+      mode: 'image',
+      target: 'previous',
+      referenceId,
+      selectedReferenceId: referenceId,
+      attachments: generated,
+    }),
+  }, { sessionId, sequence: 3 });
+  assert.ok(canonicalAssistant.rawText.startsWith('[图片生成完成]'),
+    'canonical image messages store a compact completion marker instead of the final answer text');
+  assert.strictEqual(canonicalAssistant.agentText, finalText,
+    'the canonical record must retain the real assistant answer separately');
+
+  const session = {
+    id: sessionId,
+    messages: [
+      { id: `${sessionId}:user:0`, role: 'user', content: '这是什么报错', rawText: '这是什么报错', messageIndex: '0' },
+      { id: `${sessionId}:assistant:1`, role: 'assistant', content: '这是定时任务 401 报错。', rawText: '这是定时任务 401 报错。', responseIndex: '1' },
+      { id: `${sessionId}:user:2`, role: 'user', content: '帮我生成20张侏罗纪不同的恐龙照片 每种恐龙一张', rawText: '帮我生成20张侏罗纪不同的恐龙照片 每种恐龙一张', messageIndex: '2' },
+      canonicalAssistant,
+      { id: `${sessionId}:user:4`, role: 'user', content: '最后一张是什么龙 有什么特征', rawText: '最后一张是什么龙 有什么特征', messageIndex: '4' },
+    ],
+    display: [],
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session));
+  const prepared = await workflow.buildAgentRequest({
+    sessionId,
+    promptText: '最后一张是什么龙 有什么特征',
+    rawPromptText: '最后一张是什么龙 有什么特征',
+    currentUserMessageIndex: 4,
+    responseIndex: 5,
+  });
+  const assistantMessages = prepared.request.messages.filter(message => message.role === 'assistant');
+  assert.ok(assistantMessages.some(message => message.content === finalText),
+    'the follow-up request must carry the real generated-image assistant reply, not only the completion marker');
+  assert.ok(!assistantMessages.some(message => String(message.content).startsWith('[图片生成完成]')),
+    'the completion marker must not replace the assistant answer seen by the next model turn');
+  const historyImages = prepared.request.resources.filter(resource => resource.source === 'history' && resource.type === 'image');
+  assert.strictEqual(historyImages.length, contract.AGENT_IMAGE_TASK_MAX);
+  assert.ok(historyImages.every(resource => resource.deferred === true));
+  assert.ok(!JSON.stringify(prepared.request).includes(TERMINAL_DATA_URL),
+    'the lazy follow-up request must remain metadata-only until resource_read');
+
+  const intentInput = buildAgentInput(await prepareAgentRequestForModel(prepared.request));
+  const intentUsers = intentInput.filter(message => message.role === 'user');
+  const generationUserText = JSON.stringify(intentUsers[1].content);
+  const currentUserText = JSON.stringify(intentUsers.at(-1).content);
+  const tailResource = historyImages.at(-1);
+  assert.ok(generationUserText.includes('第 16 张') && generationUserText.includes(tailResource.id),
+    'the generation turn must expose the sourceIndex-to-resource mapping to the model');
+  assert.ok(generationUserText.includes('未加载') && generationUserText.includes('resource_read'),
+    'deferred history images must tell the model to load the referenced resource');
+  assert.ok(currentUserText.includes('最后一张是什么龙') && currentUserText.includes('resource_read'),
+    'explicit last-image follow-ups must instruct the model to read the referenced resource');
+  assert.ok(currentUserText.includes('不得回答没有图片') || currentUserText.includes('不得声称没有图片'),
+    'the model must be forbidden from denying image availability before reading');
+  assert.ok(intentInput[0].content.includes('最后一张') && intentInput[0].content.includes('resource_read'),
+    'the system prompt must define how explicit generated-image references are resolved');
+  assert.ok(!JSON.stringify(intentInput).includes(TERMINAL_DATA_URL) && !intentInput.some(message => Array.isArray(message.content)
+    && message.content.some(part => part.type === 'input_image')));
+
+  const loaded = await prepared.resourceLoaders.get(tailResource.id)();
+  assert.strictEqual(loaded.data, TERMINAL_DATA_URL);
+  const loadedInput = buildAgentInput(await prepareAgentRequestForModel(
+    applyLoadedResource(prepared.request, tailResource.id, loaded),
+  ));
+  const loadedHistoryUser = loadedInput.filter(message => message.role === 'user')[1];
+  const loadedCurrentUser = loadedInput.filter(message => message.role === 'user').at(-1);
+  assert.ok(Array.isArray(loadedHistoryUser.content)
+    && loadedHistoryUser.content.some(part => part.type === 'input_image' && part.image_url === TERMINAL_DATA_URL),
+    'the loaded tail image must become visual evidence on the original generation turn');
+  assert.ok(!Array.isArray(loadedCurrentUser.content)
+    || loadedCurrentUser.content.every(part => part.type !== 'input_image'),
+    'the loaded historical image must not be promoted into the current user turn');
+  const loadedHistoryText = JSON.stringify(loadedHistoryUser.content);
+  assert.ok(loadedHistoryText.includes('第 16 张') && loadedHistoryText.includes('已加载'),
+    'the history image index must update to show that the referenced tail image is loaded');
+}
+
 module.exports = [
+  testGeneratedImageFollowUpKeepsCanonicalAssistantTextAndHistoryMapping,
   testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot,
   testContextRecallAndSummaryKeepHistoricalFileAnchored,
   testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn,
   testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn,
   testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence,
   testDeferredResourcesLoadOnlyRequestedAttachment,
+  testLatestGeneratedBatchKeepsAllImagesReadable,
 ];

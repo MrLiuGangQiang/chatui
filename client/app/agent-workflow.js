@@ -18,6 +18,10 @@
   const WAITING_TEXT = '正在处理你的请求';
   const MAX_HISTORY_MESSAGES = 96;
   const MAX_MESSAGE_CHARS = 24000;
+  const MAX_QUOTE_CHARS = 2000;
+  const MAX_ATTACHMENT_NOTE_CHARS = 400;
+  const MAX_ATTACHMENT_NOTES = 12;
+  const MIN_HISTORY_REFERENCE_CHARS = 160;
   const MAX_HISTORY_CHARS = 160000;
   const MAX_HISTORY_SUMMARY_CHARS = 4800;
   const MAX_REFERENCE_CONTEXT_CHARS = 3200;
@@ -25,7 +29,9 @@
   const MAX_RESOURCE_TEXT_CHARS = 60000;
   const MAX_AGENT_RESOURCES = Math.max(1, Number(contract.AGENT_MAX_RESOURCES) || 64);
   const MAX_AGENT_IMAGE_TASK = Math.max(1, Number(contract.AGENT_IMAGE_TASK_MAX) || 16);
-  const MAX_HISTORY_IMAGE_RESOURCES = 12;
+  // Keep a full image-task batch selectable so follow-up references such as
+  // "the second-to-last image" resolve; image bytes remain lazily loaded.
+  const MAX_HISTORY_IMAGE_RESOURCES = MAX_AGENT_IMAGE_TASK;
   const MAX_HISTORY_IMAGE_LOOKBACK = 12;
   const MAX_HISTORY_FILE_LOOKBACK = 16;
   const MAX_HISTORY_FILE_RESOURCES = 4;
@@ -1263,6 +1269,19 @@
       .trim();
   }
 
+  function appendBudgetedSection(base = '', section = '', maxChars = MAX_MESSAGE_CHARS, { minChars = 24 } = {}) {
+    const current = String(base || '');
+    const next = String(section || '').trim();
+    if (!next) return current;
+    const separator = current ? '\n\n' : '';
+    const available = Math.max(0, maxChars - current.length - separator.length);
+    if (available <= 0) return current;
+    if (next.length <= available) return current + separator + next;
+    if (available < minChars) return current;
+    const preview = next.slice(0, Math.max(1, available - 1)).replace(/\s+$/u, '');
+    return preview ? current + separator + preview + '…' : current;
+  }
+
   function isInterruptedAssistantStatus(value = '') {
     if (typeof contract.isInterruptedTurnStatus === 'function' && contract.isInterruptedTurnStatus(value)) return true;
     const status = text(value);
@@ -1294,6 +1313,12 @@
       if (!message || !['user', 'assistant'].includes(message.role)) continue;
       if (message.pending === '1' || message.pending === true) continue;
       let content = cleanAgentText(extractMessageText(message));
+      // Canonical image messages keep only a completion marker in rawText; the
+      // real assistant reply lives in agentText and must remain visible to later turns.
+      if (message.role === 'assistant' && message.agentText
+        && (message.imageContext || /^\[图片(?:生成|编辑|修改)完成\]/.test(content))) {
+        content = cleanAgentText(message.agentText) || content;
+      }
       if (message.role === 'assistant' && (!content || isStatusText(content) || isInterruptedAssistantStatus(content))) continue;
       if (message.role === 'user' && !content) content = '已发送附件';
       if (!content) continue;
@@ -1362,27 +1387,34 @@
       }
     }
 
-    let current = cleanAgentText(options.promptText ?? options.rawPromptText ?? '');
-    const promptText = current;
+    const prompt = cleanAgentText(options.promptText ?? options.rawPromptText ?? '');
+    const promptText = prompt;
     const quoteText = cleanAgentText(extractMessageText(options.quotedMessage || {}));
-    if (quoteText) {
-      const quoted = quoteText.slice(0, 2000).replace(/\n/g, '\n> ');
-      current = [current, `引用消息：\n> ${quoted}`].filter(Boolean).join('\n\n');
-    }
+    const quoteSection = quoteText
+      ? `引用消息：\n> ${quoteText.slice(0, MAX_QUOTE_CHARS).replace(/\n/g, '\n> ')}`
+      : '';
+    const quoteReserve = quoteSection ? quoteSection.length + (prompt ? 2 : 0) : 0;
+    let current = prompt.slice(0, Math.max(0, MAX_MESSAGE_CHARS - quoteReserve));
+    current = appendBudgetedSection(current, quoteSection, MAX_MESSAGE_CHARS, { minChars: 24 });
     const notes = (Array.isArray(options.attachmentNotes) ? options.attachmentNotes : [])
-      .map(text).filter(Boolean).slice(0, 12);
-    if (notes.length) {
-      current = [current, `附件说明：\n${notes.map(note => `- ${note.slice(0, 400)}`).join('\n')}`].filter(Boolean).join('\n\n');
-    }
+      .map(text).filter(Boolean).slice(0, MAX_ATTACHMENT_NOTES);
+    const notesSection = notes.length
+      ? `附件说明：\n${notes.map(note => `- ${note.slice(0, MAX_ATTACHMENT_NOTE_CHARS)}`).join('\n')}`
+      : '';
+    current = appendBudgetedSection(current, notesSection, MAX_MESSAGE_CHARS, { minChars: 24 });
     if (!current) current = '请分析本轮附件。';
     if (promptText && !options.quotedMessage && typeof contextRecall?.buildHistoricalReferenceContext === 'function') {
-      const referenceContext = contextRecall.buildHistoricalReferenceContext({
-        messages: mapped,
-        prompt: promptText,
-        recentSourceIndexes: keptSourceIndexes,
-        maxChars: MAX_REFERENCE_CONTEXT_CHARS,
-      });
-      if (referenceContext) current = [current, referenceContext].filter(Boolean).join('\n\n');
+      const separatorLength = current ? 2 : 0;
+      const remaining = MAX_MESSAGE_CHARS - current.length - separatorLength;
+      if (remaining >= MIN_HISTORY_REFERENCE_CHARS) {
+        const referenceContext = contextRecall.buildHistoricalReferenceContext({
+          messages: mapped,
+          prompt: promptText,
+          recentSourceIndexes: keptSourceIndexes,
+          maxChars: Math.min(MAX_REFERENCE_CONTEXT_CHARS, remaining),
+        });
+        current = appendBudgetedSection(current, referenceContext, MAX_MESSAGE_CHARS, { minChars: MIN_HISTORY_REFERENCE_CHARS });
+      }
     }
     messages.push({ role: 'user', content: current.slice(0, MAX_MESSAGE_CHARS) });
 

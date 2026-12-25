@@ -1703,6 +1703,11 @@ async function testResourceToolLoadsOnlyRequestedDeferredResources() {
   });
 
   assert.deepStrictEqual(adapter.listTools().map(item => item.name), ['resource_read']);
+  const resourceTool = adapter.listTools()[0];
+  assert.ok(resourceTool.description.includes('最后一张') && resourceTool.description.includes('sourceIndex'),
+    'resource_read must explain how to resolve explicit references to recent generated images');
+  assert.ok(resourceTool.description.includes('声称没有图片') || resourceTool.description.includes('没有图片或没有附件'),
+    'resource_read must forbid denying image availability before loading');
   const result = await adapter.execute({
     name: 'resource_read',
     args: { resource_ids: [ready.id, deferredImage.id, failedImage.id] },

@@ -267,20 +267,21 @@ function validateImageRunArgs(args = {}, mode = 'image') {
   if (typeof args.prompt !== 'string' || !args.prompt.trim()) invalid('缺少 prompt。');
   if (args.prompt.length > MAX_PROMPT_CHARS) invalid(`prompt 不能超过 ${MAX_PROMPT_CHARS} 个字符。`);
 
-  let count = DEFAULT_IMAGE_COUNT;
+  let count = null;
   if (args.count !== undefined) {
     if (!Number.isInteger(args.count) || args.count < 1 || args.count > MAX_IMAGE_COUNT) {
       invalid(`count 必须是 1 到 ${MAX_IMAGE_COUNT} 的整数。`);
     }
     count = args.count;
   }
-  let taskCount = count;
+  let taskCount = count ?? DEFAULT_IMAGE_COUNT;
   if (args.task_count !== undefined) {
     const numeric = Number(args.task_count);
     if (Number.isInteger(numeric) && numeric > 0) {
       taskCount = Math.min(MAX_IMAGE_ARTIFACTS, numeric);
     }
   }
+  if (count === null) count = Math.min(MAX_IMAGE_COUNT, taskCount);
 
   const optionalEnum = (name, values) => {
     if (args[name] === undefined) return '';
@@ -411,19 +412,19 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageGenerate,
         title: '生成图片',
-        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片，每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张），同时必须提供 task_count 表示本轮用户要求的图片总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
+        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片，每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的图片总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
         inputSchema: {
           type: 'object',
           properties: {
             prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '完整的图片生成提示词' },
-            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成图片数量，1-${MAX_IMAGE_COUNT}，用户未指定时填 ${DEFAULT_IMAGE_COUNT}；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
-            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度` },
+            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成图片数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
+            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选尺寸，省略则使用配置默认值' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt', 'task_count'],
+          required: ['prompt', 'count', 'task_count'],
           additionalProperties: false,
         },
         source: 'builtin',
@@ -441,7 +442,7 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageEdit,
         title: '编辑图片',
-        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张变体，按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。`,
+        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张变体，按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。`,
         inputSchema: {
           type: 'object',
           properties: {
@@ -450,14 +451,14 @@ function createImageToolAdapter({
             reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '内容参考图片资源 ID，可省略' },
             style_reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '风格参考图片资源 ID，可省略' },
             mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略' },
-            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成变体数量，1-${MAX_IMAGE_COUNT}，用户未指定时填 ${DEFAULT_IMAGE_COUNT}；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
-            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度` },
+            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成变体数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
+            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选输出尺寸' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt', 'target_image_id', 'task_count'],
+          required: ['prompt', 'target_image_id', 'count', 'task_count'],
           additionalProperties: false,
         },
         source: 'builtin',

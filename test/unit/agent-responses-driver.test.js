@@ -326,6 +326,8 @@ function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
   assert.ok(AGENT_SYSTEM_PROMPT.includes('不得仅因历史中出现过生图、改图或查询请求就重复执行它们'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`每次调用都必须按用户要求设置 count（1-${contract.AGENT_IMAGE_PER_CALL_MAX}`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`用户未指定数量时设为 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}`));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('多张或多版本请求应一次并发执行'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('不要拆成多次 count=1 串行调用'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`单个 Agent 任务累计最多 ${contract.AGENT_IMAGE_TASK_MAX} 张`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('每次调用生成或编辑了多少张'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('task_count'));

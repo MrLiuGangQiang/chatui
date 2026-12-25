@@ -775,6 +775,35 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
   assert.match(output.budgetNotice, /剩余 14 张/);
 }
 
+function testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests() {
+  const request = makeRequest({
+    model: { chat: 'gpt-test', image: 'image-model' },
+    resources: [imageResource('target_1')],
+  });
+  const adapter = createImageToolAdapter({
+    request,
+    resources: request.resources,
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    runImageJobImpl: makeImageJobRunner([]),
+  });
+  const descriptors = adapter.listTools();
+  for (const name of ['image_generate', 'image_edit']) {
+    const descriptor = descriptors.find(item => item.name === name);
+    assert.ok(descriptor.inputSchema.required.includes('count'), name + ' must require an explicit concurrent batch size');
+    assert.match(descriptor.description, /不要拆成多次 count=1 的串行调用/);
+    assert.match(descriptor.inputSchema.properties.count.description, /并发/);
+  }
+  assert.strictEqual(validateImageRunArgs({ prompt: '多做几版各种风格的', task_count: 4 }, 'image').count, 4);
+  assert.strictEqual(validateImageRunArgs({ prompt: '生成十张', task_count: 10 }, 'image').count, 4);
+  assert.strictEqual(validateImageRunArgs({
+    prompt: '多做几版各种风格的',
+    target_image_id: 'target_1',
+    task_count: 4,
+  }, 'edit_image').count, 4);
+  assert.strictEqual(validateImageRunArgs({ prompt: '画一只猫' }, 'image').count, 1);
+}
+
 async function testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem() {
   const resources = [];
   const artifacts = [];
@@ -1048,6 +1077,51 @@ async function testImageToolRunsGenerationConcurrentlyUpToDefaultFour() {
     [baseLength + 1, baseLength + 2, baseLength + 3, baseLength + 4],
     'delivered artifacts must use the same stable order as the tool result',
   );
+  assert.strictEqual(limiter.active, 0);
+  assert.strictEqual(limiter.pending, 0);
+}
+
+async function testImageToolRunsEditVariantsConcurrentlyUpToDefaultFour() {
+  const limiter = new ConcurrencyLimiter(4, { maxQueue: 10 });
+  const resources = [imageResource('target_1')];
+  const started = [];
+  const gates = [];
+  const artifacts = [];
+  let active = 0;
+  let maxActive = 0;
+  const adapter = createImageToolAdapter({
+    request: makeRequest({ resources: resources.map(item => ({ ...item })) }),
+    resources,
+    artifacts,
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    imageLimiter: limiter,
+    upstreamLimiter: null,
+    onArtifactsReady: () => {},
+    runImageJobImpl: async job => {
+      started.push(job);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const gate = makeDeferred();
+      gates.push(gate);
+      await gate.promise;
+      active -= 1;
+      job.status = 'done';
+      job.data = { data: [{ b64_json: PNG_BASE64 }] };
+      return job;
+    },
+  });
+  const execution = adapter.execute({
+    name: 'image_edit',
+    args: { prompt: '把背景改成海边，多做四个版本', target_image_id: 'target_1', count: 4, task_count: 4 },
+  });
+  await waitFor(() => started.length === 4, 'all four image edit jobs must start concurrently');
+  assert.strictEqual(maxActive, 4);
+  assert.ok(started.every(job => job.mode === 'edit_image' && job.files?.length === 1));
+  for (const gate of gates.reverse()) gate.resolve();
+  const result = await execution;
+  assert.strictEqual(result.artifacts.length, 4);
+  assert.ok(result.artifacts.every(item => item.kind === 'edit_image'));
+  assert.strictEqual(artifacts.length, 4);
   assert.strictEqual(limiter.active, 0);
   assert.strictEqual(limiter.pending, 0);
 }
@@ -1362,7 +1436,9 @@ module.exports = [
   testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities,
   testImageToolReportsTaskLimitAndStopsBeforeExceedingIt,
   testImageLimitReturnsToModelInsteadOfFailingAgentJob,
+  testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests,
   testImageToolRunsGenerationConcurrentlyUpToDefaultFour,
+  testImageToolRunsEditVariantsConcurrentlyUpToDefaultFour,
   testImageToolConcurrentFailureCancelsSiblingsWithoutPartialCommit,
   testImageMimeDetectionUsesMagicBytesAndRejectsInvalidOrGuessedInput,
 ];

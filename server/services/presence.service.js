@@ -48,8 +48,21 @@ function principalKeyFromPrincipal(principal) {
   return key ? key.toString('base64url') : null;
 }
 
+function presenceIdentity(clientId, principalKey) {
+  const id = normalizePresenceClientId(clientId);
+  if (!id) return '';
+  const principal = normalizePrincipalKey(principalKey);
+  return principal || `anon:${id}`;
+}
+
+function presenceSessionKey(clientId, principalKey) {
+  const id = normalizePresenceClientId(clientId);
+  if (!id) return '';
+  return `${presenceIdentity(id, principalKey)}\u0000${id}`;
+}
+
 function createPresenceService({ ttlMs = PRESENCE_TTL_MS, now = Date.now } = {}) {
-  const sessions = new Map(); // clientId -> { res, lastSeen, principalKey }
+  const sessions = new Map(); // sessionKey -> { res, lastSeen, clientId, principalKey, identity }
 
   // Counts distinct online identities. A session's identity is its principal
   // key when present (browser tabs collapse to one device) and falls back to
@@ -57,9 +70,9 @@ function createPresenceService({ ttlMs = PRESENCE_TTL_MS, now = Date.now } = {})
   // silently dropped.
   function count() {
     const identities = new Set();
-    for (const [clientId, session] of sessions) {
+    for (const session of sessions.values()) {
       if (!session?.res) continue;
-      identities.add(session.principalKey || clientId);
+      identities.add(session.identity || session.principalKey || session.clientId);
     }
     return identities.size;
   }
@@ -75,9 +88,9 @@ function createPresenceService({ ttlMs = PRESENCE_TTL_MS, now = Date.now } = {})
   function broadcast(payload) {
     const frame = `event: presence\ndata: ${JSON.stringify(payload)}\n\n`;
     let delivered = 0;
-    for (const [clientId, session] of sessions) {
+    for (const [sessionKey, session] of sessions) {
       if (!session?.res) {
-        sessions.delete(clientId);
+        sessions.delete(sessionKey);
         continue;
       }
       try {
@@ -85,7 +98,7 @@ function createPresenceService({ ttlMs = PRESENCE_TTL_MS, now = Date.now } = {})
         session.res.flushHeaders?.();
         delivered += 1;
       } catch {
-        sessions.delete(clientId);
+        sessions.delete(sessionKey);
         try { session.res.end(); } catch {}
       }
     }
@@ -103,50 +116,63 @@ function createPresenceService({ ttlMs = PRESENCE_TTL_MS, now = Date.now } = {})
   function join(clientId, res, principalKey) {
     const id = normalizeClientId(clientId);
     if (!id || !res) return null;
-    const key = normalizePrincipalKey(principalKey) || id;
+    const principal = normalizePrincipalKey(principalKey) || '';
+    const identity = presenceIdentity(id, principal);
+    const sessionKey = presenceSessionKey(id, principal);
     const previous = count();
-    const existing = sessions.get(id);
+    const existing = sessions.get(sessionKey);
     if (existing) {
-      // A tab reconnecting after a network blip: retire the stale connection so
-      // the slot is reused instead of being double counted.
-      sessions.delete(id);
+      // A tab reconnecting under the same owner retires only its own stale
+      // connection. Another principal using the same clientId owns a separate key.
+      sessions.delete(sessionKey);
       try { existing.res?.end(); } catch {}
     }
-    sessions.set(id, { res, lastSeen: now(), principalKey: key });
+    sessions.set(sessionKey, { res, lastSeen: now(), clientId: id, principalKey: principal, identity });
     broadcastCount(previous);
     return { joined: !existing, count: count() };
   }
 
-  function touch(clientId) {
-    const id = normalizeClientId(clientId);
-    if (!id) return false;
-    const session = sessions.get(id);
+  function touch(clientId, principalKey, res = null) {
+    const sessionKey = presenceSessionKey(clientId, principalKey);
+    if (!sessionKey) return false;
+    const session = sessions.get(sessionKey);
     if (!session) return false;
+    if (res && session.res !== res) return false;
     session.lastSeen = now();
     return true;
   }
 
-  function leave(clientId, res) {
+  function leave(clientId, res, principalKey = null) {
     const id = normalizeClientId(clientId);
     if (!id) return false;
-    const session = sessions.get(id);
+    let sessionKey = '';
+    if (principalKey !== null && principalKey !== undefined) {
+      sessionKey = presenceSessionKey(id, principalKey);
+    } else if (res) {
+      for (const [key, session] of sessions) {
+        if (session.clientId === id && session.res === res) {
+          sessionKey = key;
+          break;
+        }
+      }
+    } else {
+      const matches = [...sessions].filter(([, session]) => session.clientId === id);
+      if (matches.length === 1) sessionKey = matches[0][0];
+    }
+    const session = sessionKey ? sessions.get(sessionKey) : null;
     if (!session) return false;
-    // A stale connection that has already been replaced by a reconnect must not
-    // remove the replacement session: only the exact response that owns the
-    // current slot may leave it. Production callers always pass the response
-    // created by their own join.
     if (res && session.res !== res) return false;
     const previous = count();
-    sessions.delete(id);
+    sessions.delete(sessionKey);
     broadcastCount(previous);
     return true;
   }
 
   function sweep(nowMs = now()) {
     let removed = 0;
-    for (const [clientId, session] of sessions) {
+    for (const [sessionKey, session] of sessions) {
       if (!session || nowMs - Number(session.lastSeen || 0) > ttlMs) {
-        sessions.delete(clientId);
+        sessions.delete(sessionKey);
         try { session?.res?.end(); } catch {}
         removed += 1;
       }
@@ -186,6 +212,8 @@ module.exports = {
   normalizePresenceClientId,
   normalizePrincipalKey,
   principalKeyFromPrincipal,
+  presenceIdentity,
+  presenceSessionKey,
   PRESENCE_TTL_MS,
   PRESENCE_SWEEP_INTERVAL_MS,
   PRESENCE_KEEPALIVE_INTERVAL_MS,

@@ -60,12 +60,13 @@
     }
   }
 
-  async function sendHeartbeat({ clientId, fetchImpl = defaultFetch() } = {}) {
+  async function sendHeartbeat({ clientId, fetchImpl = defaultFetch(), signal } = {}) {
     try {
       const response = await fetchImpl('/api/presence/heartbeat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clientId }),
+        ...(signal ? { signal } : {}),
       });
       return response.ok;
     } catch {
@@ -106,7 +107,7 @@
       if (stopped) return;
       reconnects += 1;
       const url = `/api/presence/stream?clientId=${encodeURIComponent(id)}`;
-      fetchImpl(url, { headers: { Accept: 'text/event-stream' } })
+      fetchImpl(url, { headers: { Accept: 'text/event-stream' }, ...(signal ? { signal } : {}) })
         .then(response => {
           if (stopped) return;
           if (!response.ok || !response.body) return scheduleReconnect();
@@ -149,7 +150,7 @@
     };
 
     heartbeatTimer = setInterval(() => {
-      sendHeartbeat({ clientId: id, fetchImpl });
+      sendHeartbeat({ clientId: id, fetchImpl, signal });
     }, HEARTBEAT_INTERVAL_MS);
     heartbeatTimer.unref?.();
 

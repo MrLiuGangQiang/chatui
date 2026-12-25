@@ -3,31 +3,7 @@
 const assert = require('assert');
 const { bindJobOwnerScope, jobOwnerScopeFromJob } = require('../../server/security/job-ownership');
 const { createRedisJobStateService } = require('../../server/jobs/redis-state');
-
-function makeRedis() {
-  const strings = new Map();
-  const ttls = new Map();
-  const events = [];
-  return {
-    status: 'ready',
-    strings,
-    ttls,
-    events,
-    async set(key, value, mode, ttl) {
-      assert.strictEqual(mode, 'PX');
-      strings.set(key, value);
-      ttls.set(key, ttl);
-      return 'OK';
-    },
-    async get(key) { return strings.get(key) || null; },
-    async del(key) { return strings.delete(key) ? 1 : 0; },
-    async xadd(_stream, _maxLenMode, _maxLen, _star, _trimMarker, field, value) {
-      assert.strictEqual(field, 'payload');
-      events.push(JSON.parse(value));
-      return `${events.length}-0`;
-    },
-  };
-}
+const { makeRedisJobStateFake } = require('../helpers/redis-job-state-fake');
 
 function sampleJob(ownerScope, overrides = {}) {
   const job = {
@@ -51,7 +27,7 @@ function sampleJob(ownerScope, overrides = {}) {
 }
 
 async function testRedisJobStatePersistsOnlySharedPublicSnapshot() {
-  const redis = makeRedis();
+  const redis = makeRedisJobStateFake();
   const service = createRedisJobStateService({ client: redis, instanceId: 'instance-a' });
   const ownerScope = Buffer.alloc(32, 1).toString('base64url');
   const job = sampleJob(ownerScope);
@@ -67,7 +43,7 @@ async function testRedisJobStatePersistsOnlySharedPublicSnapshot() {
 }
 
 async function testRedisJobStateLoadHydratesStableOwnedObject() {
-  const redis = makeRedis();
+  const redis = makeRedisJobStateFake();
   const service = createRedisJobStateService({ client: redis });
   const ownerScope = Buffer.alloc(32, 2).toString('base64url');
   const job = sampleJob(ownerScope);
@@ -84,7 +60,7 @@ async function testRedisJobStateLoadHydratesStableOwnedObject() {
 
 async function testExpiredRunningLeaseBecomesTerminalInterruption() {
   let current = 10000;
-  const redis = makeRedis();
+  const redis = makeRedisJobStateFake();
   const service = createRedisJobStateService({
     client: redis,
     instanceId: 'instance-a',
@@ -111,7 +87,7 @@ async function testExpiredRunningLeaseBecomesTerminalInterruption() {
 }
 
 async function testRedisJobStreamDispatchIgnoresOriginAndUpdatesRemoteInstance() {
-  const redis = makeRedis();
+  const redis = makeRedisJobStateFake();
   const updates = [];
   const service = createRedisJobStateService({
     client: redis,
@@ -143,7 +119,7 @@ async function testSnapshotKeepsNullableMetricsNull() {
 }
 
 async function testRemoteSnapshotCacheIsBounded() {
-  const redis = makeRedis();
+  const redis = makeRedisJobStateFake();
   const service = createRedisJobStateService({ client: redis, snapshotCacheMaxEntries: 1 });
   const ownerScope = Buffer.alloc(32, 5).toString('base64url');
   const first = sampleJob(ownerScope, { id: 'chatjob-cache-first-12345678' });
@@ -160,7 +136,7 @@ async function testRemoteSnapshotCacheIsBounded() {
 }
 
 async function testRedisJobRemoveDeletesSnapshotAndPublishesDeletion() {
-  const redis = makeRedis();
+  const redis = makeRedisJobStateFake();
   const service = createRedisJobStateService({ client: redis });
   const ownerScope = Buffer.alloc(32, 4).toString('base64url');
   const job = sampleJob(ownerScope, { id: 'agentjob-remove-12345678', kind: 'agent' });
@@ -168,6 +144,97 @@ async function testRedisJobRemoveDeletesSnapshotAndPublishesDeletion() {
   assert.strictEqual(await service.remove('agent', job.id), true);
   assert.strictEqual(redis.strings.size, 0);
   assert.strictEqual(redis.events.at(-1).deleted, true);
+}
+
+async function testRedisJobStateRejectsStaleRunnerAfterLeaseTakeover() {
+  const redis = makeRedisJobStateFake();
+  const ownerScope = Buffer.alloc(32, 8).toString('base64url');
+  const job = sampleJob(ownerScope, { id: 'chatjob-lease-takeover-12345678' });
+  const serviceA = createRedisJobStateService({ client: redis, instanceId: 'instance-a' });
+  const serviceB = createRedisJobStateService({ client: redis, instanceId: 'instance-b' });
+  await serviceA.saveNow(job, { kind: 'chat' });
+  const snapshotKey = serviceA.keyFor('chat', job.id);
+  const leaseKey = serviceA.leaseKeyFor('chat', job.id);
+  const baseline = redis.strings.get(snapshotKey);
+  redis.strings.set(leaseKey, 'instance-b');
+
+  job.data.choices[0].message.content = 'STALE_RUNNING_WRITE';
+  job.updatedAt = 9000;
+  assert.strictEqual(await serviceA.saveNow(job, { kind: 'chat' }), false,
+    'a stale runner must not overwrite a snapshot once another instance owns the lease');
+  assert.strictEqual(redis.strings.get(snapshotKey), baseline);
+  assert.strictEqual(redis.strings.get(leaseKey), 'instance-b');
+
+  job.status = 'done';
+  job.durationMs = 1;
+  assert.strictEqual(await serviceA.saveNow(job, { kind: 'chat' }), false,
+    'a stale runner must not finalize a job owned by another instance');
+  assert.strictEqual(redis.strings.get(leaseKey), 'instance-b', 'stale finalization must not delete the new owner lease');
+  assert.strictEqual(await serviceA.remove('chat', job.id), false,
+    'a stale instance must not delete a job leased by another instance');
+  assert.strictEqual(redis.strings.get(snapshotKey), baseline);
+  await serviceA.stop();
+  await serviceB.stop();
+}
+
+async function testRedisJobStateDoesNotReacquireOwnedSnapshotAfterLeaseExpiry() {
+  let current = 10000;
+  const redis = makeRedisJobStateFake();
+  const ownerScope = Buffer.alloc(32, 9).toString('base64url');
+  const job = sampleJob(ownerScope, { id: 'chatjob-lease-expired-12345678' });
+  const serviceA = createRedisJobStateService({
+    client: redis,
+    instanceId: 'instance-a',
+    now: () => current,
+    leaseMs: 60000,
+    leaseHeartbeatMs: 5000,
+  });
+  const serviceB = createRedisJobStateService({
+    client: redis,
+    instanceId: 'instance-b',
+    now: () => current,
+    leaseMs: 60000,
+    leaseHeartbeatMs: 5000,
+  });
+  await serviceA.saveNow(job, { kind: 'chat' });
+  const snapshotKey = serviceA.keyFor('chat', job.id);
+  const leaseKey = serviceA.leaseKeyFor('chat', job.id);
+  const baseline = redis.strings.get(snapshotKey);
+  await redis.del(leaseKey);
+
+  current += 1000;
+  job.data.choices[0].message.content = 'RESURRECTED';
+  assert.strictEqual(await serviceA.saveNow(job, { kind: 'chat' }), false,
+    'an expired owner must not silently reacquire an existing running snapshot');
+  assert.strictEqual(await serviceB.saveNow(job, { kind: 'chat' }), false,
+    'another instance must not take over an existing running snapshot without an explicit recovery path');
+  assert.strictEqual(redis.strings.get(snapshotKey), baseline);
+  assert.strictEqual(redis.strings.has(leaseKey), false);
+  const interrupted = await serviceA.load('chat', job.id);
+  assert.strictEqual(interrupted.status, 'error');
+  assert.strictEqual(interrupted.errorCode, 'JOB_INTERRUPTED_BY_RESTART');
+  await serviceA.stop();
+  await serviceB.stop();
+}
+
+async function testRedisJobStateAllowsOwnerToFinalizeIdempotently() {
+  const redis = makeRedisJobStateFake();
+  const ownerScope = Buffer.alloc(32, 10).toString('base64url');
+  const job = sampleJob(ownerScope, { id: 'chatjob-lease-terminal-12345678' });
+  const service = createRedisJobStateService({ client: redis, instanceId: 'instance-a' });
+  await service.saveNow(job, { kind: 'chat' });
+  job.status = 'done';
+  job.durationMs = 7;
+  job.updatedAt = 3000;
+  assert.strictEqual(await service.saveNow(job, { kind: 'chat' }), true);
+  assert.strictEqual(redis.strings.has(service.leaseKeyFor('chat', job.id)), false);
+  job.durationMs = 8;
+  job.updatedAt = 4000;
+  assert.strictEqual(await service.saveNow(job, { kind: 'chat' }), true,
+    'the owning instance may update its own terminal snapshot without resurrecting a lease');
+  const persisted = JSON.parse(redis.strings.get(service.keyFor('chat', job.id)));
+  assert.strictEqual(persisted.status, 'done');
+  assert.strictEqual(persisted.durationMs, 8);
 }
 
 module.exports = [
@@ -178,4 +245,7 @@ module.exports = [
   testSnapshotKeepsNullableMetricsNull,
   testRemoteSnapshotCacheIsBounded,
   testRedisJobRemoveDeletesSnapshotAndPublishesDeletion,
+  testRedisJobStateRejectsStaleRunnerAfterLeaseTakeover,
+  testRedisJobStateDoesNotReacquireOwnedSnapshotAfterLeaseExpiry,
+  testRedisJobStateAllowsOwnerToFinalizeIdempotently,
 ];

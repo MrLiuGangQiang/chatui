@@ -84,7 +84,7 @@ async function testUsageAccessValidatorRejectsInvalidInputsAndCachesValidatedPai
 }
 
 async function testUsageAccessValidatorMapsUpstreamDenialModelMismatchAndOutage() {
-  const denied = createUsageAccessValidator({ fetchImpl: async () => ({ ok: false }) });
+  const denied = createUsageAccessValidator({ fetchImpl: async () => ({ ok: false, status: 401 }) });
   assert.deepStrictEqual(await denied.validate('sk-bad', 'gpt-5'), {
     ok: false, statusCode: 403, code: 'INVALID_API_KEY', message: 'API Key 无效，统计和反馈暂不可用',
   });
@@ -92,6 +92,10 @@ async function testUsageAccessValidatorMapsUpstreamDenialModelMismatchAndOutage(
   assert.deepStrictEqual(await mismatch.validate('sk-test', 'gpt-5'), {
     ok: false, statusCode: 400, code: 'MODEL_NOT_CONFIGURED', message: '当前聊天模型未正确配置，统计和反馈暂不可用',
   });
+  const badRequest = createUsageAccessValidator({ fetchImpl: async () => ({ ok: false, status: 400 }) });
+  assert.deepStrictEqual(await badRequest.validate('sk-test', 'gpt-5'), {
+    ok: false, statusCode: 503, code: 'MODEL_VALIDATION_UNAVAILABLE', message: '无法验证 API Key 和模型配置，统计和反馈暂不可用',
+  }, 'an upstream 400 must remain retryable rather than accusing the user key');
   const outage = createUsageAccessValidator({ fetchImpl: async () => { throw new Error('offline'); } });
   assert.deepStrictEqual(await outage.validate('sk-test', 'gpt-5'), {
     ok: false, statusCode: 503, code: 'MODEL_VALIDATION_UNAVAILABLE', message: '无法验证 API Key 和模型配置，统计和反馈暂不可用',
@@ -113,7 +117,7 @@ async function testUsageAccessValidatorValidatesBearerWithoutModelAndCachesModel
   assert.deepStrictEqual(await validator.validateKey(' sk-test '), { ok: true, models: ['gpt-5', 'flux-1'] });
   assert.strictEqual(calls, 1, 'key-only MCP authentication must be cached without requiring a model');
 
-  const denied = createUsageAccessValidator({ fetchImpl: async () => ({ ok: false }) });
+  const denied = createUsageAccessValidator({ fetchImpl: async () => ({ ok: false, status: 401 }) });
   assert.deepStrictEqual(await denied.validateKey('sk-denied'), {
     ok: false, statusCode: 403, code: 'INVALID_API_KEY', message: 'API Key 无效，统计和反馈暂不可用',
   });

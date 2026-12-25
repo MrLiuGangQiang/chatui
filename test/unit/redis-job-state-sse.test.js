@@ -3,19 +3,9 @@
 const assert = require('assert');
 const { createJobEvents } = require('../../server/jobs/events');
 const { createRedisJobStateService } = require('../../server/jobs/redis-state');
+const { makeRedisJobStateFake } = require('../helpers/redis-job-state-fake');
 const { bindJobOwner } = require('../../server/security/job-ownership');
 const { createRequestPrincipalService } = require('../../server/security/request-principal');
-
-function makeRedis() {
-  const strings = new Map();
-  return {
-    status: 'ready',
-    async set(key, value) { strings.set(key, value); return 'OK'; },
-    async get(key) { return strings.get(key) || null; },
-    async del(key) { return strings.delete(key) ? 1 : 0; },
-    async xadd() { return '1-0'; },
-  };
-}
 
 function createSseResponse() {
   return {
@@ -45,7 +35,7 @@ function makeRequest(url, principal) {
 }
 
 async function testRedisStreamUpdateReachesSseSubscriberOnAnotherInstance() {
-  const redis = makeRedis();
+  const redis = makeRedisJobStateFake();
   const principal = createRequestPrincipalService({ secret: 's'.repeat(32) }).resolveRequest({ headers: {} }).principal;
   const job = {
     id: 'chatjob-cross-sse-12345678',

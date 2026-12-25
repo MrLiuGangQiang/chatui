@@ -51,6 +51,7 @@ function createPresenceRoutes({ presence, sendJson, sendMethodNotAllowed }) {
       return sendJson(res, 400, { error: { message: 'Valid clientId query parameter is required' } }, { 'Access-Control-Allow-Origin': '*' });
     }
 
+    const principalKey = principalKeyFromPrincipal(req?.authPrincipal);
     let initialSnapshot;
     try {
       initialSnapshot = await service.snapshot();
@@ -64,7 +65,7 @@ function createPresenceRoutes({ presence, sendJson, sendMethodNotAllowed }) {
 
     let joined;
     try {
-      joined = await service.join(normalized, res, principalKeyFromPrincipal(req?.authPrincipal));
+      joined = await service.join(normalized, res, principalKey);
     } catch {
       try { res.end(); } catch {}
       return;
@@ -80,6 +81,9 @@ function createPresenceRoutes({ presence, sendJson, sendMethodNotAllowed }) {
       try {
         res.write(': keepalive\n\n');
         res.flushHeaders?.();
+        if (typeof service.touch === 'function') {
+          Promise.resolve(service.touch(normalized, principalKey, res)).catch(() => {});
+        }
       } catch {}
     }, PRESENCE_KEEPALIVE_INTERVAL_MS);
     keepAlive.unref?.();

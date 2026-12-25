@@ -35,10 +35,10 @@ function modelsFromPayload(payload) {
 
 function upstreamValidationFailure(response) {
   const status = Number(response?.status);
-  // Only an authentication rejection proves that the key is invalid. A
-  // reverse proxy, rate limit, or upstream outage must remain retryable and
-  // must not be presented to MCP clients as a bad user key.
-  if (!Number.isFinite(status) || status === 400 || status === 401 || status === 403) {
+  // Only an authentication rejection proves that the key is invalid. Bad
+  // requests, reverse proxies, rate limits, and upstream outages must remain
+  // retryable and must not be presented to MCP clients as a bad user key.
+  if (status === 401 || status === 403) {
     return { ok: false, statusCode: 403, code: 'INVALID_API_KEY', message: 'API Key 无效，统计和反馈暂不可用' };
   }
   return { ok: false, statusCode: 503, code: 'MODEL_VALIDATION_UNAVAILABLE', message: '无法验证 API Key 和模型配置，统计和反馈暂不可用' };

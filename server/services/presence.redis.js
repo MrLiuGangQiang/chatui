@@ -4,27 +4,65 @@
 //
 // The global online set lives in a Redis sorted set keyed by the principal
 // owner key (one slot per browser/device, not per tab): score is the last-seen
-// timestamp. Each process still keeps a local Map<clientId, {res,
-// principalKey, lastSeen}> because an SSE response object belongs to one Node
-// process only; Redis stores "who is online globally (deduplicated by
-// device)", while the local map stores "which sockets this process must write
-// to" and "which principals this process still holds".
-//
-// Cross-instance deduplication requires all instances to share
-// CHATUI_PRINCIPAL_SECRET so the same browser resolves to the same principal
-// key on every instance. A heartbeat may arrive on a different instance than
-// the SSE owner; the shared sorted set is what keeps the device alive
-// globally.
-//
-// Count changes are fanned out through Redis pub/sub so a join/leave/sweep on
-// one instance refreshes SSE subscribers on every other instance. The wire
-// contract (GET /api/presence, GET /api/presence/stream, POST
-// /api/presence/heartbeat) is unchanged.
+// timestamp. Each local SSE connection also owns a unique slot in a per-owner
+// hash, so one instance can release only its own connection without deleting a
+// principal that is still active on another instance. Stale slots expire with
+// the same TTL as the global member and are pruned atomically on leave/sweep.
 
-const { normalizePresenceClientId, normalizePrincipalKey, PRESENCE_TTL_MS } = require('./presence.service');
+const {
+  normalizePresenceClientId,
+  presenceIdentity,
+  presenceSessionKey,
+  PRESENCE_TTL_MS,
+} = require('./presence.service');
 
 const DEFAULT_REDIS_KEY = 'chatui:presence:clients';
 const DEFAULT_REDIS_CHANNEL = 'chatui:presence:events';
+
+const JOIN_SCRIPT = `
+-- PRESENCE_JOIN
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[3])
+if ARGV[5] ~= '' then redis.call('HDEL', KEYS[2], ARGV[5]) end
+redis.call('HSET', KEYS[2], ARGV[4], ARGV[1])
+redis.call('PEXPIRE', KEYS[2], ARGV[2])
+return 1
+`;
+
+const TOUCH_LOCAL_SCRIPT = `
+-- PRESENCE_TOUCH_LOCAL
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[3])
+redis.call('HSET', KEYS[2], ARGV[4], ARGV[1])
+redis.call('PEXPIRE', KEYS[2], ARGV[2])
+return 1
+`;
+
+const TOUCH_REMOTE_SCRIPT = `
+-- PRESENCE_TOUCH_REMOTE
+return redis.call('ZADD', KEYS[1], 'XX', ARGV[1], ARGV[2])
+`;
+
+const LEAVE_SCRIPT = `
+-- PRESENCE_LEAVE
+redis.call('HDEL', KEYS[2], ARGV[5])
+local entries = redis.call('HGETALL', KEYS[2])
+local fresh = 0
+for index = 1, #entries, 2 do
+  local slot = entries[index]
+  local lastSeen = tonumber(entries[index + 1]) or 0
+  if lastSeen <= tonumber(ARGV[3]) then
+    redis.call('HDEL', KEYS[2], slot)
+  else
+    fresh = fresh + 1
+  end
+end
+if fresh == 0 then
+  redis.call('DEL', KEYS[2])
+  redis.call('ZREM', KEYS[1], ARGV[4])
+  return 0
+end
+redis.call('PEXPIRE', KEYS[2], ARGV[2])
+return 1
+`;
 
 let presenceInstanceCounter = 0;
 function makePresenceInstanceId() {
@@ -40,9 +78,9 @@ function framePresence(payload) {
 function broadcastToLocal(sessions, payload) {
   const frame = framePresence(payload);
   let delivered = 0;
-  for (const [clientId, session] of sessions) {
+  for (const [sessionKey, session] of sessions) {
     if (!session?.res) {
-      sessions.delete(clientId);
+      sessions.delete(sessionKey);
       continue;
     }
     try {
@@ -50,7 +88,7 @@ function broadcastToLocal(sessions, payload) {
       session.res.flushHeaders?.();
       delivered += 1;
     } catch {
-      sessions.delete(clientId);
+      sessions.delete(sessionKey);
       try { session.res.end(); } catch {}
     }
   }
@@ -67,23 +105,41 @@ function createRedisPresenceService({
   instanceId = makePresenceInstanceId(),
 } = {}) {
   if (!redis) throw new TypeError('createRedisPresenceService requires a redis client');
-  const local = new Map(); // clientId -> { res, principalKey, lastSeen }
+  const local = new Map(); // sessionKey -> { res, clientId, identity, lastSeen, slotId }
+  const boundedTtlMs = Math.max(1, Number(ttlMs) || PRESENCE_TTL_MS);
+  const slotTtlMs = Math.max(1000, boundedTtlMs * 2);
+  let slotSequence = 0;
 
   function normalizeClientId(value) {
     return normalizePresenceClientId(value);
   }
 
-  // The global slot identity: principal key when the request carried a
-  // principal cookie, otherwise the clientId (anonymous/non-browser clients).
-  function globalMember(clientId, principalKey) {
-    return normalizePrincipalKey(principalKey) || clientId;
+  function slotKeyFor(member) {
+    return `${key}:slots:${member}`;
   }
 
-  function hasLocalPrincipal(principal) {
-    for (const session of local.values()) {
-      if (session.principalKey === principal) return true;
+  function nextSlotId() {
+    slotSequence += 1;
+    return `${instanceId}:${slotSequence}`;
+  }
+
+  function findLocalSession(clientId, res = null, principalKey = null) {
+    const id = normalizeClientId(clientId);
+    if (!id) return null;
+    if (principalKey !== null && principalKey !== undefined) {
+      const sessionKey = presenceSessionKey(id, principalKey);
+      const session = local.get(sessionKey);
+      if (!session || (res && session.res !== res)) return null;
+      return { sessionKey, session };
     }
-    return false;
+    if (res) {
+      for (const [sessionKey, session] of local) {
+        if (session.clientId === id && session.res === res) return { sessionKey, session };
+      }
+      return null;
+    }
+    const matches = [...local].filter(([, session]) => session.clientId === id);
+    return matches.length === 1 ? { sessionKey: matches[0][0], session: matches[0][1] } : null;
   }
 
   async function count() {
@@ -117,24 +173,33 @@ function createRedisPresenceService({
   async function join(clientId, res, principalKey) {
     const id = normalizeClientId(clientId);
     if (!id || !res) return null;
-    const member = globalMember(id, principalKey);
-    const existing = local.get(id);
-    const previousPrincipal = existing?.principalKey;
+    const member = presenceIdentity(id, principalKey);
+    const sessionKey = presenceSessionKey(id, principalKey);
+    if (!member || !sessionKey) return null;
+    const existing = local.get(sessionKey);
+    const previousSlotId = existing?.slotId || '';
     if (existing) {
-      local.delete(id);
+      local.delete(sessionKey);
       try { existing.res?.end(); } catch {}
     }
-    local.set(id, { res, principalKey: member, lastSeen: now() });
+    const slotId = nextSlotId();
+    const lastSeen = now();
+    local.set(sessionKey, { res, clientId: id, identity: member, lastSeen, slotId });
     const previous = await count();
     try {
-      await redis.zadd(key, now(), member);
-      // A reconnect with a rotated principal must not leave the old device
-      // slot behind once this process no longer holds it.
-      if (previousPrincipal && previousPrincipal !== member && !hasLocalPrincipal(previousPrincipal)) {
-        await redis.zrem(key, previousPrincipal);
-      }
+      await redis.eval(
+        JOIN_SCRIPT,
+        2,
+        key,
+        slotKeyFor(member),
+        String(lastSeen),
+        String(slotTtlMs),
+        member,
+        slotId,
+        previousSlotId,
+      );
     } catch (error) {
-      local.delete(id);
+      local.delete(sessionKey);
       throw error;
     }
     const current = await count();
@@ -142,74 +207,132 @@ function createRedisPresenceService({
     return { joined: !existing, count: current };
   }
 
-  async function touch(clientId, principalKey) {
+  async function touch(clientId, principalKey, res = null) {
     const id = normalizeClientId(clientId);
     if (!id) return false;
-    const member = globalMember(id, principalKey);
+    const member = presenceIdentity(id, principalKey);
+    const sessionKey = presenceSessionKey(id, principalKey);
+    if (!member || !sessionKey) return false;
     const nowMs = now();
-    const session = local.get(id);
-    if (session) session.lastSeen = nowMs;
-    // A heartbeat may arrive on a different instance than the SSE owner; the
-    // shared sorted set is what keeps the client alive globally.
-    await redis.zadd(key, nowMs, member);
-    return true;
+    const session = local.get(sessionKey);
+    if (res) {
+      if (!session || session.res !== res) return false;
+      session.lastSeen = nowMs;
+      return Number(await redis.eval(
+        TOUCH_LOCAL_SCRIPT,
+        2,
+        key,
+        slotKeyFor(member),
+        String(nowMs),
+        String(slotTtlMs),
+        member,
+        session.slotId,
+      )) > 0;
+    }
+    if (session) {
+      session.lastSeen = nowMs;
+      return Number(await redis.eval(
+        TOUCH_LOCAL_SCRIPT,
+        2,
+        key,
+        slotKeyFor(member),
+        String(nowMs),
+        String(slotTtlMs),
+        member,
+        session.slotId,
+      )) > 0;
+    }
+    // A heartbeat may arrive on another instance. ZADD XX only refreshes an
+    // already-online owner and can never create a phantom presence slot.
+    return Number(await redis.eval(
+      TOUCH_REMOTE_SCRIPT,
+      1,
+      key,
+      String(nowMs),
+      member,
+    )) > 0;
   }
 
-  async function leave(clientId, res) {
-    const id = normalizeClientId(clientId);
-    if (!id) return false;
-    const session = local.get(id);
-    if (!session) return false;
-    if (res && session.res !== res) return false;
-    local.delete(id);
+  async function leave(clientId, res = null, principalKey = null) {
+    const found = findLocalSession(clientId, res, principalKey);
+    if (!found) return false;
+    local.delete(found.sessionKey);
+    const session = found.session;
     const previous = await count();
-    // Only the last connection of a principal may release its global slot.
-    // Other instances keep the slot alive through their own tabs' heartbeats.
-    if (!hasLocalPrincipal(session.principalKey)) {
-      try { await redis.zrem(key, session.principalKey); } catch {}
-    }
+    const nowMs = now();
+    try {
+      await redis.eval(
+        LEAVE_SCRIPT,
+        2,
+        key,
+        slotKeyFor(session.identity),
+        String(nowMs),
+        String(slotTtlMs),
+        String(nowMs - boundedTtlMs),
+        session.identity,
+        session.slotId,
+      );
+    } catch {}
     const current = await count();
     if (current !== previous) await publishCount();
     return true;
   }
 
   async function sweep(nowMs = now()) {
-    const threshold = nowMs - ttlMs;
+    const cutoff = nowMs - boundedTtlMs;
+    const previous = await count();
     let removed = 0;
     try {
-      removed = Number(await redis.zremrangebyscore(key, '-inf', threshold)) || 0;
+      removed = Number(await redis.zremrangebyscore(key, '-inf', cutoff)) || 0;
     } catch {}
-    // Local backstop: evict sockets whose own lastSeen exceeded TTL and drop
-    // their principal slot when this process no longer holds it. A global slot
-    // may be briefly absent while another instance's tab still refreshes it,
-    // so local sockets are never ended just because their member is missing.
-    const ids = [...local.keys()];
-    for (const id of ids) {
-      const session = local.get(id);
-      if (!session || nowMs - Number(session.lastSeen || 0) > ttlMs) {
-        local.delete(id);
-        if (session && !hasLocalPrincipal(session.principalKey)) {
-          try { await redis.zrem(key, session.principalKey); } catch {}
-        }
-        try { session?.res?.end(); } catch {}
-      }
+    for (const [sessionKey, session] of [...local]) {
+      if (!session || nowMs - Number(session.lastSeen || 0) <= boundedTtlMs) continue;
+      local.delete(sessionKey);
+      try {
+        await redis.eval(
+          LEAVE_SCRIPT,
+          2,
+          key,
+          slotKeyFor(session.identity),
+          String(nowMs),
+          String(slotTtlMs),
+          String(cutoff),
+          session.identity,
+          session.slotId,
+        );
+      } catch {}
+      try { session.res?.end(); } catch {}
     }
-    if (removed > 0) await publishCount();
+    const current = await count();
+    if (current !== previous) await publishCount();
     return removed;
   }
 
   async function closeAll() {
-    const principals = new Set();
+    const sessions = [...local.values()];
     const closed = local.size;
-    for (const session of local.values()) {
-      try { session?.res?.end(); } catch {}
-      if (session?.principalKey) principals.add(session.principalKey);
-    }
     local.clear();
-    if (principals.size) {
-      try { await redis.zrem(key, ...principals); } catch {}
-      try { await publishCount(); } catch {}
+    const previous = await count();
+    const nowMs = now();
+    const cutoff = nowMs - boundedTtlMs;
+    for (const session of sessions) {
+      try { session?.res?.end(); } catch {}
+      try {
+        await redis.eval(
+          LEAVE_SCRIPT,
+          2,
+          key,
+          slotKeyFor(session.identity),
+          String(nowMs),
+          String(slotTtlMs),
+          String(cutoff),
+          session.identity,
+          session.slotId,
+        );
+      } catch {}
     }
+    const current = await count();
+    if (current !== previous) await publishCount();
     return closed;
   }
 

@@ -13,6 +13,58 @@ const DEFAULT_LEASE_HEARTBEAT_MS = 5 * 1000;
 const JOB_INTERRUPTED_MESSAGE = '\u4efb\u52a1\u56e0\u670d\u52a1\u91cd\u542f\u5df2\u4e2d\u65ad\uff0c\u8bf7\u91cd\u65b0\u53d1\u9001';
 const JOB_INTERRUPTED_CODE = 'JOB_INTERRUPTED_BY_RESTART';
 
+// Every write that can create or replace a job snapshot is guarded by the
+// lease in one Redis script. A stale runner therefore cannot overwrite a newer
+// snapshot, delete another instance's lease, or resurrect an orphaned job.
+const SAVE_RUNNING_SCRIPT = `
+-- JOB_SAVE_RUNNING
+local owner = redis.call('GET', KEYS[1])
+if owner then
+  if owner ~= ARGV[1] then return 0 end
+elseif redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[4])
+return 1
+`;
+
+const SAVE_TERMINAL_SCRIPT = `
+-- JOB_SAVE_TERMINAL
+local owner = redis.call('GET', KEYS[1])
+if owner then
+  if owner ~= ARGV[1] then return 0 end
+else
+  local existing = redis.call('GET', KEYS[2])
+  if existing then
+    local ok, decoded = pcall(cjson.decode, existing)
+    if not ok or type(decoded) ~= 'table' or decoded.status == 'running' or decoded.runnerInstanceId ~= ARGV[1] then
+      return 0
+    end
+  end
+end
+redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[2])
+if owner then redis.call('DEL', KEYS[1]) end
+return 1
+`;
+
+const MARK_INTERRUPTED_SCRIPT = `
+-- JOB_MARK_INTERRUPTED
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+if redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+return 1
+`;
+
+const REMOVE_JOB_SCRIPT = `
+-- JOB_REMOVE
+local owner = redis.call('GET', KEYS[1])
+if owner and owner ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[2])
+if owner then redis.call('DEL', KEYS[1]) end
+return 1
+`;
+
 function cloneJson(value) {
   if (value === undefined) return null;
   try { return JSON.parse(JSON.stringify(value)); } catch { return null; }
@@ -200,23 +252,39 @@ function createRedisJobStateService({
     try {
       const snapshot = buildJobSnapshot(job, kind || job.kind);
       const savedAt = now();
-      if (snapshot.status === 'running') {
-        snapshot.runnerInstanceId = instanceId;
-        snapshot.leaseExpiresAt = savedAt + boundedLeaseMs;
-      } else {
-        snapshot.runnerInstanceId = '';
-        snapshot.leaseExpiresAt = null;
-      }
+      snapshot.runnerInstanceId = instanceId;
+      snapshot.leaseExpiresAt = snapshot.status === 'running' ? savedAt + boundedLeaseMs : null;
       const bounded = boundedSnapshot(snapshot);
       const { snapshot: savedSnapshot, raw, dataOmitted } = bounded;
       if (!savedSnapshot.kind || !savedSnapshot.ownerScope) throw Object.assign(new Error('Job snapshot is incomplete'), { code: 'JOB_SNAPSHOT_INCOMPLETE' });
       const snapshotKey = keyFor(savedSnapshot.kind, savedSnapshot.id);
       const leaseKey = leaseKeyFor(savedSnapshot.kind, savedSnapshot.id);
-      if (savedSnapshot.status === 'running') {
-        await client.set(leaseKey, instanceId, 'PX', boundedLeaseMs);
+      const snapshotTtl = ttlFor(savedSnapshot);
+      const saved = savedSnapshot.status === 'running'
+        ? Number(await client.eval(
+          SAVE_RUNNING_SCRIPT,
+          2,
+          leaseKey,
+          snapshotKey,
+          instanceId,
+          String(boundedLeaseMs),
+          raw,
+          String(snapshotTtl),
+        ))
+        : Number(await client.eval(
+          SAVE_TERMINAL_SCRIPT,
+          2,
+          leaseKey,
+          snapshotKey,
+          instanceId,
+          String(snapshotTtl),
+          raw,
+        ));
+      if (saved !== 1) {
+        clearLeaseTimer(savedSnapshot.kind, savedSnapshot.id);
+        report('lease', Object.assign(new Error('Job lease ownership lost'), { code: 'JOB_LEASE_LOST' }));
+        return false;
       }
-      await client.set(snapshotKey, raw, 'PX', ttlFor(savedSnapshot));
-      if (savedSnapshot.status !== 'running') await client.del(leaseKey);
       if (dataOmitted && !omittedSnapshots.has(snapshotKey)) {
         omittedSnapshots.add(snapshotKey);
         report('snapshot-size', Object.assign(new Error('large job data omitted'), { code: 'JOB_SNAPSHOT_DATA_OMITTED' }));
@@ -262,7 +330,8 @@ function createRedisJobStateService({
     return true;
   }
 
-  async function markInterrupted(job, kind, snapshot) {
+  async function markInterrupted(job, kind, snapshot, expectedRaw = '') {
+    if (!expectedRaw) return false;
     const interrupted = {
       ...snapshot,
       status: 'error',
@@ -275,10 +344,24 @@ function createRedisJobStateService({
     };
     const bounded = boundedSnapshot(interrupted);
     const snapshotKey = keyFor(kind, interrupted.id);
+    const leaseKey = leaseKeyFor(kind, interrupted.id);
+    try {
+      const updated = Number(await client.eval(
+        MARK_INTERRUPTED_SCRIPT,
+        2,
+        leaseKey,
+        snapshotKey,
+        String(expectedRaw),
+        bounded.raw,
+        String(ttlFor(bounded.snapshot)),
+      ));
+      if (updated !== 1) return false;
+    } catch (error) {
+      report('interrupt', error);
+      return false;
+    }
     clearLeaseTimer(kind, interrupted.id);
     try {
-      await client.set(snapshotKey, bounded.raw, 'PX', ttlFor(bounded.snapshot));
-      await client.del(leaseKeyFor(kind, interrupted.id));
       await client.xadd(
         streamKey,
         'MAXLEN', '~', boundedStreamMaxLength,
@@ -292,10 +375,10 @@ function createRedisJobStateService({
         }),
       );
     } catch (error) {
-      report('interrupt', error);
+      report('interrupt-event', error);
     }
     mergeSnapshotIntoJob(job, interrupted);
-    return job;
+    return true;
   }
 
   async function load(kind, id) {
@@ -314,7 +397,13 @@ function createRedisJobStateService({
       if (snapshot.status === 'running') {
         const lease = await client.get(leaseKeyFor(kind, id));
         if (!lease) {
-          await markInterrupted(job, kind, snapshot);
+          const interrupted = await markInterrupted(job, kind, snapshot, String(raw));
+          if (!interrupted) {
+            const latest = await client.get(keyFor(kind, id));
+            if (latest && String(latest) !== String(raw)) {
+              try { mergeSnapshotIntoJob(job, JSON.parse(String(latest))); } catch {}
+            }
+          }
         }
       }
       return job;
@@ -326,16 +415,25 @@ function createRedisJobStateService({
 
   async function remove(kind, id) {
     if (!ready() || !kind || !id) return false;
+    const cacheKey = `${kind}:${id}`;
+    const pending = pendingSaves.get(String(id));
+    if (pending?.timer) clearTimeoutImpl(pending.timer);
+    pendingSaves.delete(String(id));
+    clearLeaseTimer(kind, id);
     try {
-      const cacheKey = `${kind}:${id}`;
+      const removed = Number(await client.eval(
+        REMOVE_JOB_SCRIPT,
+        2,
+        leaseKeyFor(kind, id),
+        keyFor(kind, id),
+        instanceId,
+      ));
+      if (removed !== 1) {
+        report('remove-lease', Object.assign(new Error('Job lease ownership lost'), { code: 'JOB_LEASE_LOST' }));
+        return false;
+      }
       snapshots.delete(cacheKey);
       omittedSnapshots.delete(keyFor(kind, id));
-      const pending = pendingSaves.get(String(id));
-      if (pending?.timer) clearTimeoutImpl(pending.timer);
-      pendingSaves.delete(String(id));
-      clearLeaseTimer(kind, id);
-      await client.del(keyFor(kind, id));
-      await client.del(leaseKeyFor(kind, id));
       await client.xadd(
         streamKey,
         'MAXLEN', '~', boundedStreamMaxLength,

@@ -3,8 +3,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { Agent } = require('undici');
-const { createPublicLookup, assertResolvedUpstreamUrl, normalizeBaseUrl, privateUpstreamAllowed } = require('../security/url-policy');
+const { assertResolvedUpstreamUrl, normalizeBaseUrl, privateUpstreamAllowed } = require('../security/url-policy');
+const { fetchWithValidatedRedirects, upstreamDispatcher } = require('../proxy/upstream-fetch');
 const pluginContract = require('../../shared/plugin-contract');
 const { AGENT_MCP_TIMEOUT_DEFAULT_MS, AGENT_MCP_TIMEOUT_MAX_MS, supportsMcpWait } = require('../../shared/agent-contract');
 const { withChatuiUserAgent } = require('../proxy/headers');
@@ -21,7 +21,6 @@ const MAX_RESULT_BYTES = 512 * 1024;
 const MAX_TOOL_CALL_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DEFAULT_ROUTING_METADATA_LOCAL_TTL_MS = 5 * 60 * 1000;
-const dispatcher = new Agent({ connect: { lookup: createPublicLookup({ allowPrivate: false }) } });
 
 function pluginError(message, code = 'PLUGIN_REQUEST_FAILED', statusCode = 502) {
   const error = new Error(message);
@@ -357,25 +356,40 @@ function tokenFingerprint(token = '') {
 }
 
 async function safeFetch(url, options = {}, fetchImpl = fetch, assertUrlImpl = assertResolvedUpstreamUrl) {
-  let current = new URL(url);
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    if (!await assertUrlImpl(current, { allowPrivate: privateUpstreamAllowed() })) {
-      throw pluginError('插件地址不允许访问，请检查插件配置', 'PLUGIN_ADDRESS_BLOCKED', 400);
-    }
-    const response = await fetchImpl(current, {
+  let response;
+  try {
+    response = await fetchWithValidatedRedirects(url, {
       ...options,
       headers: withChatuiUserAgent(options.headers),
-      redirect: 'manual',
-      dispatcher,
       signal: options.signal,
+    }, {
+      allowPrivate: privateUpstreamAllowed(),
+      maxRedirects: MAX_REDIRECTS,
+      fetchImpl,
+      assertUrlImpl,
+      crossOriginRedirect: 'reject',
+      dispatcherFor: upstreamDispatcher,
     });
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
-    const location = response.headers.get('location');
-    try { response.body?.cancel?.(); } catch {}
-    if (!location || hop === MAX_REDIRECTS) throw pluginError('插件地址重定向无效', 'PLUGIN_REDIRECT_INVALID');
-    current = new URL(location, current);
+  } catch (error) {
+    if (error?.code === 'INVALID_UPSTREAM_ADDRESS') {
+      throw pluginError('插件地址不允许访问，请检查插件配置', 'PLUGIN_ADDRESS_BLOCKED', 400);
+    }
+    if (error?.code === 'UPSTREAM_CROSS_ORIGIN_REDIRECT') {
+      throw pluginError('插件重定向到了其他来源，已拒绝携带凭据', 'PLUGIN_CROSS_ORIGIN_REDIRECT', 400);
+    }
+    if (error?.code === 'UPSTREAM_REDIRECT_DOWNGRADE' || /重定向/.test(String(error?.message || ''))) {
+      throw pluginError('插件地址重定向无效', 'PLUGIN_REDIRECT_INVALID', 400);
+    }
+    throw error;
   }
-  throw pluginError('插件地址重定向次数过多', 'PLUGIN_REDIRECT_INVALID');
+  if ([301, 302, 303, 307, 308].includes(Number(response?.status))) {
+    try {
+      const cancellation = response.body?.cancel?.();
+      if (cancellation && typeof cancellation.catch === 'function') cancellation.catch(() => {});
+    } catch {}
+    throw pluginError('插件地址重定向无效', 'PLUGIN_REDIRECT_INVALID', 400);
+  }
+  return response;
 }
 
 async function readBoundedText(response, maxBytes = MAX_RESULT_BYTES) {
@@ -1303,4 +1317,5 @@ module.exports = {
   readRawConfig,
   normalizeResult,
   normalizeClientTokens,
+  safeFetch,
 };

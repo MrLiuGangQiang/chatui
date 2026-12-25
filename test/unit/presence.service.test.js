@@ -186,18 +186,34 @@ function testDistinctPrincipalsCountSeparately() {
   assert.strictEqual(service.count(), 2, 'different browsers/devices must each count once');
 }
 
-function testPrincipalChangeOnReconnectDoesNotLeavePhantom() {
+function testDifferentPrincipalsCannotReplaceSameClientId() {
   const service = createPresenceService();
-  const writes = [];
-  const first = makeResponse(writes);
-  const replacement = makeResponse(writes);
+  let firstEnded = 0;
+  const first = {
+    write() { return true; },
+    flushHeaders() {},
+    end() { firstEnded += 1; },
+  };
+  const second = makeResponse();
   service.join('pres-client-aaa', first, 'principal-old');
-  assert.strictEqual(service.count(), 1);
-  // A rotated principal cookie on reconnect replaces the identity; the old
-  // device must not linger once no connection holds it.
-  service.join('pres-client-aaa', replacement, 'principal-new');
-  assert.strictEqual(service.count(), 1, 'reconnect with a rotated principal must not double count');
-  service.leave('pres-client-aaa', replacement);
+  service.join('pres-client-aaa', second, 'principal-new');
+  assert.strictEqual(service.count(), 2, 'different principals using the same clientId must coexist');
+  assert.strictEqual(firstEnded, 0, 'one principal must not be able to end another principal connection');
+  assert.strictEqual(service.leave('pres-client-aaa', second), true);
+  assert.strictEqual(service.count(), 1, 'closing one principal must not release the other principal');
+}
+
+function testHeartbeatCannotRefreshAnotherPrincipalSession() {
+  let now = 1000;
+  const service = createPresenceService({ ttlMs: 500, now: () => now });
+  service.join('pres-client-aaa', makeResponse(), 'principal-a');
+  now += 400;
+  assert.strictEqual(service.touch('pres-client-aaa', 'principal-b'), false,
+    'a heartbeat from another principal must not match or refresh the victim session');
+  assert.strictEqual(service.touch('pres-client-aaa'), false,
+    'an anonymous heartbeat must not match an authenticated session');
+  now += 200;
+  assert.strictEqual(service.sweep(), 1, 'the victim session must still expire on its own schedule');
   assert.strictEqual(service.count(), 0);
 }
 
@@ -253,7 +269,8 @@ module.exports = [
   testOldConnectionCloseMustNotRemoveReplacementSession,
   testSamePrincipalAcrossTabsCountsOnce,
   testDistinctPrincipalsCountSeparately,
-  testPrincipalChangeOnReconnectDoesNotLeavePhantom,
+  testDifferentPrincipalsCannotReplaceSameClientId,
+  testHeartbeatCannotRefreshAnotherPrincipalSession,
   testAnonymousConnectionsFallBackToClientId,
   testPrincipalKeyFromPrincipalDerivesStableKey,
   testLoadClientIdIsPerTabAndStableAcrossReloads,

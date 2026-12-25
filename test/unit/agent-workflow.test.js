@@ -5,6 +5,7 @@ const { JSDOM } = require('jsdom');
 const contract = require('../../shared/agent-contract');
 const agentWorkflow = require('../../client/app/agent-workflow');
 const formatting = require('../../client/app/formatting');
+const imageContextWorkflow = require('../../client/app/image-context-workflow');
 const reasoningWorkflow = require('../../client/app/reasoning-workflow');
 const imageResultReconciliation = require('../../client/app/image-result-reconciliation');
 const { buildAgentInput } = require('../../server/services/agent/responses-driver.service');
@@ -4035,6 +4036,84 @@ async function testResumeAgentJobRebuildsLazyResourceLoadersFromSnapshot() {
   assert.strictEqual(submitPayload.resources[0].data, restoredDataUrl);
 }
 
+async function testBuildAgentRequestLoadsInlineCurrentPhotoWhenPersistedCacheUnavailable() {
+  const dataUrl = 'data:image/jpeg;base64,QUJD';
+  const indexedRef = 'indexeddb://attachment-user-photo';
+  const session = {
+    id: 'session-current-photo',
+    messages: [{
+      id: 'u-current-photo',
+      role: 'user',
+      content: 'Inspect this photo',
+      rawText: 'Inspect this photo',
+      messageIndex: '0',
+      imageContext: JSON.stringify({
+        target: 'uploaded',
+        attachments: [{
+          id: 'att-user-photo',
+          name: 'image.jpg',
+          type: 'image/jpeg',
+          size: 3,
+          src: indexedRef,
+        }],
+      }),
+    }],
+    display: [],
+  };
+  const rawAttachment = {
+    attachmentId: 'att-user-photo',
+    name: 'image.jpg',
+    type: 'image/jpeg',
+    size: 3,
+    dataUrl,
+    previewSrc: indexedRef,
+    persistedSrc: indexedRef,
+  };
+  let prepareCalls = 0;
+  const fixture = makeFixture({
+    session,
+    deps: {
+      prepareChatAttachments: async list => {
+        prepareCalls += 1;
+        return list;
+      },
+    },
+  });
+  const persistedReads = [];
+  const unavailablePersistedRef = async ref => {
+    persistedReads.push(ref);
+    throw new Error('persisted cache is unavailable');
+  };
+  const contextWorkflow = imageContextWorkflow.createImageContextWorkflow({
+    getState: () => fixture.state,
+    getActiveSession: () => session,
+    isImageFile: item => String(item?.type || item?.file?.type || '').startsWith('image/'),
+    imageRefToFile: unavailablePersistedRef,
+    imageRefToDataUrl: unavailablePersistedRef,
+  });
+  fixture.deps.restoreImageAttachmentsFromContext = contextWorkflow.restoreImageAttachmentsFromContext;
+  fixture.deps.imageRefToDataUrl = unavailablePersistedRef;
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: 'Inspect this photo',
+    rawPromptText: 'Inspect this photo',
+    currentUserMessageIndex: 0,
+    attachments: [rawAttachment],
+  });
+
+  assert.strictEqual(prepared.request.resources.length, 1);
+  assert.strictEqual(prepared.request.resources[0].deferred, true);
+  assert.ok(!JSON.stringify(prepared.request).includes('QUJD'), 'building the request must remain metadata-only');
+  assert.strictEqual(prepareCalls, 0, 'the raw upload must not be prepared before the model requests it');
+
+  const loaded = await prepared.resourceLoaders.get(prepared.request.resources[0].id)();
+  assert.strictEqual(loaded.data, dataUrl, 'the requested current photo must load through its persisted context source');
+  assert.strictEqual(loaded.mime, 'image/jpeg');
+  assert.strictEqual(prepareCalls, 1, 'the requested current photo must be prepared exactly once when loaded');
+  assert.deepStrictEqual(persistedReads, [], 'an inline current photo must not depend on its IndexedDB copy while chat UI still has the upload');
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
@@ -4080,4 +4159,5 @@ module.exports = [
   testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUploads,
   testRunAgentLoadsOnlyBrowserRequestedResourceContent,
   testResumeAgentJobRebuildsLazyResourceLoadersFromSnapshot,
+  testBuildAgentRequestLoadsInlineCurrentPhotoWhenPersistedCacheUnavailable,
 ];

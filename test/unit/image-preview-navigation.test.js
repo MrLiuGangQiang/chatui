@@ -196,7 +196,7 @@ function testPreviewEditWiringReusesTheSharedEntryAndActionsWorkflow() {
   assert.ok(app.includes('openImageEdit:options=>getImageActionsWorkflow().openImageEditorForElement(options.image,{button:options.button})'),
     'the preview must reuse the transcript edit open flow');
   assert.ok(index.includes('client/ui/image-edit-entry.js?v=1.0.0-frosted-circle')
-    && index.includes('image-actions-workflow.js?v=1.2.84-action-lifecycle')
+    && index.includes('image-actions-workflow.js?v=1.2.86-canonical-action-order')
     && index.includes('image-preview-workflow.js?v=1.2.73-preview-edit-sync-guard'),
   'the shared edit entry must ship as its own module with refreshed asset revisions');
 }

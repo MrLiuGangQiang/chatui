@@ -705,6 +705,18 @@
     };
   }
 
+  function inlineImageDataUrl(item = {}) {
+    return [
+      item?.dataUrl,
+      item?.data_url,
+      item?.src,
+      item?.previewSrc,
+      item?.preview_src,
+      item?.persistedSrc,
+      item?.persisted_src,
+    ].map(value => String(value || '').trim()).find(value => /^data:image\//i.test(value)) || '';
+  }
+
   function createDeferredResourceLoader({
     item,
     source,
@@ -713,23 +725,41 @@
     deps,
     restoreKind = 'direct',
     context = null,
+    contextItemIndex = null,
   }) {
     let cached = null;
     return async () => {
       if (cached) return { ...cached };
       let current = { ...(item && typeof item === 'object' ? item : {}) };
       if (restoreKind === 'imageContext' || restoreKind === 'quotedImageContext') {
-        if (typeof deps.restoreImageAttachmentsFromContext !== 'function') {
+        const sourceContext = context && typeof context === 'object' ? context : {};
+        const sourceAttachments = Array.isArray(sourceContext.attachments) ? sourceContext.attachments : [];
+        const requestedIndex = parseIndex(contextItemIndex);
+        const indexedContextItem = requestedIndex !== null ? sourceAttachments[requestedIndex] : null;
+        const contextItem = (indexedContextItem && typeof indexedContextItem === 'object' ? indexedContextItem : null)
+          || sourceAttachments.find(candidate => sameAttachmentRecord(current, candidate, 'image'))
+          || null;
+        const inlineImage = inlineImageDataUrl(current) || inlineImageDataUrl(contextItem);
+        if (inlineImage) current.dataUrl = inlineImage;
+        if (!inlineImage && typeof deps.restoreImageAttachmentsFromContext !== 'function') {
           throw new Error('图片缓存读取服务不可用');
         }
-        const sourceContext = context && typeof context === 'object' ? context : {};
-        const restored = await deps.restoreImageAttachmentsFromContext({
-          ...sourceContext,
-          attachments: [item],
-          masks: [],
-        });
-        if (!Array.isArray(restored) || !restored[0]) throw new Error(`${current.name || '图片'}内容不可用`);
-        current = { ...current, ...restored[0] };
+        if (contextItem) {
+          current = {
+            ...contextItem,
+            ...current,
+            src: contextItem.src || current.src || '',
+          };
+        }
+        if (!inlineImage) {
+          const restored = await deps.restoreImageAttachmentsFromContext({
+            ...sourceContext,
+            attachments: [current],
+            masks: [],
+          });
+          if (!Array.isArray(restored) || !restored[0]) throw new Error(`${current.name || '图片'}内容不可用`);
+          current = { ...current, ...restored[0] };
+        }
       } else if (restoreKind === 'attachmentContext') {
         const inlineText = typeof current.text === 'string' ? current.text.trim() : '';
         const needsRestore = !inlineText || current.inputFile === true || current.input_file === true || !!current.file;
@@ -888,6 +918,7 @@
         deps,
         restoreKind,
         context,
+        contextItemIndex,
       }),
     };
   }
@@ -3063,6 +3094,7 @@
           deps,
           restoreKind,
           context,
+          contextItemIndex: hint.itemIndex,
         }));
       }
       return loaders;

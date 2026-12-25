@@ -1,202 +1,290 @@
 /* ============================================================
-   Text-style message actions (preview): icon + label buttons
-   on a borderless row, replacing the 28px glassy icon squares.
-   Labels come from each button's existing title attribute, so
-   no JS or template change is required. Desktop only; mobile
-   keeps the compact "more" disclosure.
+   Canonical message action toolbar. Loaded after every skin so
+   one rule set controls desktop and mobile alike. Only the icon
+   color token varies per action.
    ============================================================ */
-@media (min-width:841px){
-  .message .msg-actions,
-  html[data-skin] .msg-actions{
-    gap:2px!important;
-    align-items:center!important;
-  }
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn),
-  .message .msg-actions .image-icon-btn,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn),
-  html[data-skin] .msg-actions .image-icon-btn{
-    display:inline-flex!important;
-    align-items:center!important;
-    justify-content:center!important;
-    gap:5px!important;
-    width:auto!important;
-    height:28px!important;
-    min-width:0!important;
-    min-height:28px!important;
-    max-width:none!important;
-    max-height:28px!important;
-    flex:0 0 auto!important;
-    aspect-ratio:auto!important;
-    padding:0 7px!important;
-    margin:0!important;
-    border:0!important;
-    border-radius:8px!important;
-    background:transparent!important;
-    box-shadow:none!important;
-    backdrop-filter:none!important;
-    -webkit-backdrop-filter:none!important;
-    color:#6b7280!important;
-    font-size:13px!important;
-    line-height:1!important;
-    text-decoration:none!important;
-    transform:none!important;
-    transition:color .12s ease,background-color .12s ease!important;
-    overflow:visible!important;
-  }
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn)::after,
-  .message .msg-actions .image-icon-btn::after,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn)::after,
-  html[data-skin] .msg-actions .image-icon-btn::after{
-    content:attr(title);
-    font-size:13px;
-    line-height:1;
-    white-space:nowrap;
-    color:inherit;
-  }
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn) svg,
-  .message .msg-actions .image-icon-btn svg,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn) svg,
-  html[data-skin] .msg-actions .image-icon-btn svg{
-    width:15px!important;
-    height:15px!important;
-    min-width:15px!important;
-    min-height:15px!important;
-    max-width:15px!important;
-    max-height:15px!important;
-    flex:0 0 15px!important;
-  }
-  /* The neutral text color wins over the per-action icon tints for the whole control. */
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn) svg,
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn) svg *,
-  .message .msg-actions .image-icon-btn svg *,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn) svg,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn) svg *,
-  html[data-skin] .msg-actions .image-icon-btn svg *{
-    color:currentColor!important;
-    stroke:currentColor!important;
-  }
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn):hover,
-  .message .msg-actions .image-icon-btn:hover,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn):hover,
-  html[data-skin] .msg-actions .image-icon-btn:hover{
-    color:#374151!important;
-    background:rgba(148,163,184,.16)!important;
-    border:0!important;
-    box-shadow:none!important;
-    transform:none!important;
-  }
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn).copied,
-  .message .msg-actions .icon-action-btn:not(.mobile-more-btn).copied:hover,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn).copied,
-  html[data-skin] .msg-actions .icon-action-btn:not(.mobile-more-btn).copied:hover{
-    color:#059669!important;
-    background:transparent!important;
-    box-shadow:none!important;
-    transform:none!important;
-  }
+
+/* Message action color palette. */
+.msg-actions .quote-btn { --message-action-color: var(--flat-x-0891b2, #0891b2); }
+.msg-actions .edit-btn { --message-action-color: var(--flat-x-d97706, #d97706); }
+.msg-actions .force-image-btn { --message-action-color: var(--flat-x-db2777, #db2777); }
+.msg-actions .refresh-btn { --message-action-color: var(--flat-x-059669, #059669); }
+.msg-actions .screenshot-btn { --message-action-color: var(--flat-x-2563eb, #2563eb); }
+.msg-actions .copy-btn,
+.msg-actions [data-copy-image] { --message-action-color: var(--flat-x-9333ea, #9333ea); }
+.msg-actions .download-answer-btn,
+.msg-actions [data-download-image],
+.msg-actions [data-download-all-images] { --message-action-color: var(--base-accent, #2563eb); }
+.msg-actions [data-share-image] { --message-action-color: var(--flat-x-0891b2, #0891b2); }
+.msg-actions button.copied,
+.msg-actions a.copied { --message-action-color: var(--flat-x-059669, #059669); }
+/* End message action color palette. */
+
+/* messages.css owns placement and ordering; this final layer keeps the row
+   compact, stationary and overflow-visible for the hover tooltip. */
+.message .msg-actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  margin: 2px 0 0 !important;
+  overflow: visible !important;
+  transform: none !important;
+}
+.message.user .msg-actions {
+  align-self: flex-end !important;
+  justify-content: flex-end !important;
+  margin-left: auto !important;
 }
 
-/* Keep the action row pinned: the legacy theme nudges the whole row by
-   translateY(-1px) until the message is hovered, which reads as the buttons
-   jumping when the pointer arrives. Freeze the row transform in every state. */
-.message .msg-actions,
-.message:hover .msg-actions,
-.message:focus-within .msg-actions,
-.message .msg-actions:hover,
-.message.user .msg-actions,
-.message.user:hover .msg-actions,
-.message.assistant .msg-actions,
-.message.assistant:hover .msg-actions,
-.message.error .msg-actions,
-.message.error:hover .msg-actions,
-.message.assistant.has-meta .msg-actions,
-.message.error.has-meta .msg-actions,
-.message.user.has-meta .msg-actions,
-.message.has-meta:hover .msg-actions,
-.message.has-meta .msg-actions:hover,
-.message:hover .msg-actions .icon-action-btn,
-.message:hover .msg-actions .image-icon-btn{
-  transform:none!important;
+/* One borderless circular hit area for every action. Visibility, pending and
+   streaming guards remain owned by the canonical lifecycle in flat-theme.css. */
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn) {
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  place-items: center !important;
+  flex: 0 0 28px !important;
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
+  max-width: 28px !important;
+  max-height: 28px !important;
+  aspect-ratio: 1 / 1 !important;
+  box-sizing: border-box !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  color: var(--message-action-color, var(--base-text-muted, #64748b)) !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  line-height: 0 !important;
+  font-size: 0 !important;
+  overflow: visible !important;
+  text-decoration: none !important;
+  vertical-align: middle !important;
+  cursor: pointer !important;
+  transition: background-color .16s ease, color .16s ease, transform .12s ease, opacity .16s ease !important;
+  -webkit-tap-highlight-color: transparent !important;
 }
 
-/* Same freeze for the per-button legacy lift (-1px) and press (scale .96):
-   the text-style row must not move in any interaction state. */
-.msg-actions .icon-action-btn:not(.mobile-more-btn):hover,
-.msg-actions .icon-action-btn:not(.mobile-more-btn):focus-visible,
-.msg-actions .icon-action-btn:not(.mobile-more-btn):active,
-.msg-actions .image-icon-btn:hover,
-.msg-actions .image-icon-btn:active{
-  transform:none!important;
+
+/* Shared hover/focus feedback: one neutral circle, no lift and no size change. */
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):is(:hover,:focus-visible) {
+  background: var(--base-surface-subtle, #f1f5f9) !important;
+  background-image: none !important;
+  background: color-mix(in srgb, var(--skin-text, var(--base-text-strong, #0f172a)) 7%, transparent) !important;
+  color: var(--message-action-color, var(--base-text-muted, #64748b)) !important;
+  transform: none !important;
+  outline: 0 !important;
 }
-/* Thin-line icon family one consistent hairline weight for every message
-   action. Specificity must exceed the root styles.css rules
-   (.msg-actions>button.icon-action-btn svg path{stroke-width:2} and the
-   .copy-btn.icon-action-btn.copied svg path{stroke-width:2.25} family). */
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):focus-visible {
+  outline: 2px solid var(--message-action-color, #2563eb) !important;
+  outline: 2px solid color-mix(in srgb, var(--message-action-color, #2563eb) 70%, transparent) !important;
+  outline-offset: 1px !important;
+}
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):active {
+  background: color-mix(in srgb, var(--skin-text, var(--base-text-strong, #0f172a)) 12%, transparent) !important;
+  background-image: none !important;
+  transform: scale(.94) !important;
+}
+
+.message[data-actions-state="ready"] .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):disabled {
+  cursor: not-allowed !important;
+  opacity: .46 !important;
+}
+
+.message[data-actions-state="ready"] .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):is(.refreshing,.downloading,.busy):disabled {
+  cursor: progress !important;
+  opacity: .72 !important;
+}
+
+/* Busy actions share one spinner timing. */
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):is(.refreshing,.downloading,.busy) > svg {
+  animation: message-action-spin .75s linear infinite !important;
+  transform-origin: center center !important;
+}
+@keyframes message-action-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Icon color is the only per-action visual difference. */
+.msg-actions button.icon-action-btn svg,
+.msg-actions button.icon-action-btn svg *,
+.msg-actions a.icon-action-btn svg,
+.msg-actions a.icon-action-btn svg *,
+.msg-actions button.image-icon-btn svg,
+.msg-actions button.image-icon-btn svg *,
+.msg-actions a.image-icon-btn svg,
+.msg-actions a.image-icon-btn svg * {
+  color: var(--message-action-color, var(--base-text-muted, #64748b)) !important;
+  stroke: currentColor !important;
+}
+
+.msg-actions button.icon-action-btn svg,
+.msg-actions a.icon-action-btn svg,
+.msg-actions button.image-icon-btn svg,
+.msg-actions a.image-icon-btn svg {
+  width: 17px !important;
+  height: 17px !important;
+  min-width: 17px !important;
+  min-height: 17px !important;
+  max-width: 17px !important;
+  max-height: 17px !important;
+  flex: 0 0 17px !important;
+  display: block !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  position: static !important;
+  overflow: visible !important;
+}
+
 .msg-actions button.icon-action-btn svg path,
-.msg-actions button.icon-action-btn svg rect,
 .msg-actions button.icon-action-btn svg circle,
+.msg-actions button.icon-action-btn svg rect,
+.msg-actions button.icon-action-btn svg line,
+.msg-actions button.icon-action-btn svg polyline,
+.msg-actions button.icon-action-btn svg polygon,
+.msg-actions button.icon-action-btn svg ellipse,
 .msg-actions a.icon-action-btn svg path,
-.msg-actions a.icon-action-btn svg rect,
 .msg-actions a.icon-action-btn svg circle,
+.msg-actions a.icon-action-btn svg rect,
+.msg-actions a.icon-action-btn svg line,
+.msg-actions a.icon-action-btn svg polyline,
+.msg-actions a.icon-action-btn svg polygon,
+.msg-actions a.icon-action-btn svg ellipse,
 .msg-actions button.image-icon-btn svg path,
-.msg-actions button.image-icon-btn svg rect,
 .msg-actions button.image-icon-btn svg circle,
-.msg-actions .copy-btn.icon-action-btn svg path,
-.msg-actions .copy-btn.icon-action-btn.copied svg path,
-.msg-actions .copy-btn.icon-action-btn.copied .copy-success-icon path,
-.msg-actions .icon-action-btn.copied svg path{
-  fill:none!important;
-  stroke:currentColor!important;
-  stroke-linecap:round!important;
-  stroke-linejoin:round!important;
-  stroke-width:1.5!important;
-  vector-effect:non-scaling-stroke!important;
+.msg-actions button.image-icon-btn svg rect,
+.msg-actions button.image-icon-btn svg line,
+.msg-actions button.image-icon-btn svg polyline,
+.msg-actions button.image-icon-btn svg polygon,
+.msg-actions button.image-icon-btn svg ellipse,
+.msg-actions a.image-icon-btn svg path,
+.msg-actions a.image-icon-btn svg circle,
+.msg-actions a.image-icon-btn svg rect,
+.msg-actions a.image-icon-btn svg line,
+.msg-actions a.image-icon-btn svg polyline,
+.msg-actions a.image-icon-btn svg polygon,
+.msg-actions a.image-icon-btn svg ellipse {
+  fill: none !important;
+  stroke: currentColor !important;
+  stroke-width: 1.5 !important;
+  stroke-linecap: round !important;
+  stroke-linejoin: round !important;
+  vector-effect: non-scaling-stroke !important;
+  opacity: 1 !important;
 }
 
-/* Action labels are quiet text: never inherit any button bolding. */
-.message .msg-actions .icon-action-btn,
-.message .msg-actions .image-icon-btn,
-.message .msg-actions .icon-action-btn::after,
-.message .msg-actions .image-icon-btn::after{
-  font-weight:400;
+/* Compact dark hover/focus label. Native title tooltips are intentionally not
+   used so only one label can appear; aria-label is the accessible fallback. */
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::before,
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::after {
+  position: absolute !important;
+  left: 50% !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
 }
-/* Copied feedback must stay in the text-button flow: legacy rules switch the
-   button to inline-grid and absolutely center the checkmark over the whole
-   button box, which collides with the ::after label. Keep it inline-flex and
-   return the success icon to normal flex flow next to the text. */
-.msg-actions .copy-btn.icon-action-btn.copied,
-.msg-actions .copy-btn.icon-action-btn.copied:hover,
-.msg-actions .icon-action-btn.copied,
-.msg-actions .icon-action-btn.copied:hover{
-  display:inline-flex!important;
-  align-items:center!important;
-  justify-content:center!important;
-  place-items:center!important;
-  width:auto!important;
-  max-width:none!important;
-  padding:0 7px!important;
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::before {
+  content: "" !important;
+  bottom: calc(100% + 5px) !important;
+  width: 7px !important;
+  height: 7px !important;
+  border-radius: 1px !important;
+  background: #1f2328 !important;
+  transform: translateX(-50%) rotate(45deg) !important;
+  transition: opacity .12s ease, visibility 0s linear .12s !important;
+  z-index: 30 !important;
 }
-.msg-actions .copy-btn.icon-action-btn.copied .copy-success-icon,
-.msg-actions .copy-btn.icon-action-btn.copied:hover .copy-success-icon,
-.msg-actions .icon-action-btn.copied .copy-success-icon,
-.msg-actions .icon-action-btn.copied svg{
-  position:static!important;
-  left:auto!important;
-  top:auto!important;
-  transform:none!important;
-  width:15px!important;
-  height:15px!important;
-  min-width:15px!important;
-  min-height:15px!important;
-  max-width:15px!important;
-  max-height:15px!important;
-  flex:0 0 15px!important;
-  margin:0!important;
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::after {
+  content: attr(data-tooltip) !important;
+  bottom: calc(100% + 9px) !important;
+  max-width: 180px !important;
+  padding: 5px 8px !important;
+  border-radius: 6px !important;
+  background: #1f2328 !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .18) !important;
+  color: #fff !important;
+  font-family: inherit !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  line-height: 1.2 !important;
+  letter-spacing: .01em !important;
+  text-align: center !important;
+  text-transform: none !important;
+  white-space: nowrap !important;
+  transform: translate(-50%, 3px) !important;
+  transition: opacity .12s ease, transform .12s ease, visibility 0s linear .12s !important;
+  z-index: 31 !important;
 }
-@media (min-width:841px){
-  /* The copied state reads as a confirmation label, like the reference design. */
-  .msg-actions .copy-btn.icon-action-btn.copied::after,
-  .msg-actions .icon-action-btn.copied::after{
-    content:"已复制";
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):not([data-tooltip])[aria-label]::after {
+  content: attr(aria-label) !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):hover::before {
+    opacity: 1 !important;
+    visibility: visible !important;
+    transition-delay: .18s, 0s !important;
+  }
+
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):hover::after {
+    opacity: 1 !important;
+    visibility: visible !important;
+    transform: translate(-50%, 0) !important;
+    transition-delay: .18s, .18s, 0s !important;
+  }
+}
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):focus-visible::before,
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):focus-visible::after {
+  opacity: 1 !important;
+  visibility: visible !important;
+  transition-delay: 0s !important;
+}
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):focus-visible::after {
+  transform: translate(-50%, 0) !important;
+}
+
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):is(.copied,.success,:disabled)::before,
+.msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):is(.copied,.success,:disabled)::after {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  transition: none !important;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::before,
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::after {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn),
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::before,
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn)::after {
+    transition: none !important;
+  }
+
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):active {
+    transform: none !important;
+  }
+
+  .msg-actions :is(button,a):is(.icon-action-btn,.image-icon-btn):is(.refreshing,.downloading,.busy) > svg {
+    animation: none !important;
   }
 }

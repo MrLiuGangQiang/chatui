@@ -34,7 +34,6 @@ function createAssistantScreenshotWorkflowDom() {
         <div class="bubble-wrap">
           <div class="bubble"><div class="content markdown-body"></div></div>
           <div class="msg-actions">
-            <button class="mobile-more-btn icon-action-btn" type="button"></button>
             <button class="quote-btn icon-action-btn" type="button"></button>
             <button class="edit-btn icon-action-btn" type="button"></button>
             <button class="force-image-btn icon-action-btn" type="button"></button>
@@ -186,13 +185,13 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   const root = path.join(__dirname, '..', '..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'styles/message-screenshot.css'), 'utf8');
-  assert.match(index, /class="screenshot-btn[^"]*"[^>]*title="截图"[^>]*aria-label="截图"/,
+  assert.match(index, /class="screenshot-btn[^"]*"[^>]*data-tooltip="截图"[^>]*aria-label="截图"/,
     'the message action must be named simply 截图');
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
-  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.4-compact-message-actions'));
-  assert.ok(index.includes('client/app/message-workflow.js?v=1.3.53-screenshot-final-markdown'));
+  assert.ok(index.includes('styles/message-actions-text.css?v=0.4.0-canonical-toolbar'));
+  assert.ok(index.includes('client/app/message-workflow.js?v=1.3.55-canonical-action-order'));
   assert.ok(index.includes('styles/message-screenshot.css?v=1.2.10-screenshot-progress-spinner'));
-  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.8-screenshot-progress-spinner'));
+  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.9-consistent-camera-icon'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
   assert.ok(!css.includes('.chatui-screenshot-kaleidoscope'), 'the decorative kaleidoscope effect must stay removed');
   assert.ok(css.includes('.chatui-screenshot-preview-copy'), 'the preview must provide a one-click copy action');
@@ -235,11 +234,22 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(!css.includes('border-top: 1px solid #e8eef6'), 'the exported footer must not add a divider border');
 }
 
-function testScreenshotButtonUsesSharedNeutralActionStyle() {
+function testScreenshotButtonUsesSharedActionPaletteWithoutPostSkinOverride() {
   const root = path.join(__dirname, '..', '..');
-  const css = fs.readFileSync(path.join(root, 'styles/message-actions-text.css'), 'utf8');
-  assert.strictEqual(css.includes('.screenshot-btn'), false,
-    '截图按钮不能有单独的颜色、背景、边框或布局覆盖，必须沿用所有消息操作的统一中性样式');
+  const css = fs.readFileSync(path.join(root, 'styles/message-actions-text.css'), 'utf8').replace(/\r\n?/g, '\n');
+  const paletteStart = css.indexOf('/* Message action color palette. */');
+  const paletteEnd = css.indexOf('/* End message action color palette. */', paletteStart);
+  assert.ok(paletteStart >= 0 && paletteEnd > paletteStart, 'canonical action palette markers must exist');
+  const endOffset = paletteEnd + '/* End message action color palette. */'.length;
+  const palette = css.slice(paletteStart, endOffset);
+  const outside = css.slice(0, paletteStart) + css.slice(endOffset);
+  assert.ok(palette.includes('.msg-actions .screenshot-btn'), 'the screenshot action must use the shared palette');
+  assert.ok(!outside.includes('.screenshot-btn'),
+    'the screenshot action must reuse the shared toolbar surface, icon sizing and interaction rules');
+  const screenshotRule = palette.match(/\.msg-actions \.screenshot-btn\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(screenshotRule, /--message-action-color:/, 'the screenshot palette entry must only assign its color token');
+  assert.ok(!/(?:width|height|border|background|box-shadow|transform)\s*:/.test(screenshotRule),
+    'the screenshot palette entry must not override shared button geometry or surface styles');
 }
 
 function testScreenshotIconUsesSameLineStyleAsOtherMessageActions() {
@@ -773,7 +783,6 @@ async function testMessageWorkflowOnlyExposesScreenshotForReadyAssistantMessages
         <div class="bubble-wrap">
           <div class="bubble"><div class="content markdown-body"></div></div>
           <div class="msg-actions">
-            <button class="mobile-more-btn icon-action-btn" type="button"></button>
             <button class="quote-btn icon-action-btn" type="button"></button>
             <button class="edit-btn icon-action-btn" type="button"></button>
             <button class="force-image-btn icon-action-btn" type="button"></button>
@@ -1105,7 +1114,7 @@ module.exports = [
   testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature,
   testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControls,
   testScreenshotActionUsesSimpleLabelAndPreviewStylesExist,
-  testScreenshotButtonUsesSharedNeutralActionStyle,
+  testScreenshotButtonUsesSharedActionPaletteWithoutPostSkinOverride,
   testScreenshotIconUsesSameLineStyleAsOtherMessageActions,
   testLongScreenshotContentNeverBecomesScrollContainer,
   testRenderMessageScreenshotPreparesContentAndReturnsSignedPng,

@@ -124,7 +124,6 @@ function createQuoteRefreshFixture() {
         <div class="bubble-wrap">
           <div class="bubble"><div class="content markdown-body">quoted answer</div></div>
           <div class="msg-actions">
-            <button class="mobile-more-btn"></button>
             <button class="quote-btn"></button>
             <button class="edit-btn"></button>
             <button class="force-image-btn"></button>
@@ -141,7 +140,6 @@ function createQuoteRefreshFixture() {
         <div class="bubble-wrap">
           <div class="bubble"><div class="content markdown-body"></div></div>
           <div class="msg-actions">
-            <button class="mobile-more-btn"></button>
             <button class="quote-btn"></button>
             <button class="edit-btn"></button>
             <button class="force-image-btn"></button>

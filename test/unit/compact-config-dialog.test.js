@@ -27,7 +27,7 @@ function testConfigDialogKeepsOnlyOperationalCopy() {
   assert.ok(index.includes('contenteditable="true"'));
   assert.ok(index.includes('data-prompt-fullscreen="systemPrompt"'));
   assert.ok(index.includes('data-prompt-fullscreen="imageStylePrompt"'));
-  assert.ok(index.includes('flat-theme.css?v=2.2.28-reasoning-density'));
+  assert.ok(index.includes('flat-theme.css?v=2.2.30-canonical-message-actions'));
   assert.ok(index.includes('config-workflow.js?v=1.3.3-dialog-focus-select-fix'));
 }
 

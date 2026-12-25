@@ -165,12 +165,7 @@ body,
 .markdown-body .hljs-number { color: var(--chatui-warning, #b45309) !important; }
 .markdown-body .hljs-comment { color: var(--chatui-muted, #7b8494) !important; }
 
-/* Message and composer actions use the same 28–36px quiet control family. */
-.copy-btn,
-.download-btn,
-.edit-btn,
-.refresh-btn,
-.icon-action-btn,
+/* Reasoning, code and composer actions use the same quiet control family. */
 .reasoning-copy-btn,
 .markdown-body .code-block .code-copy-icon,
 .markdown-body .code-block .code-expand-header-toggle,
@@ -183,11 +178,6 @@ body,
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
-.copy-btn:hover,
-.download-btn:hover,
-.edit-btn:hover,
-.refresh-btn:hover,
-.icon-action-btn:hover,
 .reasoning-copy-btn:hover,
 .markdown-body .code-block .code-copy-icon:hover,
 .markdown-body .code-block .code-expand-header-toggle:hover,
@@ -329,8 +319,6 @@ body,
 .reasoning-title { color: var(--chatui-accent) !important; }
 .content img,
 .markdown-body img { border-color: var(--chatui-border) !important; background: var(--chatui-surface) !important; }
-.image-icon-btn { border-color: var(--chatui-border) !important; background: var(--chatui-surface) !important; color: var(--chatui-muted-strong) !important; }
-.image-icon-btn:hover { border-color: var(--chatui-accent-border) !important; background: var(--chatui-accent-soft) !important; color: var(--chatui-accent) !important; }
 
 /* Dialogs: same paper surface as the app, restrained overlay only. */
 .config-dialog,

@@ -183,13 +183,7 @@ html[data-skin="snow"] .usage-feedback-notice {
 }
 
 /* Controls, menus and code blocks follow the same family. */
-html[data-skin="snow"] .copy-btn,
-html[data-skin="snow"] .download-btn,
-html[data-skin="snow"] .edit-btn,
-html[data-skin="snow"] .refresh-btn,
-html[data-skin="snow"] .icon-action-btn,
 html[data-skin="snow"] .reasoning-copy-btn,
-html[data-skin="snow"] .image-icon-btn,
 html[data-skin="snow"] .composer-actions .attach-btn,
 html[data-skin="snow"] .composer-actions .session-prompt-btn,
 html[data-skin="snow"] .composer-actions .session-model-btn,

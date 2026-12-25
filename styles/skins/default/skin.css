@@ -306,23 +306,6 @@ html[data-skin="default"] {
   --composer-success: var(--skin-success);
   --composer-success-soft: color-mix(in srgb, var(--skin-success) 12%, var(--skin-surface));
 
-  --msg-action-fg: var(--skin-muted);
-  --msg-action-bg: color-mix(in srgb, var(--skin-surface) 86%, transparent);
-  --msg-action-border: var(--skin-border);
-  --msg-action-shadow: none;
-  --msg-action-hover-fg: var(--skin-accent);
-  --msg-action-hover-bg: var(--skin-accent-soft);
-  --msg-action-hover-border: var(--skin-accent-border);
-  --msg-action-hover-shadow: none;
-  --msg-action-active-fg: var(--skin-accent-hover);
-  --msg-action-active-bg: var(--skin-accent-soft);
-  --msg-action-success-fg: var(--skin-success);
-  --msg-action-success-bg: color-mix(in srgb, var(--skin-success) 10%, var(--skin-surface));
-  --msg-action-busy-fg: var(--skin-accent);
-  --msg-action-busy-bg: var(--skin-accent-soft);
-  --msg-action-danger-fg: var(--skin-danger);
-  --msg-action-danger-bg: var(--skin-danger-soft);
-  --msg-action-disabled-fg: var(--skin-faint);
 }
 
 /* Default skin: pure white canvas and a quiet neutral sidebar.
@@ -476,54 +459,6 @@ html[data-skin="default"] .markdown-body .code-block > .code-expand-toggle:focus
   color: var(--skin-accent) !important;
 }
 
-@media (max-width: 840px) {
-  html[data-skin="default"] .msg-actions button.icon-action-btn,
-  html[data-skin="default"] .msg-actions a.icon-action-btn {
-    color: var(--skin-muted) !important;
-    background: var(--skin-surface) !important;
-    border-color: var(--skin-border) !important;
-    box-shadow: none !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
-
-  html[data-skin="default"] .msg-actions button.icon-action-btn:hover,
-  html[data-skin="default"] .msg-actions button.icon-action-btn:focus-visible,
-  html[data-skin="default"] .msg-actions a.icon-action-btn:hover {
-    color: var(--skin-accent) !important;
-    background: var(--skin-accent-soft) !important;
-    border-color: var(--skin-accent-border) !important;
-  }
-
-  html[data-skin="default"] .msg-actions button.icon-action-btn.copied {
-    color: var(--skin-success) !important;
-    background: color-mix(in srgb, var(--skin-success) 10%, var(--skin-surface)) !important;
-    border-color: color-mix(in srgb, var(--skin-success) 24%, var(--skin-border)) !important;
-  }
-
-  html[data-skin="default"] .msg-actions button.icon-action-btn.refreshing,
-  html[data-skin="default"] .msg-actions button.icon-action-btn.downloading,
-  html[data-skin="default"] .msg-actions button.icon-action-btn.busy {
-    color: var(--skin-accent) !important;
-    background: var(--skin-accent-soft) !important;
-    border-color: var(--skin-accent-border) !important;
-  }
-
-  html[data-skin="default"] .msg-actions button.icon-action-btn.copy-failed,
-  html[data-skin="default"] .msg-actions button.icon-action-btn.failed,
-  html[data-skin="default"] .msg-actions button.icon-action-btn.error {
-    color: var(--skin-danger) !important;
-    background: var(--skin-danger-soft) !important;
-    border-color: color-mix(in srgb, var(--skin-danger) 24%, var(--skin-border)) !important;
-  }
-
-  html[data-skin="default"] .msg-actions button.icon-action-btn:disabled {
-    color: var(--skin-faint) !important;
-    background: var(--skin-surface-subtle) !important;
-    border-color: var(--skin-border) !important;
-  }
-}
-
 /* Waiting timeline and reasoning panel. */
 html[data-skin="default"] .intent-reasoning-trace,
 html[data-skin="default"] .intent-waiting-surface {
@@ -636,18 +571,6 @@ html[data-skin="default"] .generated-image-slot-pending {
 html[data-skin="default"] .generated-image-slot-skeleton {
   background: linear-gradient(110deg, var(--skin-surface-subtle) 8%, var(--skin-surface-hover) 18%, var(--skin-surface-subtle) 33%) !important;
   background-size: 200% 100% !important;
-}
-
-html[data-skin="default"] .image-download-row a,
-html[data-skin="default"] .image-download-row button {
-  color: var(--skin-accent) !important;
-  background: var(--skin-accent-soft) !important;
-  border-color: var(--skin-accent-border) !important;
-}
-
-html[data-skin="default"] .image-download-row a:hover,
-html[data-skin="default"] .image-download-row button:hover {
-  background: var(--skin-accent-border) !important;
 }
 
 /* Composer runtime: active reasoning is blue, matching the rest of the skin. */

@@ -301,7 +301,10 @@ function testFencedCodeUsesBalancedContrastTheme() {
   assert.ok(css.includes('background-image:none!important') && css.includes('box-shadow:none!important'), 'fenced code should use a uniform flat surface without gradients or shadows');
   assert.ok(css.includes('.markdown-body .code-block::after') && css.includes('content:none!important'), 'the legacy gradient overlay pseudo-element should be disabled');
   assert.ok(css.includes('backdrop-filter:none!important') && css.includes('.markdown-body .code-lang'), 'glass filters and the translucent language-label surface should be disabled');
-  assert.ok(css.includes('.markdown-body .hljs-keyword') && css.includes('color: var(--flat-x-7c3aed, #7c3aed) !important'), 'syntax tokens should use a coordinated light-theme palette');
+  const keywordAt = css.indexOf('.markdown-body .hljs-keyword,');
+  const keywordEnd = css.indexOf('}', keywordAt);
+  const keywordRule = keywordAt >= 0 && keywordEnd > keywordAt ? css.slice(keywordAt, keywordEnd + 1) : '';
+  assert.match(keywordRule, /color:[ ]*var\(--flat-x-7c3aed, #7c3aed\)[ ]*!important/, 'syntax tokens should use a coordinated light-theme palette');
   assertAssetVersionAtLeast(index, 'styles/flat-theme.css', [2, 2, 4]);
   assertAssetVersionAtLeast(index, 'assets/chatui.bundle.css', [1, 3, 163]);
 

@@ -77,7 +77,7 @@ function testDefaultSkinAdaptsConversationAndWaitingSurfaces() {
   const scopedAt = defaults.indexOf('html[data-skin="default"] {');
   assert.ok(scopedAt > 0, 'default skin must keep a scoped token block');
   const globalRoots = defaults.slice(0, scopedAt).match(/:root\s*\{([\s\S]*?)\n\}/g)?.join('\n') || '';
-  for (const leaked of ['--msg-accent:', '--composer-accent:', '--msg-action-busy-bg:']) {
+  for (const leaked of ['--msg-accent:', '--composer-accent:']) {
     assert.ok(!globalRoots.includes(leaked), `default-only domain token ${leaked} must stay scoped so other skins do not change`);
   }
   const scopedRoot = defaults.slice(scopedAt).match(/^html\[data-skin="default"\]\s*\{([\s\S]*?)\n\}/)?.[1] || '';
@@ -86,9 +86,11 @@ function testDefaultSkinAdaptsConversationAndWaitingSurfaces() {
     '--composer-accent: var(--skin-accent)',
     '--msg-text-faint: var(--skin-faint)',
     '--composer-surface-veil: var(--skin-surface-soft)',
-    '--msg-action-busy-bg: var(--skin-accent-soft)',
   ]) {
     assert.ok(scopedRoot.includes(fragment), `default scoped root must publish ${fragment}`);
+  }
+  for (const retired of ['--msg-action-fg:', '--msg-action-bg:', '--msg-action-busy-bg:']) {
+    assert.ok(!defaults.includes(retired), `retired message action token ${retired} must stay removed`);
   }
   assert.match(
     defaults,

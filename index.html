@@ -41,7 +41,7 @@
       }
     } catch {}
   </script>
-  <link rel="stylesheet" href="./styles/message-actions-text.css?v=0.1.4-compact-message-actions" data-chatui-post-skin="1" />
+  <link rel="stylesheet" href="./styles/message-actions-text.css?v=0.4.0-canonical-toolbar" data-chatui-post-skin="1" />
 </head>
 <body class="app-booting announcement-pending">
   <div class="app shell-app" data-announcement-app inert aria-hidden="true">
@@ -108,7 +108,6 @@
         <span>继续查看输出</span>
       </button>
       <form id="composer" class="composer compact-composer">
-        <input id="fileInput" type="file" multiple class="visually-hidden-file-input" aria-label="选择附件" />
         <div class="input-stack">
           <div id="uploadProgress" class="upload-progress" aria-live="polite"></div>
           <div id="attachmentBar" class="attachment-bar"></div>
@@ -119,6 +118,7 @@
               <button id="attachBtn" class="attach-btn" type="button" title="添加附件" aria-label="添加附件">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.6 12 21a6 6 0 0 1-8.5-8.5L13.6 2.4a4.1 4.1 0 0 1 5.8 5.8L9.2 18.4a2.2 2.2 0 0 1-3.1-3.1l9.2-9.2"/></svg>
               </button>
+              <input id="fileInput" type="file" multiple class="visually-hidden-file-input" aria-label="选择附件" />
               <button id="sessionPromptBtn" class="session-prompt-btn" type="button" title="会话提示词" aria-label="会话提示词">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c-4 0-7 3-7 7 0 2.5 1.5 4.5 3.5 5.5L8 20l4-2 4 2-.5-4.5C17.5 14.5 19 12.5 19 10c0-4-3-7-7-7Zm0 3a1 1 0 0 1 1 1v3a1 1 0 0 1-2 0V7a1 1 0 0 1 1-1Zm0 8a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"/></svg>
               </button>
@@ -610,7 +610,7 @@
         </div>
         <div class="web-preview-dialog-actions">
           <button id="webPreviewDownload" class="web-preview-download-btn" type="button" title="&#x4E0B;&#x8F7D;&#x7F51;&#x9875;" aria-label="&#x4E0B;&#x8F7D;&#x7F51;&#x9875;" disabled>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5v14"/><path d="M5 9.5 12 16.5 19 9.5"/><path d="M3 20.5h18"/></svg>
           </button>
           <button id="webPreviewClose" class="web-preview-close" type="button" title="&#x5173;&#x95ED;&#x7F51;&#x9875;&#x9884;&#x89C8;" aria-label="&#x5173;&#x95ED;&#x7F51;&#x9875;&#x9884;&#x89C8;">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12"/><path d="m18 6-12 12"/></svg>
@@ -665,29 +665,26 @@
           <div class="content markdown-body"></div>
         </div>
         <div class="msg-actions">
-          <button class="mobile-more-btn icon-action-btn" type="button" title="更多操作" aria-label="更多操作" aria-expanded="false">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01"/><path d="M12 12h.01"/><path d="M19 12h.01"/></svg>
-          </button>
-          <button class="quote-btn icon-action-btn" type="button" title="引用" aria-label="引用">
+          <button class="quote-btn icon-action-btn" type="button" data-tooltip="引用" aria-label="引用">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="m5 16 4 4m0-8-4 4"/></svg>
           </button>
-          <button class="edit-btn icon-action-btn" type="button" title="编辑" aria-label="编辑">
+          <button class="edit-btn icon-action-btn" type="button" data-tooltip="编辑" aria-label="编辑">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </button>
-          <button class="force-image-btn icon-action-btn" type="button" title="生图" aria-label="生图">
+          <button class="force-image-btn icon-action-btn" type="button" data-tooltip="生图" aria-label="生图">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3.5 12.8 9 18.5 10.8 12.8 12.6 11 18.2 9.2 12.6 3.5 10.8 9.2 9Z"/><path d="M18 15.5v4"/><path d="M16 17.5h4"/></svg>
           </button>
-          <button class="refresh-btn icon-action-btn" type="button" title="重试" aria-label="重试">
+          <button class="refresh-btn icon-action-btn" type="button" data-tooltip="重试" aria-label="重试">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
           </button>
-          <button class="copy-btn icon-action-btn" type="button" title="复制" aria-label="复制">
+          <button class="copy-btn icon-action-btn" type="button" data-tooltip="复制" aria-label="复制">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
-          <button class="screenshot-btn icon-action-btn" type="button" title="截图" aria-label="截图">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5h3l1.4-2h7.2L17 7.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.2"/></svg>
+          <button class="screenshot-btn icon-action-btn" type="button" data-tooltip="截图" aria-label="截图">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 6h2.9L7.8 3.5h8.4l1.4 2.5h2.9A1.5 1.5 0 0 1 22 7.5v11.5a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 19V7.5A1.5 1.5 0 0 1 3.5 6Z"/><circle cx="12" cy="12.8" r="4"/></svg>
           </button>
-          <button class="download-answer-btn icon-action-btn" type="button" title="下载" aria-label="下载">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>
+          <button class="download-answer-btn icon-action-btn" type="button" data-tooltip="下载" aria-label="下载">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5v14"/><path d="M5 9.5 12 16.5 19 9.5"/><path d="M3 20.5h18"/></svg>
           </button>
       </div>
     </article>
@@ -702,18 +699,18 @@
   <template id="chatuiAssetManifest">
   <link rel="stylesheet" href="./vendor/katex.min.css" />
   <link rel="stylesheet" href="./vendor/highlight-github.min.css" />
-  <link rel="stylesheet" href="./styles.css?v=1.3.5-live-status-compact-secret-free-backup-connection-right-code-collapse-classic-icon-aligned-v2" />
-  <link rel="stylesheet" href="./styles/composer.css?v=1.6.3-mcp-service-badge" />
+  <link rel="stylesheet" href="./styles.css?v=1.3.6-canonical-message-actions" />
+  <link rel="stylesheet" href="./styles/composer.css?v=1.6.4-mobile-file-picker-anchor" />
   <link rel="stylesheet" href="./styles/plugins.css?v=1.0.9-per-mcp-selection-tool-footer" />
   <link rel="stylesheet" href="./styles/messages.css?v=1.3.54-quote-jump-feedback" />
   <link rel="stylesheet" href="./styles/surfaces/usage-stats.css?v=2.0.1-non-modal-panels" />
   <link rel="stylesheet" href="./styles/presence.css?v=1.0.2-polished-card" />
   <link rel="stylesheet" href="./styles/surfaces/announcement.css?v=2.1.0-skin-control-points" />
-  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.28-reasoning-density" />
-  <link rel="stylesheet" href="./styles/calm-theme.css?v=1.2.16-reasoning-density" />
+  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.30-canonical-message-actions" />
+  <link rel="stylesheet" href="./styles/calm-theme.css?v=1.2.17-canonical-message-actions" />
   <link rel="stylesheet" href="./styles/message-screenshot.css?v=1.2.10-screenshot-progress-spinner" />
   <link rel="stylesheet" href="./styles/surfaces/session-sidebar.css?v=1.0.0" />
-  <link rel="stylesheet" href="./styles/skins/default/skin.css?v=1.2.2-quote-jump-feedback" />
+  <link rel="stylesheet" href="./styles/skins/default/skin.css?v=1.2.3-canonical-message-actions" />
   <link rel="stylesheet" href="./styles/skin-system.css?v=1.0.0" />
   <script src="./client/runtime/module-registry.js?v=1.0.0"></script>
   <script src="./shared/rich-text.js?v=1.0.1-config-prompt-editor"></script>
@@ -814,7 +811,7 @@
   <script src="./client/app/task-lifecycle.js?v=1.2.5-interface-completion-projection"></script>
   <script src="./client/app/model-ui.js?v=1.2.67-model-status-title"></script>
   <script src="./client/app/attachments-workflow.js?v=1.3.1-base64-file-data"></script>
-  <script src="./client/app/image-context-workflow.js?v=1.9.2-image-result-descriptors"></script>
+  <script src="./client/app/image-context-workflow.js?v=1.9.3-restore-source-aliases"></script>
   <script src="./client/app/session-persistence.js?v=1.4.7-canonical-sequence-repair"></script>
   <script src="./client/app/message-records.js?v=2.0.1-message-order&object-id-guard=1"></script>
   <script src="./client/app/session-store.js?v=2.0.3-import-reset-tombstone"></script>
@@ -827,7 +824,7 @@
   <script src="./client/features/messages/message-domain.js?v=1.0.1"></script>
   <script src="./client/features/messages/quote-preview.js?v=1.0.3-compact-quote-preview"></script>
   <script src="./vendor/modern-screenshot.min.js?v=4.7.0"></script>
-  <script src="./client/features/messages/message-screenshot.js?v=1.2.8-screenshot-progress-spinner"></script>
+  <script src="./client/features/messages/message-screenshot.js?v=1.2.9-consistent-camera-icon"></script>
   <script src="./client/features/messages/markdown-live-stream.js?v=1.0.4-large-dispose"></script>
   <script src="./client/features/messages/markdown-preview.js?v=1.0.2-preserve-single-line-breaks"></script>
   <script src="./client/features/messages/markdown-final-renderer.js?v=1.0.1-canonical-large"></script>
@@ -837,7 +834,7 @@
   <script src="./client/app/config-workflow.js?v=1.3.3-dialog-focus-select-fix"></script>
   <script src="./client/app/dialog-workflow.js?v=1.2.65"></script>
   <script src="./client/ui/image-edit-entry.js?v=1.0.0-frosted-circle"></script>
-  <script src="./client/app/image-actions-workflow.js?v=1.2.84-action-lifecycle"></script>
+  <script src="./client/app/image-actions-workflow.js?v=1.2.86-canonical-action-order"></script>
   <script src="./client/app/image-editor-workflow.js?v=1.0.11-direct-image-route"></script>
   <script src="./client/app/image-preview-workflow.js?v=1.2.73-preview-edit-sync-guard"></script>
   <script src="./client/app/custom-select-workflow.js?v=1.2.68-portal-menu-cleanup"></script>
@@ -851,7 +848,7 @@
   <script src="./client/app/image-result-workflow.js?v=1.7.4-canonical-batch-completion"></script>
   <script src="./client/app/job-resume-workflow.js?v=1.3.11-unified-reasoning-resume"></script>
   <script src="./client/features/plugins/workflow.js?v=1.0.12-mcp-service-badge"></script>
-  <script src="./client/app/agent-workflow.js?v=1.1.4-summary-coverage"></script>
+  <script src="./client/app/agent-workflow.js?v=1.1.5-context-resource-source"></script>
   <script src="./client/app/submit-workflow.helpers.js?v=1.5.2-batch-dispatch-projection"></script>
   <script src="./client/app/submit-workflow-policy.js?v=1.1.0-canonical-edit-pending-position"></script>
   <script src="./client/app/submit-workflow.js?v=1.5.15-visible-quote-preview"></script>
@@ -860,7 +857,7 @@
   <script src="./client/app/image-workflow.js?v=1.6.7-stable-turn-identity"></script>
   <script src="./client/app/image-batch-workflow.js?v=1.0.6-action-lifecycle"></script>
   <script src="./client/app/regenerate-workflow.js?v=1.3.0-agent-submit"></script>
-  <script src="./client/app/message-workflow.js?v=1.3.53-screenshot-final-markdown"></script>
+  <script src="./client/app/message-workflow.js?v=1.3.55-canonical-action-order"></script>
   <script src="./client/app/display-history-workflow.js?v=2.0.10-waiting-trace-autoscroll"></script>
   <script src="./client/ui/scroll-metrics.js?v=1.0.0"></script>
   <script src="./client/app/scroll-focus-workflow.js?v=1.3.33"></script>
@@ -872,7 +869,7 @@
   <script src="./client/ui/message-renderer.js?v=1.2.65"></script>
   <script src="./client/ui/web-preview.js?v=1.0.8-preview-card-cache"></script>
   <script src="./client/ui/message-actions.js?v=1.2.80"></script>
-  <script src="./client/ui/image-actions.js?v=1.2.66-png-filename"></script>
+  <script src="./client/ui/image-actions.js?v=1.2.67-action-tooltips"></script>
   <script src="./client/ui/browser.js?v=1.2.65"></script>
   <script src="./client/ui/render-cache.js?v=1.2.67-reasoning-cleanup"></script>
   <script src="./client/ui/render-scheduler.js?v=1.2.67-reasoning-cleanup"></script>

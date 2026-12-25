@@ -1076,27 +1076,6 @@
       }
     }
 
-    function bindMobileMoreActions(node) {
-      const actions = node?.querySelector?.('.msg-actions');
-      const more = node?.querySelector?.('.mobile-more-btn');
-      if (!actions || !more) return;
-      if (actions.dataset.mobileMoreBound === '1') return;
-      actions.dataset.mobileMoreBound = '1';
-      more.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        const expanded = actions.classList.toggle('is-mobile-open');
-        more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-      });
-      actions.addEventListener('click', event => {
-        if (event.target?.closest?.('.mobile-more-btn')) return;
-        if (event.target?.closest?.('button')) {
-          actions.classList.remove('is-mobile-open');
-          more.setAttribute('aria-expanded', 'false');
-        }
-      });
-    }
-
     function resolveMessageActionHandler(name) {
       if (typeof deps?.[name] === 'function') return deps[name];
       if (typeof root?.[name] === 'function') return root[name];
@@ -1105,7 +1084,6 @@
 
     function bindMessageActions(node, role = 'assistant') {
       if (!node?.querySelector) return node;
-      bindMobileMoreActions(node);
       const bind = (selector, handler, keep = true) => {
         const button = node.querySelector(selector);
         if (!button) return null;
@@ -1123,6 +1101,7 @@
       const messageCopyText = resolveMessageActionHandler('messageCopyText');
       const showCopySuccess = resolveMessageActionHandler('showCopySuccess');
       const downloadAnswerFile = resolveMessageActionHandler('downloadAnswerFile');
+      const hasGeneratedImages = role === 'assistant' && !!node.querySelector?.('img.generated-thumb');
       const screenshotModule = deps.messageScreenshot
         || root?.ChatUIApp?.appContext?.getWorkflowModule?.('messageScreenshot')
         || null;
@@ -1142,7 +1121,7 @@
           : getNodeRawText(node);
         if (copyText) await copyText(text);
         showCopySuccess?.(node.querySelector('.copy-btn'));
-      });
+      }, !hasGeneratedImages);
       const screenshotButton = bind('.screenshot-btn', async () => {
         const notify = resolveMessageActionHandler('toast');
         if (!screenshotMessage) {
@@ -1173,7 +1152,6 @@
       }, role === 'assistant');
       // Generated-image messages own their download through the image action clone
       // (data-download-all-images); the text-answer download would be a duplicate.
-      const hasGeneratedImages = role === 'assistant' && !!node.querySelector?.('img.generated-thumb');
       const download = bind('.download-answer-btn', () => downloadAnswerFile?.(node, download), (role === 'assistant' || role === 'error') && !hasGeneratedImages);
       return node;
     }
@@ -1192,6 +1170,7 @@
       const actions = node.querySelector('.msg-actions');
       const template = deps.$ ? deps.$("messageTemplate") : root?.document?.getElementById?.("messageTemplate");
       const templateActions = template?.content?.querySelector?.('.msg-actions');
+      const imageDownload = actions?.querySelector?.('[data-download-all-images]');
       if (actions && templateActions) {
         for (const templateButton of [...templateActions.children]) {
           const className = templateButton.classList?.[0];
@@ -1201,6 +1180,13 @@
         }
       }
       bindMessageActions(node, role);
+      // Generated-image messages omit copy and keep their image download action
+      // last, matching the canonical text-message order after copy is omitted.
+      if (imageDownload?.parentElement === actions) {
+        const screenshot = actions.querySelector('.screenshot-btn');
+        if (screenshot) screenshot.insertAdjacentElement('afterend', imageDownload);
+        else actions.appendChild(imageDownload);
+      }
       applyMessageActionLifecycle(node, options.state, deps.resetMessageActionStates, options);
       return true;
     }

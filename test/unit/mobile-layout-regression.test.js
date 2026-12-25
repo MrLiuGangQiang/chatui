@@ -444,6 +444,75 @@ function testLightSkinsSetContrastingMobileSessionButtonForeground() {
   }
 }
 
+function testMobileFilePickerAnchorsToComposerAttachmentControl() {
+  const html = read('index.html');
+  const actionStart = html.indexOf('<div class="composer-action-left">');
+  const actionEnd = html.indexOf('</div>', actionStart);
+  assert.ok(actionStart >= 0 && actionEnd > actionStart, 'the composer left action group must exist');
+  const actionMarkup = html.slice(actionStart, actionEnd);
+  assert.match(actionMarkup, /id="attachBtn"/, 'the attachment button must stay in the composer left action group');
+  assert.match(
+    actionMarkup,
+    /id="fileInput"[^>]*class="visually-hidden-file-input"/,
+    'the file input must live beside the attachment button so iOS anchors its picker to the composer',
+  );
+  assert.strictEqual(
+    (html.match(/id="fileInput"/g) || []).length,
+    1,
+    'the composer must keep exactly one file input',
+  );
+
+  const css = read('styles/composer.css');
+  const leftRules = ruleBodies(css, '.composer-action-left');
+  assert.ok(
+    leftRules.some(body => /position:relative!important/.test(body)),
+    'the composer left action group must be the positioned containing block for the file input',
+  );
+  const anchorSelectors = [
+    '.composer-action-left > .visually-hidden-file-input',
+    '.composer-action-left .visually-hidden-file-input',
+  ];
+  const anchorRules = anchorSelectors.flatMap(selector => ruleBodies(css, selector));
+  assert.ok(
+    anchorRules.some(body => (
+      /position:absolute!important/.test(body)
+      && /top:auto!important/.test(body)
+      && /bottom:0!important/.test(body)
+      && /left:0!important/.test(body)
+    )),
+    'the hidden file input must be anchored to the bottom-left of the composer attachment control instead of the viewport top-left',
+  );
+}
+
+function testMobileMessageActionsStayExpandedWithoutMoreDisclosure() {
+  const html = read('index.html');
+  assert.ok(!html.includes('mobile-more-btn'), 'mobile message actions must not use a hidden more-button disclosure');
+  const templateStart = html.indexOf('<template id="messageTemplate">');
+  const templateEnd = html.indexOf('</template>', templateStart);
+  const template = templateStart >= 0 && templateEnd > templateStart ? html.slice(templateStart, templateEnd) : '';
+  for (const action of ['quote-btn', 'edit-btn', 'force-image-btn', 'refresh-btn', 'copy-btn', 'screenshot-btn', 'download-answer-btn']) {
+    assert.ok(template.includes(action), 'the message template must keep the ' + action + ' action visible without a disclosure');
+  }
+
+  const flat = read('styles/flat-theme.css');
+  assert.ok(!flat.includes('mobile-more-btn'), 'legacy mobile disclosure styles must be removed');
+  assert.ok(!flat.includes('is-mobile-open'), 'mobile actions must not depend on a collapsed/open state');
+  const hiddenRules = [];
+  for (const block of mediaBlocks(flat, '(max-width:840px)')) {
+    const compact = compactCss(block);
+    for (const match of compact.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const selectors = match[1].split(',').map(part => part.trim());
+      if (!selectors.some(selector => selector.includes('.msg-actions'))) continue;
+      if (/(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(match[2])) hiddenRules.push(match[1].trim());
+    }
+  }
+  assert.deepStrictEqual(hiddenRules, [], 'mobile message actions must stay expanded instead of being hidden by CSS');
+
+  const postSkin = read('styles/message-actions-text.css');
+  assert.ok(!postSkin.includes('mobile-more-btn'), 'post-skin styles must not reference the removed mobile disclosure');
+  assert.ok(!postSkin.includes('attr(title)'), 'desktop message actions must stay icon-only without text labels');
+}
+
 module.exports = [
   testMobileMainReservesTopbarBandAndRemovesHeaderOverlay,
   testMobileHeaderControlsStayInsideReservedBand,
@@ -452,4 +521,6 @@ module.exports = [
   testPhoneRuntimeControlsKeepValuesVisibleWithoutLegacyIconSizing,
   testMobileBatchImageGridUsesResponsiveFullWidthColumns,
   testLightSkinsSetContrastingMobileSessionButtonForeground,
+  testMobileFilePickerAnchorsToComposerAttachmentControl,
+  testMobileMessageActionsStayExpandedWithoutMoreDisclosure,
 ];

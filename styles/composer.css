@@ -111,10 +111,22 @@ body.session-sidebar-collapsed .composer.compact-composer{
   pointer-events:auto!important;
 }
 .composer-action-left{
+  position:relative!important;
   display:flex!important;
   align-items:center!important;
   gap:8px!important;
   min-width:0!important;
+}
+.composer-action-left > .visually-hidden-file-input{
+  position:absolute!important;
+  top:auto!important;
+  right:auto!important;
+  bottom:0!important;
+  left:0!important;
+  width:1px!important;
+  height:1px!important;
+  pointer-events:auto!important;
+  z-index:2!important;
 }
 .composer-action-left,
 .composer-actions,

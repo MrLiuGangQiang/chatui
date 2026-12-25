@@ -557,6 +557,30 @@ async function testResumeClearsStaleJobWithMultipleMasks() {
   assert.strictEqual(cleanedMessages.length, 0, 'invalid stale state must be discarded without persisting an error placeholder');
 }
 
+async function testImageContextRestoreUsesDurableSourceAliases() {
+  const requested = [];
+  const contextApi = imageContextWorkflow.createImageContextWorkflow({
+    getState: () => ({ activeSessionId: 'session-restore-alias', sessions: [] }),
+    getActiveSession: () => ({}),
+    isImageFile,
+    imageRefToFile: async (src, name) => {
+      requested.push(src);
+      return { name, type: 'image/png', size: 7 };
+    },
+  });
+  const restored = await contextApi.restoreImageAttachmentsFromContext({
+    attachments: [
+      { id: 'preview-1', name: 'preview.png', type: 'image/png', previewSrc: 'indexeddb://preview-1' },
+      { id: 'persisted-1', name: 'persisted.png', type: 'image/png', persistedSrc: 'indexeddb://persisted-1' },
+    ],
+  });
+
+  assert.deepStrictEqual(requested, ['indexeddb://preview-1', 'indexeddb://persisted-1']);
+  assert.deepStrictEqual(restored.map(item => item.name), ['preview.png', 'persisted.png']);
+  assert.deepStrictEqual(restored.map(item => item.dataUrl), ['indexeddb://preview-1', 'indexeddb://persisted-1']);
+  assert.ok(restored.every(item => item.file && item.size === 7));
+}
+
 module.exports = [
   testResumeClearsStaleJobWithMultipleMasks,
   testRestoredEditAttachmentsKeepCompleteExecutionBinding,
@@ -570,6 +594,7 @@ module.exports = [
   testTargetReferenceEditGuideMakesTheFinalImagePromptUnambiguous,
   testResumedImageResultPersistsReturnedImageInsteadOfJobInput,
   testMissingImageJobIsTerminalWithoutRestoringOrRepostingMasks,
+  testImageContextRestoreUsesDurableSourceAliases,
 ];
 
 

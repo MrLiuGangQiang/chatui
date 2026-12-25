@@ -220,13 +220,7 @@ html[data-skin="ink"] .usage-feedback-notice {
   box-shadow: var(--ink-shadow) !important;
 }
 
-html[data-skin="ink"] .copy-btn,
-html[data-skin="ink"] .download-btn,
-html[data-skin="ink"] .edit-btn,
-html[data-skin="ink"] .refresh-btn,
-html[data-skin="ink"] .icon-action-btn,
 html[data-skin="ink"] .reasoning-copy-btn,
-html[data-skin="ink"] .image-icon-btn,
 html[data-skin="ink"] .composer-actions .attach-btn,
 html[data-skin="ink"] .composer-actions .session-prompt-btn,
 html[data-skin="ink"] .composer-actions .session-model-btn,
@@ -239,13 +233,7 @@ html[data-skin="ink"] .composer-actions .reasoning-menu-btn {
   box-shadow: 0 3px 10px rgba(46, 60, 54, .06) !important;
 }
 
-html[data-skin="ink"] .copy-btn:hover,
-html[data-skin="ink"] .download-btn:hover,
-html[data-skin="ink"] .edit-btn:hover,
-html[data-skin="ink"] .refresh-btn:hover,
-html[data-skin="ink"] .icon-action-btn:hover,
 html[data-skin="ink"] .reasoning-copy-btn:hover,
-html[data-skin="ink"] .image-icon-btn:hover,
 html[data-skin="ink"] .composer-actions .attach-btn:hover,
 html[data-skin="ink"] .composer-actions .reasoning-toggle:hover,
 html[data-skin="ink"] .composer-actions .reasoning-menu-btn:hover,

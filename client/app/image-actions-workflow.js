@@ -56,17 +56,21 @@
       const t = e.querySelector(".msg-actions");
       if (!t) return;
       t.querySelector(".copy-btn")?.remove();
+      t.querySelector(".download-answer-btn")?.remove();
       t.querySelectorAll("[data-image-action-clone]").forEach(clone => clone.remove());
-      const s = t.querySelector(".refresh-btn"), n = document.createElement("button");
+      const n = document.createElement("button");
       n.className = "image-icon-btn icon-action-btn";
       n.type = "button";
       n.dataset.downloadAllImages = "1";
       n.dataset.imageActionClone = "1";
-      n.title = "下载";
+      n.dataset.tooltip = "下载";
       n.setAttribute("aria-label", "下载");
-      n.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
+      n.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5v14"/><path d="M5 9.5 12 16.5 19 9.5"/><path d="M3 20.5h18"/></svg>';
       n.addEventListener("click", () => downloadAllImagesFromMessage(e, n));
-      s ? t.insertBefore(n, s) : t.appendChild(n);
+      // Text messages order their actions quote -> refresh -> copy -> screenshot
+      // -> download. Generated-image messages omit copy, so download stays last.
+      const screenshot = t.querySelector(".screenshot-btn");
+      screenshot ? screenshot.insertAdjacentElement("afterend", n) : t.appendChild(n);
       // The result renderer still emits a legacy in-bubble download row. The
       // message action bar owns image downloads now, so remove that leftover
       // instead of leaving a hidden duplicate in the transcript.

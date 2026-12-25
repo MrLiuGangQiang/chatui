@@ -430,14 +430,26 @@
       const attachments = Array.isArray(sourceAttachments) ? sourceAttachments : [];
       const result = [];
       for (const item of attachments) {
-        if (!item?.src) continue;
-        const file = await imageRefToFile(item.src, item.name || 'image.png');
+        const source = [
+          item?.src,
+          item?.persistedSrc,
+          item?.persisted_src,
+          item?.previewSrc,
+          item?.preview_src,
+          item?.dataUrl,
+          item?.data_url,
+        ].map(value => String(value || '').trim()).find(Boolean) || '';
+        if (!source) continue;
+        const file = await imageRefToFile(source, item.name || 'image.png');
         // Restored attachments cross the execution boundary as one atomic
         // binding: keep the complete route metadata (key/type/role/id/source)
         // from the persisted context, otherwise imageFilesToJobPayload rejects
         // the partial binding with EXECUTION_RESOURCE_BINDING_INVALID after a
         // refresh/resume of an edit or reference-generation job.
-        const dataMime = /^data:(image\/[a-z0-9.+-]+)/i.exec(String(item.src || ''))?.[1]?.toLowerCase() || '';
+        const dataMime = /^data:(image\/[a-z0-9.+-]+)/i.exec(source)?.[1]?.toLowerCase() || '';
+        const inlineDataUrl = [item.dataUrl, item.data_url]
+          .map(value => String(value || '').trim())
+          .find(value => /^data:image\//i.test(value)) || '';
         const mime = String(item.type || file.type || dataMime || '').trim().toLowerCase();
         if (!mime) throw new Error('图片上下文缺少 MIME 类型，请重新上传后重试');
         result.push({
@@ -446,7 +458,7 @@
           name: item.name || file.name,
           type: mime,
           size: file.size,
-          dataUrl: item.src,
+          dataUrl: inlineDataUrl || source,
           text: '',
           routeRole: item.routeRole || item.route_role || item.role || (role === 'mask' ? 'mask' : ''),
         });

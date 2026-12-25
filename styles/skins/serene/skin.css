@@ -202,13 +202,7 @@ html[data-skin="serene"] .usage-feedback-notice {
   box-shadow: var(--serene-shadow) !important;
 }
 
-html[data-skin="serene"] .copy-btn,
-html[data-skin="serene"] .download-btn,
-html[data-skin="serene"] .edit-btn,
-html[data-skin="serene"] .refresh-btn,
-html[data-skin="serene"] .icon-action-btn,
 html[data-skin="serene"] .reasoning-copy-btn,
-html[data-skin="serene"] .image-icon-btn,
 html[data-skin="serene"] .composer-actions .attach-btn,
 html[data-skin="serene"] .composer-actions .session-prompt-btn,
 html[data-skin="serene"] .composer-actions .session-model-btn,

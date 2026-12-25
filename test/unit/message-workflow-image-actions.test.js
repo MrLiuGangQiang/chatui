@@ -4,6 +4,18 @@ const assert = require('assert');
 const { JSDOM } = require('jsdom');
 const messageWorkflow = require('../../client/app/message-workflow');
 const imageActionsWorkflow = require('../../client/app/image-actions-workflow');
+const imageActions = require('../../client/ui/image-actions');
+
+function orderedActionKeys(container) {
+  return [...container.querySelectorAll('.msg-actions > button')].map(button => {
+    if (button.dataset.downloadAllImages || button.classList.contains('download-answer-btn')) return 'download';
+    if (button.classList.contains('quote-btn')) return 'quote';
+    if (button.classList.contains('refresh-btn')) return 'refresh';
+    if (button.classList.contains('copy-btn')) return 'copy';
+    if (button.classList.contains('screenshot-btn')) return 'screenshot';
+    return button.className.split(' ')[0];
+  });
+}
 
 function createFixture() {
   const dom = new JSDOM(`
@@ -14,12 +26,12 @@ function createFixture() {
         <div class="bubble-wrap">
           <div class="bubble"><div class="content markdown-body"></div></div>
           <div class="msg-actions">
-            <button class="mobile-more-btn icon-action-btn"></button>
             <button class="quote-btn icon-action-btn"></button>
             <button class="edit-btn icon-action-btn"></button>
             <button class="force-image-btn icon-action-btn"></button>
             <button class="refresh-btn icon-action-btn" title="重新生成"></button>
             <button class="copy-btn icon-action-btn"></button>
+            <button class="screenshot-btn icon-action-btn"></button>
             <button class="download-answer-btn icon-action-btn"></button>
           </div>
         </div>
@@ -49,7 +61,6 @@ function createFixture() {
     withSentQuotePreview: value => String(value || ''),
     cleanupGeneratedImageNumberArtifacts: noop,
     bindSentQuotePreviews: noop,
-    bindMobileMoreActions: noop,
     selectQuotedMessage: noop,
     editUserMessage: noop,
     forceImageFromUserMessage: noop,
@@ -202,6 +213,27 @@ function testCompletedImageActionsDropTheLegacyInlineDownloadRow() {
       'an image message must expose exactly one download-all entry');
     assert.ok(node.querySelector('.msg-actions [data-download-all-images]'),
       'the remaining download entry must live in the message action bar');
+    const downloadAll = node.querySelector('.msg-actions [data-download-all-images]');
+    assert.ok(downloadAll.getAttribute('data-tooltip'),
+      'the moved image download action must carry the shared custom tooltip label');
+    assert.strictEqual(downloadAll.hasAttribute('title'), false,
+      'the moved image download action must not add a native title tooltip');
+    const sharedDownload = fixture.document.createElement('div');
+    sharedDownload.innerHTML = imageActions.downloadImageButtonHtml('', '');
+    assert.strictEqual(downloadAll.querySelector('svg').innerHTML, sharedDownload.querySelector('svg').innerHTML,
+      'the moved image download action must reuse the shared optically matched download glyph');
+    const canonicalTextOrder = ['quote', 'refresh', 'copy', 'screenshot', 'download'];
+    assert.deepStrictEqual(orderedActionKeys(node), canonicalTextOrder.filter(key => key !== 'copy'),
+      'generated-image actions must follow the text-message order with copy omitted');
+    const textNode = fixture.workflow.addMessage('assistant', '<p>文字回答</p>', {
+      html: true, rawText: '文字回答', skipSave: true,
+    });
+    fixture.workflow.reconcileMessageActions(textNode, { state: 'ready' });
+    assert.deepStrictEqual(orderedActionKeys(textNode), canonicalTextOrder,
+      'text messages must define the canonical action order');
+    assert.strictEqual(orderedActionKeys(node).filter(key => key !== 'download').join(','),
+      orderedActionKeys(textNode).filter(key => key !== 'copy' && key !== 'download').join(','),
+      'shared actions must keep the same relative order on image and text messages');
   } finally {
     fixture.dom.window.close();
   }
@@ -215,22 +247,32 @@ function testEnsureMessageActionsRestoresDroppedImageMessageActions() {
     });
     node.querySelector('.content').innerHTML = '<div class="generated-image-grid"><img class="generated-thumb" data-persisted-src="indexeddb://image-1" src="blob:live" /></div>';
     const actions = node.querySelector('.msg-actions');
+    const imageDownload = fixture.document.createElement('button');
+    imageDownload.className = 'image-icon-btn icon-action-btn';
+    imageDownload.dataset.downloadAllImages = '1';
+    imageDownload.dataset.imageActionClone = '1';
+    actions.appendChild(imageDownload);
     actions.querySelectorAll('.quote-btn,.copy-btn,.download-answer-btn').forEach(button => button.remove());
     assert.strictEqual(actions.querySelector('.quote-btn'), null);
 
     assert.strictEqual(fixture.workflow.ensureMessageActions(node), true);
     assert.ok(actions.querySelector('.quote-btn'), 'quote action must be restored from the shared template');
-    assert.ok(actions.querySelector('.copy-btn'), 'copy action must be restored through the shared binding');
+    assert.strictEqual(actions.querySelector('.copy-btn'), null,
+      'a generated-image message must not restore the text copy action');
     assert.strictEqual(actions.querySelector('.download-answer-btn'), null,
       'a generated-image message must not restore the text-answer download action');
     assert.ok(actions.querySelector('.refresh-btn'), 'refresh action must stay');
+    assert.deepStrictEqual(orderedActionKeys(node), ['quote', 'refresh', 'screenshot', 'download'],
+      'restored image actions must stay in canonical text order with copy omitted and download last');
     assert.deepStrictEqual(
-      [...actions.querySelectorAll('.quote-btn,.copy-btn,.refresh-btn')].map(button => button.dataset.messageActionBound),
+      [...actions.querySelectorAll('.quote-btn,.refresh-btn,.screenshot-btn')].map(button => button.dataset.messageActionBound),
       ['1', '1', '1'],
       'restored buttons must be bound through the shared message-action path',
     );
     fixture.workflow.ensureMessageActions(node);
     assert.strictEqual(actions.querySelectorAll('.quote-btn').length, 1, 'ensureMessageActions must stay idempotent');
+    assert.deepStrictEqual(orderedActionKeys(node), ['quote', 'refresh', 'screenshot', 'download'],
+      'repeated reconciliation must keep the canonical image action order');
   } finally {
     fixture.dom.window.close();
   }

@@ -538,8 +538,8 @@
     const mark = documentRef.createElement('span');
     mark.className = 'chatui-screenshot-preview-mark';
     mark.appendChild(createIcon(documentRef, [
-      'M4 7.5h3l1.4-2h7.2L17 7.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z',
-      'M12 10a3 3 0 1 0 0 6a3 3 0 0 0 0-6Z',
+      'M3.5 6h2.9L7.8 3.5h8.4l1.4 2.5h2.9A1.5 1.5 0 0 1 22 7.5v11.5a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 19V7.5A1.5 1.5 0 0 1 3.5 6Z',
+      'M12 8.8a4 4 0 1 0 0 8a4 4 0 0 0 0-8Z',
     ]));
 
     const headingCopy = documentRef.createElement('div');

@@ -8,7 +8,7 @@
 @media (min-width:841px){
   .message .msg-actions,
   html[data-skin] .msg-actions{
-    gap:4px!important;
+    gap:2px!important;
     align-items:center!important;
   }
   .message .msg-actions .icon-action-btn:not(.mobile-more-btn),
@@ -27,7 +27,7 @@
     max-height:28px!important;
     flex:0 0 auto!important;
     aspect-ratio:auto!important;
-    padding:0 10px!important;
+    padding:0 7px!important;
     margin:0!important;
     border:0!important;
     border-radius:8px!important;
@@ -174,7 +174,7 @@
   place-items:center!important;
   width:auto!important;
   max-width:none!important;
-  padding:0 10px!important;
+  padding:0 7px!important;
 }
 .msg-actions .copy-btn.icon-action-btn.copied .copy-success-icon,
 .msg-actions .copy-btn.icon-action-btn.copied:hover .copy-success-icon,

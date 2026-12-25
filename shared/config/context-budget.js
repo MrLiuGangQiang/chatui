@@ -181,20 +181,21 @@ function applyContextBudget(messages = [], options = {}) {
   const groups = groupHistoryTurns(optionalEntries);
 
   const retainedGroups = [];
-  const omittedGroups = [];
+  let omittedStart = 0;
   let used = requiredTokens;
   for (let index = groups.length - 1; index >= 0; index -= 1) {
     const group = groups[index];
     const cost = estimateMessagesTokens(group.map(entry => entry.message));
-    if (used + cost <= inputBudgetTokens) {
-      retainedGroups.unshift(group);
-      used += cost;
-    } else {
-      omittedGroups.unshift(group);
+    if (used + cost > inputBudgetTokens) {
+      // Keep a contiguous newest suffix; older turns must not jump ahead of an omitted newer turn.
+      omittedStart = index + 1;
+      break;
     }
+    retainedGroups.unshift(group);
+    used += cost;
   }
 
-  let omittedEntries = omittedGroups.flat();
+  let omittedEntries = groups.slice(0, omittedStart).flat();
   let summary = null;
   let summaryInserted = false;
   const summarizeOmitted = options.summarizeOmitted !== false;

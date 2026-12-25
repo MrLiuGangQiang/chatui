@@ -481,6 +481,149 @@ function testBuildAgentMessagesTruncatesReplacementHistory() {
   assert.ok(!messages.some(message => message.content === '需要重答的回答'));
 }
 
+function testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory() {
+  const history = [
+    { role: 'user', content: '给我几个迁移方案' },
+    {
+      role: 'assistant',
+      content: '有三种方案：\n1. 停机迁移\n2. 增量同步并保留回滚记录\n3. 双写迁移',
+    },
+  ];
+  for (let index = 0; index < 100; index += 1) {
+    history.push({
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content: `历史填充 ${index}`,
+    });
+  }
+  const current = { role: 'user', content: '继续改之前说的第二种方案' };
+  const session = { messages: [...history, current] };
+
+  const messages = agentWorkflow.buildAgentMessages({
+    session,
+    promptText: current.content,
+    currentUserMessageIndex: history.length,
+    config: {},
+  }, { isChatStatusText: formatting.isChatStatusText });
+
+  assert.strictEqual(messages[0].role, 'system');
+  assert.match(messages[0].content, /\[较早历史结构化摘要\]/);
+  assert.match(messages[0].content, /增量同步并保留回滚记录/);
+  const currentMessage = messages.at(-1);
+  assert.strictEqual(currentMessage.role, 'user');
+  assert.match(currentMessage.content, /继续改之前说的第二种方案/);
+  assert.match(currentMessage.content, /\[历史指代承接/);
+  assert.match(currentMessage.content, /增量同步并保留回滚记录/);
+  assert.strictEqual(
+    messages.filter(message => message.role === 'user' || message.role === 'assistant').length,
+    97,
+    'the request must keep the 96 recent history messages plus the current user turn',
+  );
+  assert.ok(messages.some(message => message.content === '历史填充 99'));
+  assert.strictEqual(session.messages.length, 103, 'building outbound context must not mutate session history');
+}
+
+function testLongAgentHistorySummaryCoversMessagesThatServerMayTrim() {
+  const history = [
+    { role: 'user', content: '先给我几个支付方案' },
+    { role: 'assistant', content: '方案一：轮询查询\n方案二：异步通知' },
+  ];
+  for (let index = 2; index < 102; index += 1) {
+    const content = index === 20
+      ? '阶段约束：必须保留本地降级路径'
+      : `历史填充 ${index}`;
+    history.push({
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content,
+    });
+  }
+  const current = { role: 'user', content: '继续现在的话题' };
+  const session = { messages: [...history, current] };
+
+  const messages = agentWorkflow.buildAgentMessages({
+    session,
+    promptText: current.content,
+    currentUserMessageIndex: history.length,
+    config: {},
+  }, { isChatStatusText: formatting.isChatStatusText });
+
+  const summary = messages.find(message => message.role === 'system');
+  assert.ok(summary, 'long histories must include a structured summary');
+  assert.match(summary.content, /阶段约束：必须保留本地降级路径/,
+    'messages inside the raw window that a smaller server budget may trim must already be summarized');
+  assert.ok(messages.some(message => message.content === '阶段约束：必须保留本地降级路径'),
+    'the raw recent window must remain unchanged');
+  assert.strictEqual(
+    messages.filter(message => message.role === 'user' || message.role === 'assistant').length,
+    97,
+    'the request must still keep the 96 recent history messages plus the current user turn',
+  );
+}
+
+function testBuildAgentMessagesSkipsRecentReferenceAndManualQuoteAutoRecall() {
+  const recentMessages = agentWorkflow.buildAgentMessages({
+    session: {
+      messages: [
+        { role: 'user', content: '给我几个缓存方案' },
+        { role: 'assistant', content: '方案一：本地缓存\n方案二：Redis 缓存' },
+        { role: 'user', content: '继续改之前说的第二种方案' },
+      ],
+    },
+    promptText: '继续改之前说的第二种方案',
+    currentUserMessageIndex: 2,
+    config: {},
+  }, { isChatStatusText: formatting.isChatStatusText });
+  assert.ok(!recentMessages.some(message => message.role === 'system'), 'short sessions must not gain a summary message');
+  assert.ok(!recentMessages.at(-1).content.includes('[历史指代承接'),
+    'a unique candidate already present in recent history must not be duplicated');
+
+  const history = [
+    { role: 'user', content: '给我几个缓存方案' },
+    { role: 'assistant', content: '方案一：本地缓存\n方案二：Redis 缓存' },
+  ];
+  for (let index = 0; index < 100; index += 1) {
+    history.push({ role: index % 2 === 0 ? 'user' : 'assistant', content: `历史填充 ${index}` });
+  }
+  const currentIndex = history.length;
+  const quotedMessages = agentWorkflow.buildAgentMessages({
+    session: { messages: [...history, { role: 'user', content: '继续改之前说的第二种方案' }] },
+    promptText: '继续改之前说的第二种方案',
+    currentUserMessageIndex: currentIndex,
+    quotedMessage: { role: 'assistant', content: '用户明确引用的消息' },
+    config: {},
+  }, { isChatStatusText: formatting.isChatStatusText });
+  const current = quotedMessages.at(-1);
+  assert.match(current.content, /引用消息：\n> 用户明确引用的消息/);
+  assert.ok(!current.content.includes('[历史指代承接'), 'manual quotes must take precedence over automatic history recall');
+}
+
+function testBuildAgentMessagesRecallRespectsReplacementCutoff() {
+  const sessionMessages = [
+    { role: 'user', content: '给我几个方案' },
+    { role: 'assistant', content: '方案一：旧方案\n方案二：增量同步旧版' },
+  ];
+  for (let index = 0; index < 102; index += 1) {
+    sessionMessages.push({ role: index % 2 === 0 ? 'user' : 'assistant', content: `重答前历史 ${index}` });
+  }
+  sessionMessages.push(
+    { role: 'user', content: '需要重答的问题' },
+    { role: 'assistant', content: '需要重答的回答' },
+    { role: 'user', content: '未来问题' },
+    { role: 'assistant', content: '未来方案：\n1. 无关\n2. FUTURE_SECOND_PLAN' },
+  );
+  const replacementIndex = 104;
+  const messages = agentWorkflow.buildAgentMessages({
+    session: { messages: sessionMessages },
+    promptText: '继续改之前说的第二种方案',
+    replacementIndex,
+    config: {},
+  }, { isChatStatusText: formatting.isChatStatusText });
+
+  assert.match(messages[0].content, /\[较早历史结构化摘要\]/);
+  assert.match(messages.at(-1).content, /增量同步旧版/);
+  const serialized = JSON.stringify(messages);
+  assert.ok(!serialized.includes('需要重答的回答'), 'the replaced answer must not enter recall context');
+  assert.ok(!serialized.includes('FUTURE_SECOND_PLAN'), 'future turns must not enter recall context');
+}
 async function testRunAgentStreamsTraceAndCommitsFinalText() {
   const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
   const node = dom.window.document.querySelector('.message');
@@ -3390,6 +3533,10 @@ module.exports = [
   testBuildAgentRequestUsesGlobalWebSearchPreference,
   testBuildAgentRequestNormalizesBearerClientTokens,
   testBuildAgentMessagesTruncatesReplacementHistory,
+  testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory,
+  testLongAgentHistorySummaryCoversMessagesThatServerMayTrim,
+  testBuildAgentMessagesSkipsRecentReferenceAndManualQuoteAutoRecall,
+  testBuildAgentMessagesRecallRespectsReplacementCutoff,
   testRunAgentStreamsTraceAndCommitsFinalText,
   testAgentTraceKeepsPrepareRowWhenUnderstandingStarts,
   testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer,

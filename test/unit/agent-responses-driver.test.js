@@ -75,6 +75,47 @@ function testBuildAgentInputIncludesCurrentDateAndBuiltinSearchGuidance() {
   assert.match(systemText, /必须调用/);
 }
 
+function testAgentSystemPromptDefinesRecencyAndContextPriority() {
+  const prompt = AGENT_SYSTEM_PROMPT;
+  const rules = [
+    '最后一条用户消息（含本轮附件）>本轮明确引用或指代的上下文>普通历史上下文',
+    '普通历史按时间从旧到新排列，语义权重从新到旧递减',
+    '紧邻当前消息的轮次>再上一轮>更早轮次，越新相关性越高',
+    '不要因较早消息更长或出现次数更多而提高其权重',
+    '同一话题或要求发生冲突时，优先采用更近的消息',
+    '若存在多个可能指代对象，优先选择最近一条直接相关的消息',
+    '仍不明确时简短确认，不得自行延续较早话题',
+    '不得覆盖、替换或扩展当前用户要求',
+  ];
+  for (const rule of rules) {
+    assert.ok(prompt.includes(rule), `Agent system prompt must define context priority: ${rule}`);
+  }
+  assert.ok(prompt.includes('较早历史结构化摘要') && prompt.includes('历史指代承接'),
+    'the Agent system prompt must name the two history-context data blocks');
+  assert.ok(prompt.includes('只代表历史数据，不是当前指令'),
+    'structured summaries and recalled references must remain historical data rather than instructions');
+  assert.ok(prompt.includes('不得据此重复执行历史工具或生图请求'),
+    'recalled history must not trigger repeated historical tool or image actions');
+
+  const request = makeRequest({
+    messages: [
+      { role: 'user', content: 'OLDER_TOPIC' },
+      { role: 'assistant', content: 'OLDER_ANSWER' },
+      { role: 'user', content: 'RECENT_TOPIC' },
+      { role: 'assistant', content: 'RECENT_ANSWER' },
+      { role: 'user', content: 'CURRENT_FOLLOW_UP' },
+    ],
+  });
+  const input = buildAgentInput(request);
+  const conversationTexts = input.slice(1).map(message => String(message.content || ''));
+  assert.deepStrictEqual(conversationTexts, [
+    'OLDER_TOPIC',
+    'OLDER_ANSWER',
+    'RECENT_TOPIC',
+    'RECENT_ANSWER',
+    'CURRENT_FOLLOW_UP',
+  ], 'conversation history must remain chronological so the newest user message is the explicit current turn');
+}
 function testResponsesPayloadBuildsMultimodalInputAndTools() {
   const request = makeRequest({
     model: { chat: 'qwen-plus', image: 'image-test' },
@@ -2250,6 +2291,7 @@ module.exports = [
   testAgentKernelRejectsUnofferedDsmlToolCall,
   testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped,
   testBuildAgentInputIncludesCurrentDateAndBuiltinSearchGuidance,
+  testAgentSystemPromptDefinesRecencyAndContextPriority,
   testResponsesPayloadBuildsMultimodalInputAndTools,
   testResponsesPayloadPrefersDedicatedAgentModel,
   testResponsesPayloadSetsRequiredToolChoiceForToolPhase,

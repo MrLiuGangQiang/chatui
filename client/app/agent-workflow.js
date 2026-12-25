@@ -12,11 +12,16 @@
     || (typeof require === 'function' ? require('./session-config') : {});
   const formattingFallback = root?.ChatUIAppFormatting
     || (typeof require === 'function' ? require('./formatting') : {});
+  const contextRecall = registry?.get?.('contextRecall')
+    || (typeof require === 'function' ? require('../core/context-recall') : {});
 
   const WAITING_TEXT = '正在处理你的请求';
   const MAX_HISTORY_MESSAGES = 96;
   const MAX_MESSAGE_CHARS = 24000;
   const MAX_HISTORY_CHARS = 160000;
+  const MAX_HISTORY_SUMMARY_CHARS = 4800;
+  const MAX_REFERENCE_CONTEXT_CHARS = 3200;
+  const RECENT_UNSUMMARIZED_MESSAGES = 24;
   const MAX_RESOURCE_TEXT_CHARS = 60000;
   const MAX_AGENT_RESOURCES = Math.max(1, Number(contract.AGENT_MAX_RESOURCES) || 64);
   const MAX_AGENT_IMAGE_TASK = Math.max(1, Number(contract.AGENT_IMAGE_TASK_MAX) || 16);
@@ -921,12 +926,27 @@
       totalChars += message.content.length;
     }
     kept.reverse();
+    const keptSourceIndexes = kept.map(message => message.sourceIndex);
+    const omittedHistory = mapped.slice(0, Math.max(0, mapped.length - kept.length));
+    // Server-side context budgeting can trim part of the 96-message raw window.
+    // For long chats, summarize everything before the newest 24 messages so the
+    // fallback summary already covers likely-trimmed turns without changing the
+    // raw-window size.
+    const summaryHistory = mapped.length > MAX_HISTORY_MESSAGES
+      ? mapped.slice(0, Math.max(omittedHistory.length, mapped.length - RECENT_UNSUMMARIZED_MESSAGES))
+      : omittedHistory;
 
     const messages = [];
     const systemPrompt = cleanAgentText(
       session?.hasSystemPromptOverride ? session?.systemPrompt : (options.config?.systemPrompt || ''),
     );
     if (systemPrompt) messages.push({ role: 'system', content: systemPrompt.slice(0, MAX_MESSAGE_CHARS) });
+    if (summaryHistory.length && typeof contextRecall?.buildStructuredHistorySummary === 'function') {
+      const historySummary = contextRecall.buildStructuredHistorySummary(summaryHistory, {
+        maxChars: MAX_HISTORY_SUMMARY_CHARS,
+      });
+      if (historySummary) messages.push({ role: 'system', content: historySummary });
+    }
     for (const message of kept) {
       const resourceIds = message.role === 'user' ? (anchorsByMessage.get(message.sourceIndex) || []) : [];
       if (!resourceIds.length) {
@@ -946,6 +966,7 @@
     }
 
     let current = cleanAgentText(options.promptText ?? options.rawPromptText ?? '');
+    const promptText = current;
     const quoteText = cleanAgentText(extractMessageText(options.quotedMessage || {}));
     if (quoteText) {
       const quoted = quoteText.slice(0, 2000).replace(/\n/g, '\n> ');
@@ -957,11 +978,24 @@
       current = [current, `附件说明：\n${notes.map(note => `- ${note.slice(0, 400)}`).join('\n')}`].filter(Boolean).join('\n\n');
     }
     if (!current) current = '请分析本轮附件。';
+    if (promptText && !options.quotedMessage && typeof contextRecall?.buildHistoricalReferenceContext === 'function') {
+      const referenceContext = contextRecall.buildHistoricalReferenceContext({
+        messages: mapped,
+        prompt: promptText,
+        recentSourceIndexes: keptSourceIndexes,
+        maxChars: MAX_REFERENCE_CONTEXT_CHARS,
+      });
+      if (referenceContext) current = [current, referenceContext].filter(Boolean).join('\n\n');
+    }
     messages.push({ role: 'user', content: current.slice(0, MAX_MESSAGE_CHARS) });
 
     if (messages.length > 512) {
-      const system = messages[0]?.role === 'system' ? [messages[0]] : [];
-      return [...system, ...messages.slice(-(512 - system.length))];
+      const leadingSystem = [];
+      while (leadingSystem.length < 8 && leadingSystem.length < messages.length
+        && messages[leadingSystem.length]?.role === 'system') {
+        leadingSystem.push(messages[leadingSystem.length]);
+      }
+      return [...leadingSystem, ...messages.slice(-(512 - leadingSystem.length))];
     }
     return messages;
   }

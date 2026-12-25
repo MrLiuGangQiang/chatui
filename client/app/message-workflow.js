@@ -1,6 +1,9 @@
 (function initChatUIAppMessageWorkflow(root) {
   // Intentionally not strict: message rendering bodies are migrated from app.js and resolved through a deps scope.
 
+  const textHash = root?.[Symbol.for('chatui.module-registry.v1')]?.get('textHash')
+    || (typeof require === 'function' ? require('../core/text-hash') : {});
+  const fallbackContentHash = textHash.contentHash || (value => `${String(value || '').length}:0`);
   const MESSAGE_ACTION_STATES = Object.freeze({ PENDING: 'pending', READY: 'ready' });
 
   function messageActionRole(node) {
@@ -606,6 +609,131 @@
       }
     }
 
+    function messageContentHash(value = '') {
+      return typeof deps.chatuiContentHash === 'function'
+        ? deps.chatuiContentHash(value)
+        : fallbackContentHash(value);
+    }
+
+    function cancelProgressiveMessageRender(messageNode) {
+      try { messageNode?.__progressiveCleanup?.(); } catch {}
+      if (typeof messageNode?.__progressiveCleanup === 'function') delete messageNode.__progressiveCleanup;
+      if (!messageNode?.dataset) return;
+      delete messageNode.dataset.progressiveRendering;
+      delete messageNode.dataset.progressiveOffscreen;
+      delete messageNode.dataset.progressiveRenderToken;
+    }
+
+    function clearScreenshotMarkdownState(messageNode) {
+      cancelProgressiveMessageRender(messageNode);
+      messageNode?.querySelector?.('.content')?.classList?.remove('markdown-stream-fallback-text');
+      if (!messageNode?.dataset) return;
+      delete messageNode.dataset.streamingMarkdownMode;
+      delete messageNode.dataset.streamingMarkdownConsumed;
+      delete messageNode.dataset.streamingMarkdownTail;
+      delete messageNode.dataset.deferEnhance;
+    }
+
+    // Screenshot clones the live DOM, so converge preview/lazy/streaming projections
+    // to the same final Markdown DOM before capture.
+    async function ensureMessageScreenshotReady(messageNode) {
+      const content = messageNode?.querySelector?.('.content');
+      if (!content) return;
+      const rawText = getNodeRawText(messageNode);
+      const rawHash = rawText ? messageContentHash(rawText) : String(messageNode.dataset.rawHash || '');
+      const streamingPreviewSelector = '.markdown-preview-lite, .markdown-stream-fallback-text, [data-markdown-streaming-tail], [data-markdown-streaming-code], [data-markdown-streaming-table]';
+      const hasProgressive = messageNode.dataset.progressiveRendering === '1'
+        || typeof messageNode.__progressiveCleanup === 'function';
+      const hasLazyPlaceholder = messageNode.dataset.lazyMarkdown === '1'
+        || !!content.querySelector?.('.markdown-lazy-placeholder');
+      const hasDeferredContent = messageNode.dataset.deferEnhance === '1';
+      const hasStreamingPreview = !!messageNode.dataset.streamingMarkdownMode
+        || content.classList?.contains('markdown-stream-fallback-text')
+        || !!content.querySelector?.(streamingPreviewSelector);
+      const hasRichMedia = !!content.querySelector?.('.generated-image-item, .generated-image-grid, img.generated-thumb, .user-attachment-preview-grid');
+      const hashOutdated = !!rawText && !hasRichMedia && messageNode.dataset.renderedHash !== rawHash;
+      const hasActiveStreamRenderer = !!(messageNode.__markdownLiveStream || messageNode.__markdownStreamingRenderer);
+      const needsMarkdownFinalization = hasProgressive || hasLazyPlaceholder || hasDeferredContent
+        || hasStreamingPreview || hashOutdated || hasActiveStreamRenderer;
+
+      if (hasProgressive) cancelProgressiveMessageRender(messageNode);
+
+      let finalRendered = !needsMarkdownFinalization;
+      let wroteFinalContent = false;
+      const activeStream = typeof messageNode.__markdownLiveStream?.final === 'function'
+        ? messageNode.__markdownLiveStream
+        : typeof messageNode.__markdownStreamingRenderer?.final === 'function'
+          ? messageNode.__markdownStreamingRenderer
+          : null;
+      if (activeStream) {
+        try {
+          const result = await activeStream.final(content, rawText);
+          const mode = String(result?.mode || '');
+          finalRendered = !!result && mode !== 'missing-renderer' && mode !== 'no-container' && mode !== 'noop';
+          wroteFinalContent = finalRendered;
+        } catch (error) {
+          console.warn('[chatui] screenshot stream finalization failed', error);
+          finalRendered = false;
+        } finally {
+          disposeMessageStreamRenderers(messageNode);
+        }
+        if (finalRendered && content.querySelector?.(streamingPreviewSelector)) finalRendered = false;
+      } else if (hasActiveStreamRenderer) {
+        disposeMessageStreamRenderers(messageNode);
+        finalRendered = false;
+      }
+
+      if (!finalRendered) {
+        cancelProgressiveMessageRender(messageNode);
+        disposeMessageStreamRenderers(messageNode);
+        let renderedByLazyHelper = false;
+        if (hasLazyPlaceholder && typeof deps.chatuiRenderLazyMessage === 'function' && rawText) {
+          if (rawHash) messageNode.dataset.rawHash = rawHash;
+          try {
+            deps.chatuiRenderLazyMessage(messageNode, { force: true });
+            renderedByLazyHelper = messageNode.dataset.lazyMarkdown !== '1'
+              && !content.querySelector?.('.markdown-lazy-placeholder');
+          } catch (error) {
+            console.warn('[chatui] screenshot lazy markdown render failed', error);
+          }
+        }
+        if (!renderedByLazyHelper) {
+          if (typeof deps.renderMarkdown !== 'function') throw new Error('renderMarkdown is required for message screenshots');
+          content.style.minHeight = '';
+          replaceMessageContentHtml(content, deps.renderMarkdown(rawText), { preserveBoundary: true });
+        }
+        messageNode.dataset.lazyMarkdown = '0';
+        delete messageNode.dataset.enhancedHash;
+        wroteFinalContent = true;
+      }
+
+      clearScreenshotMarkdownState(messageNode);
+      if (wroteFinalContent && rawHash) {
+        messageNode.dataset.rawHash = rawHash;
+        messageNode.dataset.renderedHash = rawHash;
+      }
+      cleanupGeneratedImageNumberArtifacts(messageNode);
+      if (typeof deps.bindInlineCopyButtons === 'function') deps.bindInlineCopyButtons(messageNode);
+      // Normal rendering starts enhancement without awaiting it; capture needs the final pass.
+      if (typeof deps.enhanceRenderedMarkdown === 'function') {
+        try {
+          await Promise.resolve(deps.enhanceRenderedMarkdown(messageNode, {
+            deferMermaid: false,
+            allowResourceLoad: true,
+            autoRenderMermaid: true,
+            forceMermaid: true,
+          }));
+        } catch (error) {
+          console.warn('[chatui] screenshot markdown enhancement failed', error);
+        }
+      }
+      cleanupGeneratedImageNumberArtifacts(messageNode);
+      if (typeof deps.hydrateMessageMedia === 'function') deps.hydrateMessageMedia(messageNode, { save: false });
+      if (rawText) syncWebPreviews(messageNode, rawText);
+      bindSentQuotePreviews(messageNode);
+      if (rawHash && (wroteFinalContent || messageNode.dataset.renderedHash === rawHash)) messageNode.dataset.enhancedHash = rawHash;
+    }
+
     function createLiveMarkdownStream(messageNode, options = {}) {
       const factory = getWorkflowModule('markdownLiveStream')?.createMarkdownLiveStream;
       if (factory) return factory({
@@ -1029,12 +1157,13 @@
         const resetBusy = resolveMessageActionHandler('resetActionButtonState');
         if (screenshotButton && markBusy) markBusy(screenshotButton);
         try {
-          const needsImageHydration = typeof deps.resolvePersistedImages === 'function'
-            && node.querySelector?.('img[data-persisted-src], img[src^="indexeddb://"]');
           await screenshotMessage(node, {
             trigger: screenshotButton,
             notify,
-            beforeRender: needsImageHydration ? () => deps.resolvePersistedImages(node) : undefined,
+            beforeRender: async () => {
+              await ensureMessageScreenshotReady(node);
+              if (typeof deps.resolvePersistedImages === 'function') await deps.resolvePersistedImages(node);
+            },
           });
         } catch (error) {
           notify?.(error?.message || '截图失败，请重试');

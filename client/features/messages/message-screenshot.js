@@ -327,14 +327,32 @@
 
     const content = documentRef.createElement('div');
     content.className = 'chatui-screenshot-progress-content';
-    const label = documentRef.createElement('span');
-    label.className = 'chatui-screenshot-progress-label';
-    label.textContent = '截图生成中';
-    const track = documentRef.createElement('span');
-    track.className = 'chatui-screenshot-progress-track';
-    track.setAttribute('aria-hidden', 'true');
-    track.appendChild(documentRef.createElement('span'));
-    content.append(label, track);
+
+    const spinner = documentRef.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    spinner.setAttribute('class', 'chatui-screenshot-progress-spinner');
+    spinner.setAttribute('viewBox', '0 0 72 72');
+    spinner.setAttribute('aria-hidden', 'true');
+    spinner.setAttribute('focusable', 'false');
+    const ringTrack = documentRef.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    ringTrack.setAttribute('class', 'chatui-screenshot-progress-ring-track');
+    ringTrack.setAttribute('cx', '36');
+    ringTrack.setAttribute('cy', '36');
+    ringTrack.setAttribute('r', '28');
+    const ringArc = documentRef.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    ringArc.setAttribute('class', 'chatui-screenshot-progress-ring-arc');
+    ringArc.setAttribute('cx', '36');
+    ringArc.setAttribute('cy', '36');
+    ringArc.setAttribute('r', '28');
+    spinner.append(ringTrack, ringArc);
+
+    const title = documentRef.createElement('span');
+    title.className = 'chatui-screenshot-progress-title';
+    title.textContent = '正在整理内容并生成截图';
+    const hint = documentRef.createElement('span');
+    hint.className = 'chatui-screenshot-progress-hint';
+    hint.textContent = '预计还需几秒，请稍候';
+
+    content.append(spinner, title, hint);
     element.append(backdrop, content);
 
     const state = {

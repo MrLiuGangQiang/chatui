@@ -192,6 +192,7 @@ async function testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot() {
 
   const serverRequest = await prepareAgentRequestForModel(prepared.request);
   const input = buildAgentInput(serverRequest);
+
   const current = input.at(-1);
   assert.strictEqual(current.role, 'user');
   assert.ok(!Array.isArray(current.content) || current.content.every(part => part.type !== 'input_image'),
@@ -206,6 +207,88 @@ async function testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot() {
   assert.ok(!JSON.stringify(input).includes('VEVSTUlOQUw'), 'stale screenshot bytes must not be sent to the model');
 }
 
+async function testContextRecallAndSummaryKeepHistoricalFileAnchored() {
+  const docDataUrl = await docxDataUrl('唯一文档内容：历史文档在新一轮追问中仍需锚定原始轮次。');
+  const filler = char => char.repeat(30000);
+  const session = {
+    id: 'session-recall-history-file',
+    messages: [
+      { role: 'user', content: '先给我几个迁移方案\n' + filler('a'), messageIndex: '0' },
+      {
+        role: 'assistant',
+        content: '有三种方案：\n1. 停机迁移\n2. 增量同步并保留回滚记录\n3. 双写迁移\n' + filler('b'),
+      },
+      { role: 'user', content: '历史长文一\n' + filler('c'), messageIndex: '2' },
+      { role: 'assistant', content: '历史长文二\n' + filler('d') },
+      { role: 'user', content: '历史长文三\n' + filler('e'), messageIndex: '4' },
+      { role: 'assistant', content: '历史长文四\n' + filler('f') },
+      { role: 'user', content: '历史长文五\n' + filler('g'), messageIndex: '6' },
+      { role: 'assistant', content: '历史长文六\n' + filler('h') },
+      {
+        role: 'user',
+        content: '总结一下这个\n\n[file name=引言.docx]',
+        rawText: '总结一下这个',
+        messageIndex: '8',
+        attachmentContext: attachmentContext(['引言.docx']),
+      },
+      { role: 'assistant', content: '这是文档摘要。', responseIndex: '9' },
+      { role: 'user', content: '继续讲下一步', messageIndex: '10' },
+      { role: 'assistant', content: '可以继续完善。', responseIndex: '11' },
+      { role: 'user', content: '还有别的吗', messageIndex: '12' },
+      { role: 'assistant', content: '暂时没有。', responseIndex: '13' },
+      {
+        role: 'user',
+        content: '继续改之前说的第二种方案',
+        rawText: '继续改之前说的第二种方案',
+        messageIndex: '14',
+      },
+    ],
+    display: [],
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session, { docDataUrl }));
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '继续改之前说的第二种方案',
+    rawPromptText: '继续改之前说的第二种方案',
+    currentUserMessageIndex: 14,
+    responseIndex: 15,
+  });
+
+  const summary = prepared.request.messages.find(message => message.role === 'system');
+  assert.ok(summary, 'omitted older history must be represented by a structured summary');
+  assert.match(summary.content, /\[较早历史结构化摘要\]/);
+  assert.match(summary.content, /增量同步并保留回滚记录/);
+  const outboundCurrent = prepared.request.messages.at(-1);
+  assert.strictEqual(outboundCurrent.role, 'user');
+  assert.match(outboundCurrent.content, /\[历史指代承接/);
+  assert.match(outboundCurrent.content, /增量同步并保留回滚记录/);
+  assert.ok(
+    prepared.request.resources.some(resource => resource.source === 'history' && resource.name === '引言.docx'),
+    'the historical document must remain an anchored history resource',
+  );
+
+  const serverRequest = await prepareAgentRequestForModel(prepared.request);
+  const input = buildAgentInput(serverRequest);
+  const systemText = String(input[0]?.content || '');
+  const agentRuleIndex = systemText.indexOf('你是 ChatUI 的轻量任务编排内核');
+  const summaryIndex = systemText.indexOf('[较早历史结构化摘要]');
+  assert.ok(agentRuleIndex >= 0 && summaryIndex > agentRuleIndex,
+    'runtime priority rules must precede the older-history summary');
+  const current = input.at(-1);
+  assert.strictEqual(current.role, 'user');
+  assert.match(JSON.stringify(current), /继续改之前说的第二种方案/);
+  assert.ok(!JSON.stringify(current).includes('唯一文档内容'),
+    'historical file content must not be promoted into the current turn by context recall');
+  assert.ok(!JSON.stringify(current).includes('input_file'),
+    'the current turn must not receive the historical document as current-turn evidence');
+  assert.ok(
+    input.slice(1, -1).some(message => Array.isArray(message.content)
+      && message.content.some(part => part.type === 'input_text'
+        && part.text.includes('唯一文档内容')
+        && part.text.includes('历史文件附件'))),
+    'historical document content must stay anchored to its original user turn',
+  );
+}
 async function testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn() {
   const session = buildSession(7);
   let restoreCount = 0;
@@ -338,6 +421,7 @@ async function testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence() {
 
 module.exports = [
   testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot,
+  testContextRecallAndSummaryKeepHistoricalFileAnchored,
   testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn,
   testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn,
   testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence,

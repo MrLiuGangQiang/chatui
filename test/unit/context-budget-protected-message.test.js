@@ -37,6 +37,33 @@ function testContextBudgetKeepsProtectedHistoryInChronologicalOrder() {
   assert.ok(contents.indexOf('RECENT_USER') < contents.indexOf('CURRENT_REQUEST'));
 }
 
+function testContextBudgetNeverBackfillsOlderHistoryAfterNewerOverflow() {
+  const system = { role: 'system', content: 'system' };
+  const older = [
+    { role: 'user', content: 'OLDER_SMALL_USER' },
+    { role: 'assistant', content: 'OLDER_SMALL_ASSISTANT' },
+  ];
+  const newer = [
+    { role: 'user', content: 'NEWER_LARGE_USER ' + 'n'.repeat(600) },
+    { role: 'assistant', content: 'NEWER_LARGE_ASSISTANT ' + 'a'.repeat(600) },
+  ];
+  const current = { role: 'user', content: 'CURRENT_REQUEST' };
+  const budget = contextBudget.estimateMessagesTokens([system, current])
+    + contextBudget.estimateMessagesTokens(older)
+    + 8;
+
+  const result = contextBudget.applyContextBudget(
+    [system, ...older, ...newer, current],
+    { inputBudgetTokens: budget, summarizeOmitted: false },
+  );
+  const serialized = JSON.stringify(result.messages);
+
+  assert.ok(serialized.includes('CURRENT_REQUEST'));
+  assert.ok(!serialized.includes('NEWER_LARGE_USER'), 'the newer turn must be omitted when it exceeds the remaining budget');
+  assert.ok(!serialized.includes('OLDER_SMALL_USER'), 'older history must not jump ahead of a newer turn that was omitted');
+  assert.ok(!serialized.includes('OLDER_SMALL_ASSISTANT'), 'older history must not be backfilled after a newer turn is omitted');
+  assert.strictEqual(result.omittedCount, 4, 'the omitted newer turn and all older turns must stay omitted');
+}
 function testRequiredContextOverflowFailsWithoutSemanticTruncation() {
   const currentContent = `ORIGINAL_REQUIREMENT_KEEP_THIS_PREFIX\n\n[附件]\n${'z'.repeat(5000)}`;
   const messages = [
@@ -82,6 +109,7 @@ function testExplicitQuoteIsProtectedAndOverflowFailsClosed() {
 module.exports = [
   testContextBudgetPreservesSelectedRouteMessage,
   testContextBudgetKeepsProtectedHistoryInChronologicalOrder,
+  testContextBudgetNeverBackfillsOlderHistoryAfterNewerOverflow,
   testRequiredContextOverflowFailsWithoutSemanticTruncation,
   testInputFileDataCountsTowardContextBudget,
   testExplicitQuoteIsProtectedAndOverflowFailsClosed,

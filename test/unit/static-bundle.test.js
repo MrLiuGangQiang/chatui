@@ -262,6 +262,7 @@ function testAgentKernelModulesAreWiredInDependencyOrder() {
   const browser = fs.readFileSync(path.join(root, 'client/services/browser.js'), 'utf8');
   const paths = [
     '/shared/agent-contract.js',
+    '/client/core/context-recall.js',
     '/client/services/agent-service.js',
     '/client/services/composition.js',
     '/client/app/job-workflow.js',
@@ -278,6 +279,8 @@ function testAgentKernelModulesAreWiredInDependencyOrder() {
     'the Agent service must load before service composition exposes it');
   assert.ok(positions['/client/services/composition.js'] < positions['/client/app/agent-workflow.js'],
     'the Agent runtime must load after service composition');
+  assert.ok(positions['/client/core/context-recall.js'] < positions['/client/app/agent-workflow.js'],
+    'context recall must load before the Agent workflow consumes it');
   assert.ok(positions['/client/app/job-workflow.js'] < positions['/client/app/agent-workflow.js']
     && positions['/client/app/image-result-workflow.js'] < positions['/client/app/agent-workflow.js']
     && positions['/client/features/plugins/workflow.js'] < positions['/client/app/agent-workflow.js'],

@@ -830,11 +830,11 @@
   display: grid !important;
   place-items: center !important;
   margin: 0 !important;
-  padding: 20px !important;
+  padding: 24px !important;
   box-sizing: border-box !important;
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", ui-sans-serif, system-ui, -apple-system, sans-serif !important;
   pointer-events: auto !important;
-  animation: chatui-screenshot-progress-in 120ms ease-out both !important;
+  animation: chatui-screenshot-progress-in 140ms ease-out both !important;
 }
 
 .chatui-screenshot-progress[data-chatui-screenshot-progress] * {
@@ -848,7 +848,9 @@
   display: block !important;
   margin: 0 !important;
   padding: 0 !important;
-  background: rgba(15, 23, 42, .58) !important;
+  background: rgba(250, 252, 255, .92) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
+  backdrop-filter: blur(8px) !important;
 }
 
 .chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-content {
@@ -857,55 +859,67 @@
   display: flex !important;
   flex-direction: column !important;
   align-items: center !important;
-  gap: 12px !important;
-  width: min(220px, calc(100vw - 48px)) !important;
+  width: min(560px, calc(100vw - 48px)) !important;
   margin: 0 !important;
   padding: 0 !important;
   border: 0 !important;
   border-radius: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
-}
-
-.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-label {
-  display: block !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  color: #ffffff !important;
-  font-size: 13px !important;
-  font-weight: 500 !important;
-  line-height: 1.4 !important;
-  letter-spacing: .04em !important;
-  white-space: nowrap !important;
   text-align: center !important;
 }
 
-.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-track {
-  position: relative !important;
+.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-spinner {
   display: block !important;
-  width: 100% !important;
-  height: 3px !important;
-  margin: 0 !important;
+  flex: 0 0 auto !important;
+  width: 72px !important;
+  height: 72px !important;
+  margin: 0 0 22px !important;
   padding: 0 !important;
-  border: 0 !important;
-  border-radius: 999px !important;
-  background: rgba(255, 255, 255, .22) !important;
-  overflow: hidden !important;
+  overflow: visible !important;
 }
 
-.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-track > span {
-  position: absolute !important;
-  top: 0 !important;
-  bottom: 0 !important;
-  left: 0 !important;
+.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-ring-track,
+.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-ring-arc {
+  fill: none !important;
+  stroke-width: 7 !important;
+}
+
+.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-ring-track {
+  stroke: #e5eaf2 !important;
+}
+
+.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-ring-arc {
+  stroke: #2563eb !important;
+  stroke-linecap: round !important;
+  stroke-dasharray: 52 123.93 !important;
+  transform-box: fill-box !important;
+  transform-origin: center !important;
+  animation: chatui-screenshot-progress-spin .85s linear infinite !important;
+}
+
+.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-title {
   display: block !important;
-  width: 10%;
   margin: 0 !important;
   padding: 0 !important;
-  border: 0 !important;
-  border-radius: inherit !important;
-  background: linear-gradient(90deg, #2563eb 0%, #60a5fa 72%, #93c5fd 100%) !important;
-  animation: chatui-screenshot-progress-fill 1.1s linear infinite !important;
+  color: #1f2937 !important;
+  font-size: 24px !important;
+  font-weight: 700 !important;
+  line-height: 1.35 !important;
+  letter-spacing: -.01em !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+}
+
+.chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-hint {
+  display: block !important;
+  margin: 10px 0 0 !important;
+  padding: 0 !important;
+  color: #6b7280 !important;
+  font-size: 15px !important;
+  font-weight: 400 !important;
+  line-height: 1.5 !important;
+  text-align: center !important;
 }
 
 @keyframes chatui-screenshot-progress-in {
@@ -913,12 +927,31 @@
   to { opacity: 1; }
 }
 
-@keyframes chatui-screenshot-progress-fill {
-  0% { width: 10%; opacity: .55; }
-  10% { opacity: 1; }
-  84% { width: 86%; opacity: 1; }
-  100% { width: 98%; opacity: .25; }
+@keyframes chatui-screenshot-progress-spin {
+  to { transform: rotate(360deg); }
 }
+
+@media (max-width: 520px) {
+  .chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-content {
+    width: calc(100vw - 40px) !important;
+  }
+
+  .chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-spinner {
+    width: 64px !important;
+    height: 64px !important;
+    margin-bottom: 18px !important;
+  }
+
+  .chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-title {
+    font-size: 20px !important;
+    white-space: normal !important;
+  }
+
+  .chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-hint {
+    font-size: 14px !important;
+  }
+}
+
 /* ── Screenshot preview ─────────────────────────────────────────── */
 .chatui-screenshot-preview[data-chatui-screenshot-preview] {
   --chatui-shot-surface: var(--chatui-surface, var(--skin-surface, var(--surface, #ffffff)));
@@ -1248,9 +1281,7 @@
     animation-duration: .01ms !important;
   }
 
-  .chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-track > span {
-    width: 68% !important;
-    opacity: 1 !important;
+  .chatui-screenshot-progress[data-chatui-screenshot-progress] .chatui-screenshot-progress-ring-arc {
     animation: none !important;
   }
 }

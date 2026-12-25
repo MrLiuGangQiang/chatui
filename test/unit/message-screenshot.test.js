@@ -26,6 +26,50 @@ function createMessageDom(role, contentHtml) {
   return { dom, message: dom.window.document.querySelector('.message') };
 }
 
+function createAssistantScreenshotWorkflowDom() {
+  const dom = new JSDOM(`
+    <template id="messageTemplate">
+      <article class="message">
+        <div class="avatar"></div>
+        <div class="bubble-wrap">
+          <div class="bubble"><div class="content markdown-body"></div></div>
+          <div class="msg-actions">
+            <button class="mobile-more-btn icon-action-btn" type="button"></button>
+            <button class="quote-btn icon-action-btn" type="button"></button>
+            <button class="edit-btn icon-action-btn" type="button"></button>
+            <button class="force-image-btn icon-action-btn" type="button"></button>
+            <button class="refresh-btn icon-action-btn" type="button"></button>
+            <button class="copy-btn icon-action-btn" type="button"></button>
+            <button class="screenshot-btn icon-action-btn" type="button"></button>
+            <button class="download-answer-btn icon-action-btn" type="button"></button>
+          </div>
+        </div>
+      </article>
+    </template>
+    <main id="messages">
+      <article class="message assistant" data-actions-state="ready">
+        <div class="bubble-wrap">
+          <div class="bubble"><div class="content markdown-body"></div></div>
+          <div class="msg-actions"></div>
+        </div>
+      </article>
+    </main>
+  `);
+  const document = dom.window.document;
+  return {
+    dom,
+    document,
+    message: document.querySelector('.message.assistant'),
+    content: document.querySelector('.message.assistant .content'),
+  };
+}
+
+async function settleScreenshotWorkflow() {
+  for (let index = 0; index < 4; index += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 function testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature() {
   require('../../client/features/messages/message-model');
   require('../../client/features/messages/message-domain');
@@ -145,10 +189,10 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.match(index, /class="screenshot-btn[^"]*"[^>]*title="截图"[^>]*aria-label="截图"/,
     'the message action must be named simply 截图');
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
-  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.3-neutral-screenshot-action'));
-  assert.ok(index.includes('client/app/message-workflow.js?v=1.3.52-assistant-screenshot-action'));
-  assert.ok(index.includes('styles/message-screenshot.css?v=1.2.9-no-scroll-clipping'));
-  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.7-cleanup-unused-hooks'));
+  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.4-compact-message-actions'));
+  assert.ok(index.includes('client/app/message-workflow.js?v=1.3.53-screenshot-final-markdown'));
+  assert.ok(index.includes('styles/message-screenshot.css?v=1.2.10-screenshot-progress-spinner'));
+  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.8-screenshot-progress-spinner'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
   assert.ok(!css.includes('.chatui-screenshot-kaleidoscope'), 'the decorative kaleidoscope effect must stay removed');
   assert.ok(css.includes('.chatui-screenshot-preview-copy'), 'the preview must provide a one-click copy action');
@@ -157,15 +201,22 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(css.includes('.chatui-screenshot-progress-backdrop'), 'generation progress must use a fullscreen mask');
   assert.ok(css.includes('.chatui-screenshot-progress-content'), 'generation progress must keep a centered content group');
   assert.ok(!css.includes('.chatui-screenshot-progress-panel'), 'generation progress must not render a card panel');
-  assert.ok(!css.includes('.chatui-screenshot-progress-spinner'), 'generation progress must not render a spinner');
-  assert.ok(css.includes('animation: chatui-screenshot-progress-fill'), 'progress must animate its colored fill');
-  assert.ok(css.includes('@keyframes chatui-screenshot-progress-fill'), 'progress fill keyframes must exist');
-  assert.ok(css.includes('linear-gradient(90deg, #2563eb 0%, #60a5fa 72%, #93c5fd 100%)'), 'progress fill must use an obvious accent color');
-  const fillRuleStart = css.indexOf('.chatui-screenshot-progress-track > span');
-  const fillRuleEnd = css.indexOf('@keyframes chatui-screenshot-progress-in', fillRuleStart);
-  const fillRule = css.slice(fillRuleStart, fillRuleEnd);
-  assert.ok(fillRule.includes('width: 10%;'), 'progress fill must start partially visible');
-  assert.ok(!fillRule.includes('width: 10% !important;'), 'animated width must not be pinned by !important');
+  assert.ok(css.includes('.chatui-screenshot-progress-spinner'), 'generation progress must render a circular spinner');
+  assert.ok(css.includes('.chatui-screenshot-progress-title'), 'generation progress must render a title');
+  assert.ok(css.includes('.chatui-screenshot-progress-hint'), 'generation progress must render a supporting hint');
+  assert.ok(css.includes('.chatui-screenshot-progress-ring-track'), 'the spinner must include a full ring track');
+  assert.ok(css.includes('.chatui-screenshot-progress-ring-arc'), 'the spinner must include a colored arc');
+  assert.ok(css.includes('animation: chatui-screenshot-progress-spin'), 'the spinner must rotate continuously');
+  assert.ok(css.includes('@keyframes chatui-screenshot-progress-spin'), 'spinner rotation keyframes must exist');
+  assert.ok(!css.includes('.chatui-screenshot-progress-track'), 'the old progress bar must stay removed');
+  assert.ok(css.includes('backdrop-filter: blur('), 'the progress mask must softly blur the page behind it');
+  const arcRuleStart = css.indexOf('.chatui-screenshot-progress-ring-arc');
+  const arcRuleEnd = css.indexOf('@keyframes chatui-screenshot-progress-spin', arcRuleStart);
+  const arcRule = css.slice(arcRuleStart, arcRuleEnd);
+  assert.ok(arcRuleStart >= 0 && arcRuleEnd > arcRuleStart, 'spinner arc styles must exist');
+  assert.ok(arcRule.includes('stroke: #2563eb !important;'), 'the spinner arc must use the accent color');
+  assert.ok(arcRule.includes('stroke-linecap: round !important;'), 'the spinner arc must have rounded ends');
+  assert.ok(arcRule.includes('animation: chatui-screenshot-progress-spin'), 'the spinner arc must animate');
   const progressRuleStart = css.indexOf('.chatui-screenshot-progress[data-chatui-screenshot-progress]');
   const progressRuleEnd = css.indexOf('.chatui-screenshot-progress-backdrop', progressRuleStart);
   const progressRule = css.slice(progressRuleStart, progressRuleEnd);
@@ -173,7 +224,7 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(progressRule.includes('position: fixed !important;'), 'generation progress must be fixed to the viewport');
   assert.ok(progressRule.includes('inset: 0 !important;'), 'generation progress must cover the full viewport');
   const contentRuleStart = css.indexOf('.chatui-screenshot-progress-content');
-  const contentRuleEnd = css.indexOf('.chatui-screenshot-progress-label', contentRuleStart);
+  const contentRuleEnd = css.indexOf('.chatui-screenshot-progress-spinner', contentRuleStart);
   const contentRule = css.slice(contentRuleStart, contentRuleEnd);
   assert.ok(contentRule.includes('background: transparent !important;'), 'progress content must not render a card surface');
   assert.ok(contentRule.includes('box-shadow: none !important;'), 'progress content must not render a shadow');
@@ -605,13 +656,18 @@ async function testCaptureMessageScreenshotOpensPreviewAfterRender() {
     assert.ok(progress.querySelector('.chatui-screenshot-progress-backdrop'),
       'progress must dim the full page with a backdrop');
     assert.ok(progress.querySelector('.chatui-screenshot-progress-content'),
-      'progress must keep only the centered text and bar group');
-    assert.strictEqual(progress.querySelector('.chatui-screenshot-progress-label').textContent, '截图生成中');
-    assert.ok(progress.querySelector('.chatui-screenshot-progress-track > span'));
+      'progress must keep only the centered spinner and text group');
+    assert.strictEqual(progress.querySelector('.chatui-screenshot-progress-title').textContent, '正在整理内容并生成截图');
+    assert.strictEqual(progress.querySelector('.chatui-screenshot-progress-hint').textContent, '预计还需几秒，请稍候');
+    const spinner = progress.querySelector('.chatui-screenshot-progress-spinner');
+    assert.ok(spinner && spinner.tagName.toLowerCase() === 'svg', 'progress must render a circular SVG spinner');
+    assert.strictEqual(spinner.getAttribute('aria-hidden'), 'true');
+    assert.ok(spinner.querySelector('.chatui-screenshot-progress-ring-track'), 'spinner must draw a full ring track');
+    assert.ok(spinner.querySelector('.chatui-screenshot-progress-ring-arc'), 'spinner must draw an animated accent arc');
+    assert.strictEqual(progress.querySelector('.chatui-screenshot-progress-track'), null,
+      'the old progress bar must be removed');
     assert.strictEqual(progress.querySelector('.chatui-screenshot-progress-panel'), null,
       'progress must not render a card panel');
-    assert.strictEqual(progress.querySelector('.chatui-screenshot-progress-spinner'), null,
-      'progress must not render a spinner');
 
     await new Promise(resolve => setImmediate(resolve));
     assert.strictEqual(prepared, 1);
@@ -816,6 +872,235 @@ async function testMessageWorkflowOnlyExposesScreenshotForReadyAssistantMessages
   }
 }
 
+async function testScreenshotFinalizesProgressiveMarkdownBeforeCapture() {
+  const { dom, document, message, content } = createAssistantScreenshotWorkflowDom();
+  const rawText = '## 结论\n\n**重点内容**\n\n<img src="indexeddb://shot-image">';
+  content.innerHTML = '<div class="markdown-preview-lite"><p>**重点内容**</p></div>';
+  message.dataset.rawText = rawText;
+  message.__chatuiRawText = rawText;
+  message.dataset.rawHash = 'hash:progressive';
+  message.dataset.renderedHash = 'hash:preview';
+  message.dataset.progressiveRendering = '1';
+  message.dataset.progressiveRenderToken = 'stale-token';
+
+  const events = [];
+  let capturedHtml = '';
+  let capturedImageSrc = '';
+  let progressiveCleanups = 0;
+  let releaseEnhancement;
+  const enhancementGate = new Promise(resolve => { releaseEnhancement = resolve; });
+  message.__progressiveCleanup = () => {
+    progressiveCleanups += 1;
+    delete message.__progressiveCleanup;
+    delete message.dataset.progressiveRendering;
+    delete message.dataset.progressiveRenderToken;
+  };
+
+  const workflow = messageWorkflow.createMessageWorkflow({
+    state: { activeSessionId: 'session-screenshot', userScrollLocked: true },
+    document,
+    $: id => document.getElementById(id),
+    chatuiContentHash: () => 'hash:progressive',
+    resetMessageActionStates: node => node.querySelectorAll('.icon-action-btn').forEach(button => { button.disabled = false; }),
+    selectQuotedMessage: () => {},
+    renderMarkdown: value => {
+      events.push(`render:${value === rawText}`);
+      return '<p><strong>重点内容</strong></p><div class="table-wrap"><table><tbody><tr><td data-enhanced="0">A</td></tr></tbody></table></div><img class="markdown-image" src="indexeddb://shot-image" data-persisted-src="indexeddb://shot-image" />';
+    },
+    enhanceRenderedMarkdown: async node => {
+      events.push('enhance');
+      await enhancementGate;
+      node.querySelector('[data-enhanced="0"]')?.setAttribute('data-enhanced', '1');
+    },
+    bindInlineCopyButtons: () => {},
+    hydrateMessageMedia: () => {},
+    cleanupGeneratedImageNumberArtifacts: () => {},
+    resolvePersistedImages: async node => {
+      events.push('resolve');
+      node.querySelector('img.markdown-image')?.setAttribute('src', 'blob:final-image');
+    },
+    captureMessageScreenshot: async (node, options) => {
+      events.push('capture');
+      await options.beforeRender?.();
+      events.push('captured');
+      capturedHtml = node.querySelector('.content').innerHTML;
+      capturedImageSrc = node.querySelector('img.markdown-image')?.getAttribute('src') || '';
+      return { status: 'preview' };
+    },
+    markActionButtonBusy: button => { button.disabled = true; },
+    resetActionButtonState: button => { button.disabled = false; },
+  });
+
+  try {
+    workflow.reconcileMessageActions(message, { state: 'ready', force: true });
+    const screenshotButton = message.querySelector('.screenshot-btn');
+    assert.ok(screenshotButton);
+    screenshotButton.click();
+    await settleScreenshotWorkflow();
+
+    assert.strictEqual(progressiveCleanups, 1, 'screenshot preparation must cancel the in-flight progressive render');
+    assert.strictEqual(capturedHtml, '', 'capture must wait until final Markdown enhancement completes');
+    assert.ok(content.querySelector('strong'), 'the final Markdown must already replace the visible preview');
+    assert.strictEqual(content.querySelector('.markdown-preview-lite'), null);
+    assert.deepStrictEqual(events, ['capture', 'render:true', 'enhance']);
+
+    releaseEnhancement();
+    await settleScreenshotWorkflow();
+
+    assert.deepStrictEqual(events, ['capture', 'render:true', 'enhance', 'resolve', 'captured']);
+    assert.match(capturedHtml, /<strong>重点内容<\/strong>/);
+    assert.match(capturedHtml, /data-enhanced="1"/);
+    assert.ok(!capturedHtml.includes('**'), 'screenshot content must never contain unrendered Markdown syntax');
+    assert.strictEqual(capturedImageSrc, 'blob:final-image', 'persisted images must hydrate after final Markdown replaces the preview');
+    assert.strictEqual(message.dataset.progressiveRendering, undefined);
+    assert.strictEqual(message.dataset.renderedHash, 'hash:progressive');
+    assert.strictEqual(message.dataset.enhancedHash, 'hash:progressive');
+  } finally {
+    dom.window.close();
+  }
+}
+
+async function testScreenshotFinalizesLazyMarkdownPlaceholderBeforeCapture() {
+  const { dom, document, message, content } = createAssistantScreenshotWorkflowDom();
+  const rawText = '# 标题\n\n**最终内容**';
+  content.innerHTML = '<div class="plain-text markdown-lazy-placeholder">**原始语法**</div>';
+  message.dataset.rawText = rawText;
+  message.dataset.rawHash = 'hash:lazy';
+  message.dataset.renderedHash = 'hash:stale';
+  message.dataset.lazyMarkdown = '1';
+
+  const events = [];
+  let capturedHtml = '';
+  const renderMarkdown = () => {
+    events.push('render');
+    return '<h1>标题</h1><p><strong>最终内容</strong></p>';
+  };
+  const workflow = messageWorkflow.createMessageWorkflow({
+    state: { activeSessionId: 'session-screenshot', userScrollLocked: true },
+    document,
+    $: id => document.getElementById(id),
+    chatuiContentHash: () => 'hash:lazy',
+    resetMessageActionStates: node => node.querySelectorAll('.icon-action-btn').forEach(button => { button.disabled = false; }),
+    selectQuotedMessage: () => {},
+    renderMarkdown,
+    chatuiRenderLazyMessage: (node, options = {}) => {
+      events.push(`lazy:${options.force === true}`);
+      node.dataset.lazyMarkdown = '0';
+      const target = node.querySelector('.content');
+      target.style.minHeight = '';
+      target.innerHTML = renderMarkdown(node.dataset.rawText || '');
+      node.dataset.renderedHash = node.dataset.rawHash;
+    },
+    enhanceRenderedMarkdown: async node => {
+      events.push('enhance:start');
+      await new Promise(resolve => setImmediate(resolve));
+      node.querySelector('strong')?.setAttribute('data-enhanced', '1');
+      events.push('enhance:done');
+    },
+    bindInlineCopyButtons: () => {},
+    hydrateMessageMedia: () => {},
+    cleanupGeneratedImageNumberArtifacts: () => {},
+    resolvePersistedImages: async () => { events.push('resolve'); },
+    captureMessageScreenshot: async (node, options) => {
+      events.push('capture');
+      await options.beforeRender?.();
+      events.push('captured');
+      capturedHtml = node.querySelector('.content').innerHTML;
+      return { status: 'preview' };
+    },
+    markActionButtonBusy: button => { button.disabled = true; },
+    resetActionButtonState: button => { button.disabled = false; },
+  });
+
+  try {
+    workflow.reconcileMessageActions(message, { state: 'ready', force: true });
+    message.querySelector('.screenshot-btn').click();
+    await settleScreenshotWorkflow();
+
+    assert.deepStrictEqual(events, ['capture', 'lazy:true', 'render', 'enhance:start', 'enhance:done', 'resolve', 'captured']);
+    assert.ok(!content.querySelector('.markdown-lazy-placeholder'));
+    assert.match(capturedHtml, /<h1>标题<\/h1>/);
+    assert.match(capturedHtml, /<strong data-enhanced="1">最终内容<\/strong>/);
+    assert.ok(!capturedHtml.includes('**'), 'lazy placeholders must not leak raw Markdown into screenshots');
+    assert.strictEqual(message.dataset.lazyMarkdown, '0');
+    assert.strictEqual(message.dataset.renderedHash, 'hash:lazy');
+    assert.strictEqual(message.dataset.enhancedHash, 'hash:lazy');
+  } finally {
+    dom.window.close();
+  }
+}
+
+async function testScreenshotFinalizesActiveStreamingMarkdownBeforeCapture() {
+  const { dom, document, message, content } = createAssistantScreenshotWorkflowDom();
+  const rawText = '**重点** 与 `const answer = 42`';
+  content.innerHTML = '<p>**未完成**</p><span data-markdown-streaming-tail="1">**尾部</span>';
+  content.classList.add('markdown-stream-fallback-text');
+  message.dataset.rawText = rawText;
+  message.dataset.rawHash = 'hash:stream';
+  message.dataset.renderedHash = 'hash:stream';
+  message.dataset.streamingMarkdownMode = 'incremental';
+
+  const events = [];
+  let capturedHtml = '';
+  message.__markdownStreamingRenderer = {
+    final(container, value) {
+      events.push(`stream-final:${value === rawText}`);
+      container.innerHTML = '<p><strong>重点</strong> 与 <code>const answer = 42</code></p>';
+      return { enhanced: true };
+    },
+    dispose() {
+      events.push('stream-dispose');
+    },
+  };
+
+  const workflow = messageWorkflow.createMessageWorkflow({
+    state: { activeSessionId: 'session-screenshot', userScrollLocked: true },
+    document,
+    $: id => document.getElementById(id),
+    chatuiContentHash: () => 'hash:stream',
+    resetMessageActionStates: node => node.querySelectorAll('.icon-action-btn').forEach(button => { button.disabled = false; }),
+    selectQuotedMessage: () => {},
+    enhanceRenderedMarkdown: async node => {
+      events.push('enhance:start');
+      await new Promise(resolve => setImmediate(resolve));
+      node.querySelector('code')?.setAttribute('data-enhanced', '1');
+      events.push('enhance:done');
+    },
+    bindInlineCopyButtons: () => {},
+    hydrateMessageMedia: () => {},
+    cleanupGeneratedImageNumberArtifacts: () => {},
+    resolvePersistedImages: async () => { events.push('resolve'); },
+    captureMessageScreenshot: async (node, options) => {
+      events.push('capture');
+      await options.beforeRender?.();
+      events.push('captured');
+      capturedHtml = node.querySelector('.content').innerHTML;
+      return { status: 'preview' };
+    },
+    markActionButtonBusy: button => { button.disabled = true; },
+    resetActionButtonState: button => { button.disabled = false; },
+  });
+
+  try {
+    workflow.reconcileMessageActions(message, { state: 'ready', force: true });
+    message.querySelector('.screenshot-btn').click();
+    await settleScreenshotWorkflow();
+
+    assert.deepStrictEqual(events, ['capture', 'stream-final:true', 'stream-dispose', 'enhance:start', 'enhance:done', 'resolve', 'captured']);
+    assert.match(capturedHtml, /<strong>重点<\/strong>/);
+    assert.match(capturedHtml, /<code data-enhanced="1">const answer = 42<\/code>/);
+    assert.ok(!capturedHtml.includes('**'), 'streaming Markdown tails must be finalized before cloning the screenshot');
+    assert.ok(!content.querySelector('[data-markdown-streaming-tail]'));
+    assert.strictEqual(content.classList.contains('markdown-stream-fallback-text'), false);
+    assert.strictEqual(message.dataset.streamingMarkdownMode, undefined);
+    assert.strictEqual(message.__markdownStreamingRenderer, undefined);
+    assert.strictEqual(message.dataset.renderedHash, 'hash:stream');
+    assert.strictEqual(message.dataset.enhancedHash, 'hash:stream');
+  } finally {
+    dom.window.close();
+  }
+}
+
 module.exports = [
   testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature,
   testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControls,
@@ -835,4 +1120,7 @@ module.exports = [
   testCaptureMessageScreenshotOpensPreviewAfterRender,
   testCaptureMessageScreenshotMasksUntilMinimumProgressAndCleansUpOnFailure,
   testMessageWorkflowOnlyExposesScreenshotForReadyAssistantMessages,
+  testScreenshotFinalizesProgressiveMarkdownBeforeCapture,
+  testScreenshotFinalizesLazyMarkdownPlaceholderBeforeCapture,
+  testScreenshotFinalizesActiveStreamingMarkdownBeforeCapture,
 ];

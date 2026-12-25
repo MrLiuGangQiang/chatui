@@ -37,7 +37,7 @@
   const MAX_HISTORY_FILE_RESOURCES = 4;
   const INTERRUPTED_TURN_NOTICE = contract.AGENT_INTERRUPTED_TURN_NOTICE
     || '[上一用户请求已中断或已被后续用户消息取代，尚未完成。该请求只属于历史记录，不是当前任务；不得继续执行旧请求、把它合并到当前任务，或仅因旧请求及其历史附件调用工具。只有当前最新用户消息明确要求继续、重试、补充、纠正或指代该历史请求时，才可按本轮要求承接。]';
-  const SUPPORTED_IMAGE_MIMES = new Set([
+  const READABLE_IMAGE_MIME_FALLBACK = [
     'image/png',
     'image/jpeg',
     'image/gif',
@@ -47,7 +47,12 @@
     'image/avif',
     'image/heic',
     'image/heif',
-  ]);
+  ];
+  const SUPPORTED_IMAGE_MIMES = new Set(
+    Array.isArray(contract.AGENT_READABLE_IMAGE_MIMES) && contract.AGENT_READABLE_IMAGE_MIMES.length
+      ? contract.AGENT_READABLE_IMAGE_MIMES
+      : READABLE_IMAGE_MIME_FALLBACK,
+  );
   const IMAGE_MIME_BY_EXTENSION = Object.freeze({
     png: 'image/png',
     jpg: 'image/jpeg',
@@ -1336,17 +1341,42 @@
       }
     }
 
-    const kept = [];
+    // History resources are collected before raw history is trimmed. Reserve a
+    // bounded compact-anchor budget so a retained resource never loses the
+    // original user turn that carries its marker.
+    const hasHistoryAnchors = anchorsByMessage.size > 0;
+    const historyCharBudget = Math.max(
+      0,
+      MAX_HISTORY_CHARS - (hasHistoryAnchors ? MAX_REFERENCE_CONTEXT_CHARS : 0),
+    );
+    let kept = [];
     let totalChars = 0;
     for (let index = mapped.length - 1; index >= 0 && kept.length < MAX_HISTORY_MESSAGES; index -= 1) {
       const message = mapped[index];
-      if (kept.length && totalChars + message.content.length > MAX_HISTORY_CHARS) break;
+      if (kept.length && totalChars + message.content.length > historyCharBudget) break;
       kept.push(message);
       totalChars += message.content.length;
     }
     kept.reverse();
+    const keptSourceIndexSet = new Set(kept.map(message => message.sourceIndex));
+    const missingAnchors = [];
+    const maxMissingAnchors = MAX_HISTORY_IMAGE_RESOURCES + MAX_HISTORY_FILE_RESOURCES;
+    for (let index = mapped.length - 1; index >= 0 && missingAnchors.length < maxMissingAnchors; index -= 1) {
+      const message = mapped[index];
+      if (message.role !== 'user'
+        || !anchorsByMessage.has(message.sourceIndex)
+        || keptSourceIndexSet.has(message.sourceIndex)) continue;
+      const content = message.content.length > MIN_HISTORY_REFERENCE_CHARS
+        ? `${message.content.slice(0, MIN_HISTORY_REFERENCE_CHARS - 1).replace(/\s+$/u, '')}…`
+        : message.content;
+      missingAnchors.push({ ...message, content });
+      keptSourceIndexSet.add(message.sourceIndex);
+    }
+    if (missingAnchors.length) {
+      kept = kept.concat(missingAnchors).sort((left, right) => left.sourceIndex - right.sourceIndex);
+    }
     const keptSourceIndexes = kept.map(message => message.sourceIndex);
-    const omittedHistory = mapped.slice(0, Math.max(0, mapped.length - kept.length));
+    const omittedHistory = mapped.filter(message => !keptSourceIndexSet.has(message.sourceIndex));
     // Server-side context budgeting can trim part of the 96-message raw window.
     // For long chats, summarize everything before the newest 24 messages so the
     // fallback summary already covers likely-trimmed turns without changing the

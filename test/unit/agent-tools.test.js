@@ -1125,6 +1125,40 @@ async function testImageToolRejectsInvalidParametersResourcesAndProviderCapabili
   await expectReject(chatAdapter.execute({ name: 'image_generate', args: { prompt: 'x' } }), error => error.code === 'AGENT_MODE_FORBIDDEN');
 }
 
+async function testImageToolRejectsReadableButNonEditableMimeGracefully() {
+  const bmp = {
+    id: 'img_bmp_space',
+    type: 'image',
+    name: 'scan.bmp',
+    mime: 'image/bmp',
+    source: 'current',
+    data: 'data:image/bmp;base64,Qk0=',
+  };
+  const captured = [];
+  const adapter = createImageToolAdapter({
+    request: makeRequest({ resources: [bmp] }),
+    resources: [bmp],
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  const descriptor = adapter.listTools().find(item => item.name === 'image_edit');
+  assert.match(descriptor.description, /PNG|JPEG|WebP|GIF/,
+    'the edit tool must state which image formats can actually be edited');
+
+  await expectReject(
+    adapter.execute({ name: 'image_edit', args: { prompt: '调亮', target_image_id: bmp.id } }),
+    error => {
+      assert.strictEqual(error.code, 'AGENT_IMAGE_FORMAT_UNSUPPORTED');
+      assert.strictEqual(error.fatal, false);
+      assert.match(error.toolMessage, /转换为|支持/);
+      return true;
+    },
+  );
+  assert.strictEqual(captured.length, 0, 'unsupported editable formats must fail before starting image jobs');
+}
+
 async function testImageToolReportsTaskLimitAndStopsBeforeExceedingIt() {
   const overBudgetCaptured = [];
   const nearLimitAdapter = createImageToolAdapter({
@@ -1914,6 +1948,7 @@ module.exports = [
   testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem,
   testImageToolEditMapsTargetReferenceStyleAndMaskRoles,
   testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities,
+  testImageToolRejectsReadableButNonEditableMimeGracefully,
   testImageToolReportsTaskLimitAndStopsBeforeExceedingIt,
   testImageLimitReturnsToModelInsteadOfFailingAgentJob,
   testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests,

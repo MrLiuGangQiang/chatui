@@ -2261,7 +2261,6 @@ function createStreamingAccumulator({
     if (typeof value !== 'string') throw invalidModelOutput();
     if (!value) return;
     lastTextPhase = normalizedPhase(phase);
-    state.streamedText = true;
     const safe = textFilter.push(value);
     if (!safe) return;
     if (!state.text.trim()) {
@@ -2275,10 +2274,12 @@ function createStreamingAccumulator({
       pendingTextPrefix = '';
       if (!next) return;
       state.text += next;
+      state.streamedText = state.streamedText || Boolean(state.text.trim());
       onTextDelta?.(next, { phase: lastTextPhase });
       return;
     }
     state.text += safe;
+    state.streamedText = true;
     onTextDelta?.(safe, { phase: lastTextPhase });
   };
 
@@ -2310,15 +2311,21 @@ function createStreamingAccumulator({
       const combined = pendingTextPrefix + textTail;
       pendingTextPrefix = '';
       if (combined) {
-        if (!state.text.trim() && textFilter.hadDsml()) {
-          const next = combined.replace(/^\s+/, '');
-          if (next) {
-            state.text += next;
-            onTextDelta?.(next, { phase: lastTextPhase });
+        // Whitespace-only tails before any visible answer belong to the
+        // completed output fallback, not to the streamed answer channel.
+        if (state.text.trim() || combined.trim()) {
+          if (!state.text.trim() && textFilter.hadDsml()) {
+            const next = combined.replace(/^\s+/, '');
+            if (next) {
+              state.text += next;
+              state.streamedText = state.streamedText || Boolean(state.text.trim());
+              onTextDelta?.(next, { phase: lastTextPhase });
+            }
+          } else {
+            state.text += combined;
+            state.streamedText = state.streamedText || Boolean(state.text.trim());
+            onTextDelta?.(combined, { phase: lastTextPhase });
           }
-        } else {
-          state.text += combined;
-          onTextDelta?.(combined, { phase: lastTextPhase });
         }
       }
     }
@@ -2476,11 +2483,11 @@ function createStreamingAccumulator({
       text: finalParsed.text,
       allowEmptyText,
     });
-    // Streaming upstream text is authoritative once any non-commentary delta
-    // arrives; never append final-only text or overwrite already streamed chunks.
-    // A response with no text deltas keeps the upstream's non-streaming shape and
-    // is delivered once as a complete block by the kernel.
-    const resultText = state.streamedText ? state.text : validated.text;
+    // Streaming upstream text is authoritative only when it delivered visible
+    // answer content. Whitespace-only or filtered-DSML deltas must fall back to
+    // the completed payload instead of suppressing the real answer.
+    const visibleStreamedText = state.streamedText && state.text.trim();
+    const resultText = visibleStreamedText ? state.text : validated.text;
 
     const finalReasoning = reasoningSummaryFromOutputItems(finalOutput);
     let reasoning = state.reasoning;
@@ -2510,7 +2517,7 @@ function createStreamingAccumulator({
       replayItems: finalOutput.filter(item => ['web_search_call', 'web_search_preview_call'].includes(String(item?.type || ''))),
       sources: state.sources.map(source => ({ ...source })),
       usage: usageNumbers(finalResponse.usage || state.usage),
-      streamedText: state.streamedText,
+      streamedText: Boolean(visibleStreamedText),
       streamedReasoning: state.streamedReasoning,
     };
   }

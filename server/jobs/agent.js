@@ -16,6 +16,7 @@ const {
   assertJobOwnedBy,
   findOwnedJob,
   jobOwnedBy,
+  jobOwnerScopeFromJob,
 } = require('../security/job-ownership');
 const {
   preserveJobCancellation,
@@ -23,6 +24,7 @@ const {
   jobCancellationSignal,
   jobCancellationMessage,
   cancellationError,
+  requestJobCancellation,
 } = require('./cancellation');
 const { limiter, withLimiter } = require('../concurrency');
 const { runAgentKernel } = require('../services/agent/kernel.service');
@@ -38,6 +40,7 @@ const {
 const AGENT_BODY_BYTES = 72 * 1024 * 1024;
 const MAX_AGENT_JOB_ID_LENGTH = 96;
 const DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS = Math.max(1, Number(process.env.AGENT_IMAGE_DELIVERY_TIMEOUT_MS) || 60000);
+const DEFAULT_REMOTE_COMMAND_TIMEOUT_MS = 60000;
 const DEFAULT_AGENT_ERROR = '任务失败，请稍后重试。';
 const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_RUN_INVALID: '本次请求无效，请刷新页面或重新提交；如果仍失败，请检查模型与插件配置。',
@@ -79,6 +82,7 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_IMAGE_MODEL_REQUIRED: '请先在设置里选择生图模型，再重试。',
   AGENT_IMAGE_CAPABILITY_UNSUPPORTED: '当前模型或服务商不支持该图片执行方式，请调整参数或更换模型后重试。',
   AGENT_IMAGE_FAILED: '图片能力调用失败，请稍后重试；如果反复失败，请检查生图模型与 Endpoint。',
+  AGENT_IMAGE_FORMAT_UNSUPPORTED: '当前图片格式仅支持查看，不能直接编辑；请转换为 PNG、JPEG、WebP 或 GIF 后重新上传。',
   AGENT_IMAGE_RESULT_INVALID: '图片服务返回的数据无效，请重试或更换生图模型。',
   AGENT_IMAGE_RESULT_MISSING: '图片服务没有返回可用图片，请重试或更换生图模型。',
   AGENT_IMAGE_RESULT_TOO_LARGE: '图片结果过大，无法保存，请缩小尺寸或更换模型后重试。',
@@ -264,6 +268,81 @@ function takePendingArtifact(job, artifactId) {
 
 function discardPendingArtifact(job, artifactId) {
   return !!takePendingArtifact(job, artifactId);
+}
+
+function claimPendingArtifact(job, artifactId) {
+  const pending = job?.pendingArtifacts instanceof Map ? job.pendingArtifacts.get(artifactId) : null;
+  const artifact = pending?.metadata || null;
+  const mime = typeof artifact?.mime === 'string' ? artifact.mime.trim().toLowerCase() : '';
+  if (!job || !['running', 'done'].includes(job.status) || !pending || pending.claimed || !artifact
+    || !Buffer.isBuffer(pending.buffer) || !pending.buffer.length
+    || !/^image\/[a-z][a-z0-9.+-]*$/.test(mime)) return null;
+  const body = pending.buffer;
+  pending.claimed = true;
+  pending.buffer = null;
+  if (pending.expiryTimer) clearTimeout(pending.expiryTimer);
+  pending.expiryTimer = null;
+  return { pending, artifact, body };
+}
+
+function writeAgentArtifactResponse(res, artifact, body, {
+  timeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS,
+  pending = null,
+  onSettled = null,
+} = {}) {
+  const mime = String(artifact?.mime || '').trim().toLowerCase();
+  const headers = {
+    ...(SECURITY_HEADERS || {}),
+    'Content-Type': mime,
+    'Content-Length': String(body.length),
+    'Content-Disposition': safeContentDisposition(artifact?.filename),
+    'Cache-Control': 'private, no-store',
+    'Access-Control-Allow-Origin': '*',
+  };
+  let settled = false;
+  let transferTimer = null;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    if (transferTimer) clearTimeout(transferTimer);
+    if (pending?.transferTimer === transferTimer) pending.transferTimer = null;
+    try { onSettled?.(); } catch {}
+  };
+  const limit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+    ? Number(timeoutMs)
+    : DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS;
+  transferTimer = setTimeout(() => {
+    settle();
+    try { res.destroy?.(); } catch {}
+  }, limit);
+  transferTimer?.unref?.();
+  if (pending) pending.transferTimer = transferTimer;
+  if (typeof res.once === 'function') {
+    res.once('finish', settle);
+    res.once('close', settle);
+  }
+  try {
+    res.writeHead(200, headers);
+    res.end(body);
+  } catch (error) {
+    settle();
+    throw error;
+  }
+  if (typeof res.once !== 'function') settle();
+}
+
+function agentRunnerError(message, code, statusCode = 500) {
+  const error = new Error(String(message || '任务操作失败'));
+  error.code = String(code || 'AGENT_RUNNER_COMMAND_FAILED');
+  error.statusCode = Number(statusCode) || 500;
+  return error;
+}
+
+function assertAgentRunnerOwner(job, ownerScope) {
+  const expected = String(ownerScope || '').trim();
+  if (!job || !expected || jobOwnerScopeFromJob(job) !== expected) {
+    throw agentRunnerError('任务不存在或服务已重启', 'JOB_NOT_FOUND', 404);
+  }
 }
 
 function releasePendingArtifacts(job = {}) {
@@ -541,6 +620,9 @@ function createAgentJobHandlers({
   notifyJob = () => {},
   syncJob = null,
   loadJob = null,
+  forwardCommand = null,
+  snapshotJob = null,
+  localAbortJob = null,
   upstreamTimeoutMs,
   agentRunTimeoutMs,
   contextWindowTokens,
@@ -587,6 +669,13 @@ function createAgentJobHandlers({
       if (existingJob) {
         assertJobOwnedBy(existingJob, principal);
         return sendJson(res, 200, publicJob(existingJob), JOB_RESPONSE_HEADERS);
+      }
+      if (typeof loadJob === 'function') {
+        const persistedJob = await loadJob('agent', jobId);
+        if (persistedJob) {
+          assertJobOwnedBy(persistedJob, principal);
+          return sendJson(res, 200, publicJob(persistedJob), JOB_RESPONSE_HEADERS);
+        }
       }
 
       const job = createAgentJob(jobId, {
@@ -642,61 +731,61 @@ function createAgentJobHandlers({
     return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
   }
 
+  async function getRemoteAgentArtifact(res, parsed, principal) {
+    try {
+      const loaded = await loadJob('agent', parsed.jobId);
+      if (!loaded || !jobOwnedBy(loaded, principal) || !['running', 'done'].includes(loaded.status)) {
+        return sendJobNotFound(res);
+      }
+      const runnerInstanceId = String(loaded.runnerInstanceId || '').trim();
+      if (!runnerInstanceId) return sendJobNotFound(res);
+      const remote = await forwardCommand(runnerInstanceId, 'agent.claimArtifact', {
+        jobId: parsed.jobId,
+        artifactId: parsed.artifactId,
+        ownerScope: jobOwnerScopeFromJob(loaded),
+      }, { timeoutMs: DEFAULT_REMOTE_COMMAND_TIMEOUT_MS });
+      const artifact = remote?.artifact || null;
+      const mime = typeof artifact?.mime === 'string' ? artifact.mime.trim().toLowerCase() : '';
+      const encoded = typeof remote?.bodyBase64 === 'string' ? remote.bodyBase64.trim() : '';
+      const byteLength = Number(artifact?.byteLength);
+      const body = /^[A-Za-z0-9+/]+={0,2}$/.test(encoded) && encoded.length % 4 === 0
+        ? Buffer.from(encoded, 'base64')
+        : null;
+      if (!artifact
+        || String(artifact.id || '') !== parsed.artifactId
+        || typeof artifact.filename !== 'string' || !artifact.filename.trim()
+        || !/^image\/[a-z][a-z0-9.+-]*$/.test(mime)
+        || !Number.isSafeInteger(byteLength) || byteLength <= 0
+        || !body || body.length !== byteLength) {
+        return sendJobNotFound(res);
+      }
+      writeAgentArtifactResponse(res, artifact, body, { timeoutMs: imageDeliveryTimeoutMs });
+      return;
+    } catch (error) {
+      if (Number(error?.statusCode) === 404) return sendJobNotFound(res);
+      return respondJobError(res, error);
+    }
+  }
+
   function getAgentArtifact(req, res) {
     const parsed = parseAgentArtifactPath(req.url || '');
     if (!parsed) return sendJobNotFound(res);
     const job = findOwnedJob(agentJobs, parsed.jobId, req.authPrincipal);
-    const pending = job?.pendingArtifacts instanceof Map ? job.pendingArtifacts.get(parsed.artifactId) : null;
-    const artifact = pending?.metadata || null;
-    const mime = typeof artifact?.mime === 'string' ? artifact.mime.trim().toLowerCase() : '';
-    if (!job || !['running', 'done'].includes(job.status) || !pending || pending.claimed || !artifact
-      || !Buffer.isBuffer(pending.buffer) || !pending.buffer.length
-      || !/^image\/[a-z][a-z0-9.+-]*$/.test(mime)) {
+    if (!job) {
+      if (typeof loadJob === 'function' && typeof forwardCommand === 'function') {
+        return getRemoteAgentArtifact(res, parsed, req.authPrincipal);
+      }
       return sendJobNotFound(res);
     }
     // Claim before writing so concurrent readers cannot obtain the same
     // one-shot image, and drop the Map-owned Buffer reference immediately.
-    const body = pending.buffer;
-    pending.claimed = true;
-    pending.buffer = null;
-    if (pending.expiryTimer) clearTimeout(pending.expiryTimer);
-    pending.expiryTimer = null;
-    const headers = {
-      ...(SECURITY_HEADERS || {}),
-      'Content-Type': mime,
-      'Content-Length': String(body.length),
-      'Content-Disposition': safeContentDisposition(artifact.filename),
-      'Cache-Control': 'private, no-store',
-      'Access-Control-Allow-Origin': '*',
-    };
-    let settled = false;
-    const limit = Number.isFinite(Number(imageDeliveryTimeoutMs)) && Number(imageDeliveryTimeoutMs) > 0
-      ? Number(imageDeliveryTimeoutMs)
-      : DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS;
-    const transferTimer = setTimeout(() => {
-      settle();
-      try { res.destroy?.(); } catch {}
-    }, limit);
-    transferTimer?.unref?.();
-    pending.transferTimer = transferTimer;
-    const settle = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(transferTimer);
-      discardPendingArtifact(job, parsed.artifactId);
-    };
-    if (typeof res.once === 'function') {
-      res.once('finish', settle);
-      res.once('close', settle);
-    }
-    try {
-      res.writeHead(200, headers);
-      res.end(body);
-    } catch (error) {
-      settle();
-      throw error;
-    }
-    if (typeof res.once !== 'function') settle();
+    const claimed = claimPendingArtifact(job, parsed.artifactId);
+    if (!claimed) return sendJobNotFound(res);
+    writeAgentArtifactResponse(res, claimed.artifact, claimed.body, {
+      timeoutMs: imageDeliveryTimeoutMs,
+      pending: claimed.pending,
+      onSettled: () => discardPendingArtifact(job, parsed.artifactId),
+    });
   }
 
   async function submitAgentResources(req, res) {
@@ -719,26 +808,110 @@ function createAgentJobHandlers({
       const segments = pathSegments(req.url || '');
       let jobId = '';
       try { jobId = decodeURIComponent(segments[2] || ''); } catch { jobId = ''; }
+      let result;
       const job = findOwnedJob(agentJobs, jobId, principal);
-      if (!job) return sendJobNotFound(res);
-      if (job.status !== 'running') {
-        const error = new Error('任务已结束，附件请求已失效。');
-        error.code = 'AGENT_RESOURCE_REQUEST_EXPIRED';
-        error.statusCode = 409;
-        throw error;
+      if (job) {
+        if (job.status !== 'running') {
+          throw agentRunnerError('任务已结束，附件请求已失效。', 'AGENT_RESOURCE_REQUEST_EXPIRED', 409);
+        }
+        result = await acceptAgentResourceDelivery(job, body);
+      } else {
+        if (typeof loadJob !== 'function' || typeof forwardCommand !== 'function') return sendJobNotFound(res);
+        const loaded = await loadJob('agent', jobId);
+        if (!loaded || !jobOwnedBy(loaded, principal)) return sendJobNotFound(res);
+        if (loaded.status !== 'running') {
+          throw agentRunnerError('任务已结束，附件请求已失效。', 'AGENT_RESOURCE_REQUEST_EXPIRED', 409);
+        }
+        const runnerInstanceId = String(loaded.runnerInstanceId || '').trim();
+        if (!runnerInstanceId) {
+          throw agentRunnerError('附件请求已过期，请等待任务刷新后重试。', 'AGENT_RESOURCE_REQUEST_EXPIRED', 409);
+        }
+        result = await forwardCommand(runnerInstanceId, 'agent.acceptResourceDelivery', {
+          jobId,
+          ownerScope: jobOwnerScopeFromJob(loaded),
+          body,
+        }, { timeoutMs: DEFAULT_REMOTE_COMMAND_TIMEOUT_MS });
       }
-      const result = await acceptAgentResourceDelivery(job, body);
+      const remainingResourceIds = Array.isArray(result?.remainingResourceIds) ? result.remainingResourceIds : [];
       return sendJson(res, 200, {
         accepted: true,
         requestId: result.requestId,
-        remainingCount: result.remainingResourceIds.length,
+        remainingCount: remainingResourceIds.length,
       }, JOB_RESPONSE_HEADERS);
     } catch (error) {
       return respondJobError(res, error);
     }
   }
 
-  return Object.freeze({ startAgentJob, getAgentJob, getAgentArtifact, submitAgentResources });
+  async function abortRemoteAgentJob(id, principal, message) {
+    const loaded = await loadJob('agent', id);
+    if (!loaded || !jobOwnedBy(loaded, principal)) return null;
+    if (loaded.status === 'done' || loaded.status === 'error') return loaded;
+    const runnerInstanceId = String(loaded.runnerInstanceId || '').trim();
+    if (!runnerInstanceId) return null;
+    return forwardCommand(runnerInstanceId, 'agent.abortJob', {
+      jobId: id,
+      ownerScope: jobOwnerScopeFromJob(loaded),
+      message,
+    }, { timeoutMs: DEFAULT_REMOTE_COMMAND_TIMEOUT_MS });
+  }
+
+  function abortAgentJob(store, id, principal, message = '任务已停止') {
+    const localJob = findOwnedJob(store, id, principal);
+    if (localJob) {
+      return typeof localAbortJob === 'function'
+        ? localAbortJob(store, id, principal, message)
+        : localJob;
+    }
+    if (typeof loadJob !== 'function' || typeof forwardCommand !== 'function') return null;
+    return abortRemoteAgentJob(id, principal, message);
+  }
+
+  async function handleRunnerCommand(name, payload = {}) {
+    const commandName = String(name || '').trim();
+    const supported = new Set(['agent.acceptResourceDelivery', 'agent.abortJob', 'agent.claimArtifact']);
+    if (!supported.has(commandName)) {
+      throw agentRunnerError('不支持的任务命令', 'JOB_RUNNER_COMMAND_UNKNOWN', 404);
+    }
+    const jobId = String(payload?.jobId || '').trim();
+    const job = jobId ? agentJobs.get(jobId) : null;
+    assertAgentRunnerOwner(job, payload?.ownerScope);
+    if (commandName === 'agent.acceptResourceDelivery') {
+      if (job.status !== 'running') {
+        throw agentRunnerError('任务已结束，附件请求已失效。', 'AGENT_RESOURCE_REQUEST_EXPIRED', 409);
+      }
+      return acceptAgentResourceDelivery(job, payload?.body || {});
+    }
+    if (commandName === 'agent.abortJob') {
+      if (job.status === 'done' || job.status === 'error') {
+        return typeof snapshotJob === 'function' ? snapshotJob(job) : job;
+      }
+      const message = String(payload?.message || '任务已停止').slice(0, 200);
+      requestJobCancellation(job, { message, reason: 'user_stop', code: 'JOB_STOPPED' });
+      job.status = 'error';
+      job.error = message;
+      job.updatedAt = Date.now();
+      try { notifyJob(job); } catch {}
+      return typeof snapshotJob === 'function' ? snapshotJob(job) : job;
+    }
+    const artifactId = String(payload?.artifactId || '').trim();
+    const claimed = artifactId ? claimPendingArtifact(job, artifactId) : null;
+    if (!claimed) {
+      throw agentRunnerError('图片结果不存在或已送达', 'AGENT_ARTIFACT_NOT_FOUND', 404);
+    }
+    const bodyBase64 = claimed.body.toString('base64');
+    discardPendingArtifact(job, artifactId);
+    return { artifact: claimed.artifact, bodyBase64 };
+  }
+
+  return Object.freeze({
+    startAgentJob,
+    getAgentJob,
+    getAgentArtifact,
+    submitAgentResources,
+    abortAgentJob,
+    handleRunnerCommand,
+  });
 }
 
 module.exports = {

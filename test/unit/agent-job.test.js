@@ -6,8 +6,11 @@ const { EventEmitter } = require('events');
 const contract = require('../../shared/agent-contract');
 const { publicJob } = require('../../server/jobs/events');
 const { createAgentJob, runAgentJob, createAgentJobHandlers, publicAgentError, makeAgentJobId } = require('../../server/jobs/agent');
+const { createAgentResourceBroker, releaseAgentResourceBroker } = require('../../server/jobs/agent-resource-broker');
+const { buildJobSnapshot } = require('../../server/jobs/redis-state');
+const { jobCancellationSignal } = require('../../server/jobs/cancellation');
 const { createJobRoutes } = require('../../server/api/routes/jobs');
-const { bindJobOwner, findOwnedJob } = require('../../server/security/job-ownership');
+const { bindJobOwner, bindJobOwnerScope, findOwnedJob } = require('../../server/security/job-ownership');
 const { makeTestPrincipal, attachTestPrincipal } = require('../helpers/request-principal-fixture');
 const { sendJson, sendMethodNotAllowed } = require('../../server/http/response');
 
@@ -45,6 +48,13 @@ function jsonBodyRequest(path, body, principal = makeTestPrincipal()) {
 
 function parseResponseJson(res) {
   return JSON.parse(String(res.body || '{}'));
+}
+
+function detachedAgentJobSnapshot(job, runnerInstanceId = 'instance-a') {
+  const snapshot = buildJobSnapshot(job, 'agent');
+  snapshot.runnerInstanceId = runnerInstanceId;
+  bindJobOwnerScope(snapshot, snapshot.ownerScope);
+  return snapshot;
 }
 
 function fakeDriver(handler) {
@@ -724,6 +734,160 @@ async function testAgentJobHandlersReturnArtifactsOnlyToOwner() {
   assert.strictEqual(res.statusCode, 404);
 }
 
+async function testAgentJobHandlersForwardCrossInstanceResourceAndAbort() {
+  const owner = makeTestPrincipal();
+  const image = {
+    id: 'img_current_1',
+    type: 'image',
+    name: 'current.png',
+    mime: 'image/png',
+    source: 'current',
+    deferred: true,
+    bytes: 4,
+  };
+  const runnerJob = createAgentJob('agentjob-cross00001', {
+    request: makeRequest({ resources: [image] }),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+    extraHeaders: {},
+  });
+  bindJobOwner(runnerJob, owner);
+  runnerJob.runnerInstanceId = 'instance-a';
+  const runnerHandlers = createAgentJobHandlers({
+    agentJobs: new Map([[runnerJob.id, runnerJob]]),
+    runJobImpl: async job => job,
+  });
+  const broker = createAgentResourceBroker(runnerJob, { timeoutMs: 500 });
+  const pendingLoad = broker.load([image.id]);
+  const resourceRequest = runnerJob.resourceRequest;
+  assert.ok(resourceRequest, 'the runner broker must publish a pending resource request');
+  let forwardedRunner = '';
+  let startedRunnerJobs = 0;
+  const gatewayHandlers = createAgentJobHandlers({
+    agentJobs: new Map(),
+    loadJob: async (kind, id) => (
+      kind === 'agent' && id === runnerJob.id ? detachedAgentJobSnapshot(runnerJob) : null
+    ),
+    forwardCommand: async (runner, name, payload) => {
+      forwardedRunner = runner;
+      return runnerHandlers.handleRunnerCommand(name, payload);
+    },
+    runJobImpl: async job => {
+      startedRunnerJobs += 1;
+      return job;
+    },
+  });
+
+  const duplicateStart = createMockResponse();
+  await gatewayHandlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', {
+    jobId: runnerJob.id,
+    baseUrl: runnerJob.baseUrl,
+    request: runnerJob.request,
+  }, owner), duplicateStart);
+  assert.strictEqual(duplicateStart.statusCode, 200);
+  assert.strictEqual(startedRunnerJobs, 0, 'an idempotent create routed to another instance must reuse the persisted job');
+
+  const res = createMockResponse();
+  await gatewayHandlers.submitAgentResources(jsonBodyRequest(`/api/agent-jobs/${runnerJob.id}/resources`, {
+    requestId: resourceRequest.id,
+    resources: [{
+      id: image.id,
+      data: 'data:image/png;base64,AQIDBA==',
+      mime: 'image/png',
+      width: 1,
+      height: 1,
+    }],
+  }, owner), res);
+  assert.strictEqual(res.statusCode, 200, String(res.body));
+  assert.deepStrictEqual(parseResponseJson(res), {
+    accepted: true,
+    requestId: resourceRequest.id,
+    remainingCount: 0,
+  });
+  await pendingLoad;
+  assert.strictEqual(forwardedRunner, 'instance-a');
+  assert.strictEqual(runnerJob.resources[0].data, 'data:image/png;base64,AQIDBA==',
+    'resource bytes accepted through another instance must hydrate the runner job in place');
+
+  const aborted = await gatewayHandlers.abortAgentJob(new Map(), runnerJob.id, owner);
+  assert.strictEqual(aborted.status, 'error');
+  assert.strictEqual(aborted.error, '任务已停止');
+  assert.strictEqual(jobCancellationSignal(runnerJob).aborted, true,
+    'a stop request handled by another instance must cancel the real runner signal');
+  releaseAgentResourceBroker(runnerJob);
+}
+
+async function testAgentJobHandlersClaimCrossInstanceArtifactOnlyForOwner() {
+  const owner = makeTestPrincipal();
+  const foreign = makeTestPrincipal();
+  const runnerJob = createAgentJob('agentjob-cross-art01', {
+    request: makeRequest(),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+    extraHeaders: {},
+  });
+  bindJobOwner(runnerJob, owner);
+  runnerJob.runnerInstanceId = 'instance-a';
+  const metadata = {
+    id: 'art_img_cross',
+    filename: '结果.png',
+    mime: 'image/png',
+    kind: 'image',
+    width: 1,
+    height: 1,
+    byteLength: 4,
+  };
+  runnerJob.pendingArtifacts.set(metadata.id, {
+    metadata,
+    buffer: Buffer.from([1, 2, 3, 4]),
+    claimed: false,
+    expiryTimer: null,
+    transferTimer: null,
+  });
+  const runnerHandlers = createAgentJobHandlers({
+    agentJobs: new Map([[runnerJob.id, runnerJob]]),
+    runJobImpl: async job => job,
+  });
+  const forwarded = [];
+  const gatewayHandlers = createAgentJobHandlers({
+    agentJobs: new Map(),
+    loadJob: async (kind, id) => (
+      kind === 'agent' && id === runnerJob.id ? detachedAgentJobSnapshot(runnerJob) : null
+    ),
+    forwardCommand: async (runner, name, payload) => {
+      forwarded.push([runner, name]);
+      return runnerHandlers.handleRunnerCommand(name, payload);
+    },
+    runJobImpl: async job => job,
+  });
+
+  let res = createMockResponse();
+  await gatewayHandlers.getAgentArtifact({
+    url: `/api/agent-jobs/${runnerJob.id}/artifacts/${metadata.id}`,
+    authPrincipal: foreign,
+  }, res);
+  assert.strictEqual(res.statusCode, 404);
+  assert.strictEqual(forwarded.length, 0, 'foreign artifact reads must fail before forwarding to the runner');
+
+  res = createMockResponse();
+  await gatewayHandlers.getAgentArtifact({
+    url: `/api/agent-jobs/${runnerJob.id}/artifacts/${metadata.id}`,
+    authPrincipal: owner,
+  }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.headers['Content-Type'], 'image/png');
+  assert.deepStrictEqual(res.body, Buffer.from([1, 2, 3, 4]));
+  assert.deepStrictEqual(forwarded, [['instance-a', 'agent.claimArtifact']]);
+  assert.strictEqual(runnerJob.pendingArtifacts.size, 0, 'a remote claim must consume the runner-side one-shot buffer');
+
+  res = createMockResponse();
+  await gatewayHandlers.getAgentArtifact({
+    url: `/api/agent-jobs/${runnerJob.id}/artifacts/${metadata.id}`,
+    authPrincipal: owner,
+  }, res);
+  assert.strictEqual(res.statusCode, 404);
+}
+
 async function testAgentJobRoutesDispatchArtifactBeforeGenericJobRead() {
   const calls = [];
   const routes = createJobRoutes({
@@ -1159,6 +1323,8 @@ module.exports = [
   testAgentJobRejectsMalformedMcpClientTokensBeforeCreatingJobs,
   testAgentContractAcceptsDedicatedAgentModelAndRejectsMissingModels,
   testAgentJobHandlersReturnArtifactsOnlyToOwner,
+  testAgentJobHandlersForwardCrossInstanceResourceAndAbort,
+  testAgentJobHandlersClaimCrossInstanceArtifactOnlyForOwner,
   testAgentJobRoutesDispatchArtifactBeforeGenericJobRead,
   testPublicJobNormalizesAgentTraceAndDropsUnknownFields,
   testAgentJobIdValidationAcceptsDisplayIdsAndRejectsInvalid,

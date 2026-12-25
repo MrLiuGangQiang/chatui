@@ -19,11 +19,21 @@ async function checkJobCreateRateLimit(req, rateLimiter, scope) {
 }
 
 function createJobRouteHandler({ basePath, store, sendJson, sendMethodNotAllowed, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob, rateLimiter = null, rateLimitScope = 'job' }) {
-  function abortJobByUrl(req, res) {
+  async function abortJobByUrl(req, res) {
     const id = getJobIdFromUrl(req);
-    const job = abortJob(store, id, req.authPrincipal);
-    if (!job) return sendJobNotFound(res);
-    return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
+    try {
+      const job = await abortJob(store, id, req.authPrincipal);
+      if (!job) return sendJobNotFound(res);
+      return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
+    } catch (error) {
+      const status = Number(error?.statusCode);
+      return sendJson(res, Number.isInteger(status) && status >= 400 && status <= 599 ? status : 503, {
+        error: {
+          code: String(error?.code || 'JOB_ABORT_FAILED'),
+          message: String(error?.message || '任务停止失败，请稍后重试'),
+        },
+      }, JOB_RESPONSE_HEADERS);
+    }
   }
 
   function disposeJobByUrl(req, res) {

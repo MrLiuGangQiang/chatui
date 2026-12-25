@@ -597,6 +597,89 @@ function testLongAgentHistorySummaryCoversMessagesThatServerMayTrim() {
   );
 }
 
+async function testBuildAgentRequestKeepsTrimmedHistoryResourceAnchor() {
+  const historyMessages = [{
+    id: 'u-history-image',
+    role: 'user',
+    content: '这是我上传的原图',
+    rawText: '这是我上传的原图',
+    imageContext: JSON.stringify({
+      target: 'uploaded',
+      referenceId: 'history-trim',
+      attachments: [{
+        name: 'trim.png',
+        type: 'image/png',
+        src: 'indexeddb://history-trim.png',
+        referenceId: 'history-trim',
+      }],
+    }),
+  }];
+  for (let index = 0; index < 10; index += 1) {
+    historyMessages.push({
+      role: index % 2 === 0 ? 'assistant' : 'user',
+      content: `历史填充 ${index} ${'长内容'.repeat(8000)}`,
+    });
+  }
+  const current = { id: 'u-current', role: 'user', content: '最后一张图是什么？', rawText: '最后一张图是什么？' };
+  const session = {
+    id: 'session-history-resource-trim',
+    messages: [...historyMessages, current],
+    display: [],
+  };
+  const fixture = makeFixture({
+    session,
+    deps: {
+      getConfig: () => ({
+        baseUrl: 'https://upstream.test/v1',
+        apiKey: 'test-api-key',
+        chatModel: 'gpt-5',
+        imageModel: 'gpt-image-1',
+      }),
+      restoreImageAttachmentsFromContext: async () => [{
+        name: 'trim.png',
+        type: 'image/png',
+        dataUrl: 'data:image/png;base64,TRIM',
+      }],
+    },
+  });
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: current.content,
+    rawPromptText: current.content,
+    currentUserMessageIndex: historyMessages.length,
+    responseIndex: historyMessages.length + 1,
+  });
+
+  const historyResource = prepared.request.resources.find(resource => resource.source === 'history');
+  assert.ok(historyResource, 'the history image must remain in the deferred resource manifest');
+  const marker = contract.createHistoryResourceMarker(historyResource.id);
+  const markerMessage = prepared.request.messages.find(message => (
+    message.role === 'user' && JSON.stringify(message.content).includes(marker)
+  ));
+  assert.ok(markerMessage, 'history trimming must retain an original user-turn anchor for every kept history resource');
+  assert.notStrictEqual(markerMessage, prepared.request.messages.at(-1),
+    'the retained history anchor must stay historical rather than moving into the current turn');
+
+  const loader = prepared.resourceLoaders.get(historyResource.id);
+  assert.strictEqual(typeof loader, 'function', 'the retained history resource must remain loadable on demand');
+  const loaded = await loader();
+  const loadedRequest = {
+    ...prepared.request,
+    resources: prepared.request.resources.map(resource => {
+      if (resource.id !== historyResource.id) return resource;
+      const next = { ...resource, ...loaded };
+      delete next.deferred;
+      return next;
+    }),
+  };
+  const input = buildAgentInput(loadedRequest);
+  const evidenceUser = input.find(message => message.role === 'user' && JSON.stringify(message.content).includes('TRIM'));
+  assert.ok(evidenceUser, 'a loaded history image must reach the model as evidence on its historical user turn');
+  assert.ok(!JSON.stringify(input.at(-1)?.content || '').includes('TRIM'),
+    'loaded history image bytes must not be promoted into the current user turn');
+}
+
 function testBuildAgentMessagesSkipsRecentReferenceAndManualQuoteAutoRecall() {
   const recentMessages = agentWorkflow.buildAgentMessages({
     session: {
@@ -3964,6 +4047,7 @@ module.exports = [
   testBuildAgentMessagesPreservesQuotePriorityWithinCurrentMessageBudget,
   testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory,
   testLongAgentHistorySummaryCoversMessagesThatServerMayTrim,
+  testBuildAgentRequestKeepsTrimmedHistoryResourceAnchor,
   testBuildAgentMessagesSkipsRecentReferenceAndManualQuoteAutoRecall,
   testBuildAgentMessagesRecallRespectsReplacementCutoff,
   testBuildAgentMessagesClosesSupersededUserRequestBeforeNewQuestion,

@@ -237,6 +237,70 @@ async function testRedisJobStateAllowsOwnerToFinalizeIdempotently() {
   assert.strictEqual(persisted.durationMs, 8);
 }
 
+async function testRedisJobStatePersistsAgentResourceRequestMetadata() {
+  const redis = makeRedisJobStateFake();
+  const service = createRedisJobStateService({ client: redis, instanceId: 'instance-a' });
+  const ownerScope = Buffer.alloc(32, 11).toString('base64url');
+  const resourceRequest = { id: 'resource-req-cross-1', resourceIds: ['img_current_1'], createdAt: 1234 };
+  const job = sampleJob(ownerScope, {
+    id: 'agentjob-cross-resource',
+    kind: 'agent',
+    resourceRequest,
+  });
+
+  assert.strictEqual(await service.saveNow(job, { kind: 'agent' }), true);
+  const raw = redis.strings.get(service.keyFor('agent', job.id));
+  const snapshot = JSON.parse(raw);
+  assert.deepStrictEqual(snapshot.resourceRequest, resourceRequest,
+    'the shared snapshot must expose only the pending resource request metadata needed by any instance');
+  const loaded = await service.load('agent', job.id);
+  assert.deepStrictEqual(loaded.resourceRequest, resourceRequest);
+}
+
+async function testRedisJobStateRoutesRunnerCommandsAcrossInstances() {
+  const redis = makeRedisJobStateFake();
+  const commands = [];
+  const serviceA = createRedisJobStateService({ client: redis, instanceId: 'instance-a' });
+  const serviceB = createRedisJobStateService({
+    client: redis,
+    instanceId: 'instance-b',
+    onCommand: async (name, payload) => {
+      commands.push({ name, payload });
+      if (name === 'echo') return { value: payload.value };
+      const error = new Error('跨实例命令失败');
+      error.code = 'TEST_COMMAND_FAILED';
+      error.statusCode = 409;
+      throw error;
+    },
+  });
+  const waitForEvents = async count => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (redis.events.length >= count) return;
+      await new Promise(resolve => setTimeout(resolve, 2));
+    }
+    throw new Error(`expected ${count} redis stream events`);
+  };
+
+  const pending = serviceA.command('instance-b', 'echo', { value: 42 });
+  await waitForEvents(1);
+  await serviceB.handleStreamMessage(redis.events.at(-1));
+  await serviceA.handleStreamMessage(redis.events.at(-1));
+  assert.deepStrictEqual(await pending, { value: 42 });
+  assert.deepStrictEqual(commands, [{ name: 'echo', payload: { value: 42 } }]);
+
+  const failed = serviceA.command('instance-b', 'fail', {});
+  await waitForEvents(3);
+  await serviceB.handleStreamMessage(redis.events.at(-1));
+  await serviceA.handleStreamMessage(redis.events.at(-1));
+  await assert.rejects(
+    failed,
+    error => error.code === 'TEST_COMMAND_FAILED' && error.statusCode === 409,
+  );
+
+  await serviceA.stop();
+  await serviceB.stop();
+}
+
 module.exports = [
   testRedisJobStatePersistsOnlySharedPublicSnapshot,
   testRedisJobStateLoadHydratesStableOwnedObject,
@@ -248,4 +312,6 @@ module.exports = [
   testRedisJobStateRejectsStaleRunnerAfterLeaseTakeover,
   testRedisJobStateDoesNotReacquireOwnedSnapshotAfterLeaseExpiry,
   testRedisJobStateAllowsOwnerToFinalizeIdempotently,
+  testRedisJobStatePersistsAgentResourceRequestMetadata,
+  testRedisJobStateRoutesRunnerCommandsAcrossInstances,
 ];

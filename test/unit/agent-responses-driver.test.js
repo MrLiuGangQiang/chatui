@@ -1290,6 +1290,35 @@ async function testResponsesDriverEmitsStreamingTextBeforeCompletion() {
   assert.strictEqual(result.streamedText, true);
 }
 
+async function testResponsesDriverUsesCompletedTextAfterWhitespaceOnlyDelta() {
+  const calls = [];
+  const stream = [
+    sseEvent({ type: 'response.output_text.delta', delta: ' ' }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '最终回答' }] }],
+      },
+    }),
+  ].join('');
+  const textDeltas = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], calls),
+  });
+  const session = driver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => textDeltas.push(delta),
+  });
+
+  const result = await session.runTurn({ round: 1 });
+
+  assert.deepStrictEqual(textDeltas, [], 'whitespace-only stream chunks must not be delivered as final answer text');
+  assert.strictEqual(result.text, '最终回答', 'the completed response must remain available when the stream has no visible answer');
+  assert.strictEqual(result.streamedText, false, 'a blank streamed body must not suppress the completed answer');
+}
+
 async function testResponsesDriverReportsFunctionCallBeforeCompletion() {
   let releaseCompletion;
   const completionGate = new Promise(resolve => { releaseCompletion = resolve; });
@@ -2644,6 +2673,7 @@ module.exports = [
   testDeepSeekWebSearchRejectsTruncatedSseStream,
   testResponseNormalizationReadsDeepSeekReasoningTextAndSources,
   testResponsesDriverEmitsStreamingTextBeforeCompletion,
+  testResponsesDriverUsesCompletedTextAfterWhitespaceOnlyDelta,
   testResponsesDriverReportsFunctionCallBeforeCompletion,
   testResponsesDriverPreservesUpstreamStreamingAndNonStreamingModes,
   testResponsesDriverSanitizesUpstreamAuthErrors,

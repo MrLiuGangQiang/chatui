@@ -400,6 +400,30 @@ function testAgentContractSupportsDeferredResourceMetadata() {
   assert.strictEqual(contract.AGENT_TOOL_NAMES.resourceRead, 'resource_read');
 }
 
+function testAgentContractSeparatesReadableAndEditableImageMimes() {
+  const readable = contract.AGENT_READABLE_IMAGE_MIMES;
+  const editable = contract.AGENT_EDITABLE_IMAGE_MIMES;
+  assert.ok(Array.isArray(readable) && readable.includes('image/bmp') && readable.includes('image/svg+xml'),
+    'readable image MIME support must retain vision-only formats such as BMP and SVG');
+  assert.ok(Array.isArray(editable) && editable.includes('image/png') && editable.includes('image/webp'));
+  assert.ok(editable.every(mime => readable.includes(mime)),
+    'every editable image format must also be readable');
+  assert.ok(!editable.includes('image/bmp') && !editable.includes('image/svg+xml'),
+    'image editing must not claim support for formats the edit tool cannot process');
+  assert.strictEqual(contract.isReadableImageMime('image/bmp'), true);
+  assert.strictEqual(contract.isEditableImageMime('image/bmp'), false);
+  assert.strictEqual(contract.isEditableImageMime('image/png'), true);
+  assert.ok(contract.normalizeResource({
+    id: 'img_bmp_readable',
+    type: 'image',
+    name: 'scan.bmp',
+    mime: 'image/bmp',
+    source: 'current',
+    deferred: true,
+    bytes: 10,
+  }), 'vision-only image formats must remain valid readable resources');
+}
+
 module.exports = [
   testAgentContractPreservesImageTraceCounts,
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
@@ -411,4 +435,5 @@ module.exports = [
   testAgentContractSupportsExplicitTextResetEvent,
   testAgentContractPreservesLiveSearchTraceStreams,
   testAgentContractSupportsDeferredResourceMetadata,
+  testAgentContractSeparatesReadableAndEditableImageMimes,
 ];

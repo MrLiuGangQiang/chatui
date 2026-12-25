@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const { bindJobOwnerScope, jobOwnerScopeFromJob } = require('../security/job-ownership');
 const { DEFAULT_TTL_MS, DEFAULT_RUNNING_TTL_MS } = require('./store');
+const contract = require('../../shared/agent-contract');
 
 const DEFAULT_STREAM_MAX_LENGTH = 10000;
 const DEFAULT_SNAPSHOT_BYTES = 4 * 1024 * 1024;
@@ -10,6 +11,8 @@ const DEFAULT_PUBLISH_DELAY_MS = 40;
 const DEFAULT_REMOTE_CACHE_ENTRIES = 1000;
 const DEFAULT_LEASE_MS = 30 * 1000;
 const DEFAULT_LEASE_HEARTBEAT_MS = 5 * 1000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 30 * 1000;
+const COMMAND_RESPONSE_TTL_SLACK_MS = 30 * 1000;
 const JOB_INTERRUPTED_MESSAGE = '\u4efb\u52a1\u56e0\u670d\u52a1\u91cd\u542f\u5df2\u4e2d\u65ad\uff0c\u8bf7\u91cd\u65b0\u53d1\u9001';
 const JOB_INTERRUPTED_CODE = 'JOB_INTERRUPTED_BY_RESTART';
 
@@ -75,6 +78,56 @@ function finiteNumber(value) {
   return Number.isFinite(Number(value)) ? Number(value) : null;
 }
 
+function commandError(message, code = 'JOB_RUNNER_COMMAND_FAILED', statusCode = 500) {
+  const error = new Error(String(message || '跨实例任务命令执行失败'));
+  error.code = String(code || 'JOB_RUNNER_COMMAND_FAILED');
+  error.statusCode = Number(statusCode) || 500;
+  return error;
+}
+
+function serializeRunnerError(error = {}) {
+  const statusCode = Number(error?.statusCode);
+  const result = {
+    message: String(error?.message || '跨实例任务命令执行失败'),
+    code: String(error?.code || 'JOB_RUNNER_COMMAND_FAILED'),
+    statusCode: Number.isInteger(statusCode) && statusCode >= 400 && statusCode <= 599 ? statusCode : 500,
+  };
+  for (const key of ['name', 'toolMessage', 'toolTraceSummary', 'userMessage']) {
+    if (typeof error?.[key] === 'string' && error[key].trim()) result[key] = error[key].trim();
+  }
+  if (error?.fatal === true || error?.fatal === false) result.fatal = error.fatal;
+  return result;
+}
+
+function deserializeRunnerError(value = {}) {
+  const error = commandError(value?.message, value?.code, value?.statusCode);
+  for (const key of ['name', 'toolMessage', 'toolTraceSummary', 'userMessage']) {
+    if (typeof value?.[key] === 'string' && value[key]) error[key] = value[key];
+  }
+  if (value?.fatal === true || value?.fatal === false) error.fatal = value.fatal;
+  return error;
+}
+
+function snapshotResourceRequest(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const id = String(value.id || '').trim();
+  if (!id || id.length > 128) return null;
+  const resourceIds = [];
+  for (const rawId of Array.isArray(value.resourceIds) ? value.resourceIds : []) {
+    const resourceId = String(rawId || '').trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(resourceId) || resourceIds.includes(resourceId)) continue;
+    resourceIds.push(resourceId);
+    if (resourceIds.length >= contract.AGENT_MAX_RESOURCES) break;
+  }
+  if (!resourceIds.length) return null;
+  const createdAt = finiteNumber(value.createdAt);
+  return {
+    id,
+    resourceIds,
+    ...(createdAt && createdAt > 0 ? { createdAt } : {}),
+  };
+}
+
 function buildJobSnapshot(job = {}, kind = '') {
   const snapshot = {
     version: 1,
@@ -102,6 +155,7 @@ function buildJobSnapshot(job = {}, kind = '') {
     tasks: Array.isArray(job.tasks) ? cloneJson(job.tasks) : null,
     runnerInstanceId: String(job.runnerInstanceId || ''),
     leaseExpiresAt: finiteNumber(job.leaseExpiresAt),
+    resourceRequest: snapshotResourceRequest(job.resourceRequest),
   };
   return snapshot;
 }
@@ -122,6 +176,7 @@ function createRedisJobStateService({
   errorLog = null,
   onUpdate = null,
   onDelete = null,
+  onCommand = null,
   keyPrefix = 'chatui:jobs:v1',
   streamKey = 'chatui:jobs:events:v1',
   ttlMs = DEFAULT_TTL_MS,
@@ -140,6 +195,7 @@ function createRedisJobStateService({
   const snapshots = new Map();
   const pendingSaves = new Map();
   const leaseTimers = new Map();
+  const pendingCommands = new Map();
   const omittedSnapshots = new Set();
   const boundedTtlMs = Math.max(1, Number(ttlMs) || DEFAULT_TTL_MS);
   const boundedRunningTtlMs = Math.max(1, Number(runningTtlMs) || DEFAULT_RUNNING_TTL_MS);
@@ -196,6 +252,10 @@ function createRedisJobStateService({
 
   function keyFor(kind, id) {
     return `${keyPrefix}:${String(kind || '')}:${String(id || '')}`;
+  }
+
+  function commandKey(commandId, suffix) {
+    return `${keyPrefix}:command:${String(commandId || '')}:${String(suffix || '')}`;
   }
 
   function leaseKeyFor(kind, id) {
@@ -447,7 +507,171 @@ function createRedisJobStateService({
     }
   }
 
+  async function command(targetInstanceId, name, payload = {}, { timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS } = {}) {
+    const target = String(targetInstanceId || '').trim();
+    const commandName = String(name || '').trim();
+    if (!target || !commandName) {
+      throw commandError('跨实例任务命令缺少目标或名称。', 'JOB_RUNNER_COMMAND_INVALID', 400);
+    }
+    if (target === instanceId) {
+      if (typeof onCommand !== 'function') {
+        throw commandError('当前实例不支持跨实例任务命令。', 'JOB_RUNNER_COMMAND_UNAVAILABLE', 503);
+      }
+      return onCommand(commandName, payload ?? {});
+    }
+    if (!client || stopped || !await waitForReady()) {
+      throw commandError('任务执行实例当前不可用，请稍后重试。', 'JOB_RUNNER_UNAVAILABLE', 503);
+    }
+    const limit = Math.max(1000, Math.floor(Number(timeoutMs) || DEFAULT_COMMAND_TIMEOUT_MS));
+    const commandId = crypto.randomUUID();
+    const requestKey = commandKey(commandId, 'request');
+    const responseKey = commandKey(commandId, 'response');
+    let rawRequest = '';
+    try {
+      rawRequest = JSON.stringify({ name: commandName, payload: payload ?? {} });
+    } catch {
+      throw commandError('跨实例任务命令内容无效。', 'JOB_RUNNER_COMMAND_INVALID', 400);
+    }
+    try {
+      await client.set(requestKey, rawRequest, 'PX', limit + COMMAND_RESPONSE_TTL_SLACK_MS);
+    } catch (error) {
+      report('command-save', error);
+      throw commandError('无法保存跨实例任务命令，请稍后重试。', 'JOB_RUNNER_UNAVAILABLE', 503);
+    }
+    let resolveCommand;
+    let rejectCommand;
+    const result = new Promise((resolve, reject) => {
+      resolveCommand = resolve;
+      rejectCommand = reject;
+    });
+    const timer = setTimeoutImpl(() => {
+      const pending = pendingCommands.get(commandId);
+      if (!pending) return;
+      pendingCommands.delete(commandId);
+      try { Promise.resolve(client.del(requestKey)).catch(() => {}); } catch {}
+      pending.reject(commandError('任务执行实例未及时响应，请稍后重试。', 'JOB_RUNNER_COMMAND_TIMEOUT', 504));
+    }, limit);
+    timer?.unref?.();
+    pendingCommands.set(commandId, {
+      resolve: resolveCommand,
+      reject: rejectCommand,
+      timer,
+      requestKey,
+      responseKey,
+    });
+    try {
+      await client.xadd(
+        streamKey,
+        'MAXLEN', '~', boundedStreamMaxLength,
+        '*',
+        'payload',
+        JSON.stringify({
+          type: 'runner_command',
+          commandId,
+          targetInstanceId: target,
+          sourceInstanceId: instanceId,
+          name: commandName,
+          responseTtlMs: limit + COMMAND_RESPONSE_TTL_SLACK_MS,
+          createdAt: now(),
+        }),
+      );
+    } catch (error) {
+      const pending = pendingCommands.get(commandId);
+      if (pending) clearTimeoutImpl(pending.timer);
+      pendingCommands.delete(commandId);
+      try { Promise.resolve(client.del(requestKey)).catch(() => {}); } catch {}
+      report('command-publish', error);
+      rejectCommand(commandError('无法发送跨实例任务命令，请稍后重试。', 'JOB_RUNNER_UNAVAILABLE', 503));
+    }
+    return result;
+  }
+
+  async function handleCommandMessage(message = {}) {
+    if (message.type === 'runner_command') {
+      if (String(message.targetInstanceId || '') !== instanceId) return;
+      const commandId = String(message.commandId || '').trim();
+      if (!commandId) return;
+      const requestKey = commandKey(commandId, 'request');
+      const responseKey = commandKey(commandId, 'response');
+      let request = null;
+      try {
+        const raw = await client.get(requestKey);
+        await client.del(requestKey);
+        if (raw) request = JSON.parse(String(raw));
+      } catch (error) {
+        report('command-consume', error);
+      }
+      let response;
+      if (!request || !request.name) {
+        response = {
+          ok: false,
+          error: serializeRunnerError(commandError('跨实例任务命令已过期。', 'JOB_RUNNER_COMMAND_EXPIRED', 409)),
+        };
+      } else if (typeof onCommand !== 'function') {
+        response = {
+          ok: false,
+          error: serializeRunnerError(commandError('当前实例不支持该任务命令。', 'JOB_RUNNER_COMMAND_UNAVAILABLE', 503)),
+        };
+      } else {
+        try {
+          response = { ok: true, value: await onCommand(String(request.name), request.payload ?? {}) };
+        } catch (error) {
+          response = { ok: false, error: serializeRunnerError(error) };
+        }
+      }
+      const ttl = Math.max(
+        1000,
+        Math.floor(Number(message.responseTtlMs) || (DEFAULT_COMMAND_TIMEOUT_MS + COMMAND_RESPONSE_TTL_SLACK_MS)),
+      );
+      try {
+        await client.set(responseKey, JSON.stringify(response), 'PX', ttl);
+        await client.xadd(
+          streamKey,
+          'MAXLEN', '~', boundedStreamMaxLength,
+          '*',
+          'payload',
+          JSON.stringify({
+            type: 'runner_command_result',
+            commandId,
+            targetInstanceId: String(message.sourceInstanceId || ''),
+            sourceInstanceId: instanceId,
+          }),
+        );
+      } catch (error) {
+        report('command-response', error);
+      }
+      return;
+    }
+    if (message.type === 'runner_command_result') {
+      if (String(message.targetInstanceId || '') !== instanceId) return;
+      const commandId = String(message.commandId || '').trim();
+      const pending = pendingCommands.get(commandId);
+      if (!pending) return;
+      pendingCommands.delete(commandId);
+      clearTimeoutImpl(pending.timer);
+      let raw = '';
+      try {
+        raw = await client.get(pending.responseKey);
+        await client.del(pending.responseKey);
+      } catch (error) {
+        report('command-result-read', error);
+      }
+      let response = null;
+      try { response = raw ? JSON.parse(String(raw)) : null; } catch {}
+      if (!response) {
+        pending.reject(commandError('跨实例任务响应已过期，请稍后重试。', 'JOB_RUNNER_COMMAND_EXPIRED', 409));
+        return;
+      }
+      if (response.ok) pending.resolve(response.value);
+      else pending.reject(deserializeRunnerError(response.error));
+    }
+  }
+
   async function handleStreamMessage(message = {}) {
+    if (message?.type === 'runner_command' || message?.type === 'runner_command_result') {
+      await handleCommandMessage(message);
+      return;
+    }
     if (!message || message.deleted) {
       if (message?.kind && message?.jobId && typeof onDelete === 'function') {
         onDelete(String(message.kind), String(message.jobId));
@@ -498,8 +722,13 @@ function createRedisJobStateService({
     for (const entry of leaseTimers.values()) {
       if (entry?.timer) clearTimeoutImpl(entry.timer);
     }
+    for (const pending of pendingCommands.values()) {
+      if (pending?.timer) clearTimeoutImpl(pending.timer);
+      pending.reject(commandError('服务正在停止，跨实例任务命令已取消。', 'JOB_RUNNER_COMMAND_CANCELLED', 503));
+    }
     pendingSaves.clear();
     leaseTimers.clear();
+    pendingCommands.clear();
     await readerLoop?.catch(() => {});
     readerLoop = null;
   }
@@ -507,6 +736,7 @@ function createRedisJobStateService({
   return Object.freeze({
     enabled: !!client,
     instanceId,
+    command,
     handleStreamMessage,
     leaseKeyFor,
     load,
@@ -524,6 +754,7 @@ module.exports = {
   DEFAULT_LEASE_HEARTBEAT_MS,
   DEFAULT_LEASE_MS,
   DEFAULT_PUBLISH_DELAY_MS,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   DEFAULT_REMOTE_CACHE_ENTRIES,
   DEFAULT_SNAPSHOT_BYTES,
   DEFAULT_STREAM_MAX_LENGTH,

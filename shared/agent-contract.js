@@ -34,6 +34,23 @@
   const AGENT_IMAGE_PER_CALL_MAX = 4;
   const AGENT_IMAGE_TASK_MAX = 16;
   const AGENT_IMAGE_TASK_MAX_BYTES = 64 * 1024 * 1024;
+  const AGENT_READABLE_IMAGE_MIMES = Object.freeze([
+    'image/png',
+    'image/jpeg',
+    'image/gif',
+    'image/webp',
+    'image/bmp',
+    'image/svg+xml',
+    'image/avif',
+    'image/heic',
+    'image/heif',
+  ]);
+  const AGENT_EDITABLE_IMAGE_MIMES = Object.freeze([
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+  ]);
   const AGENT_MAX_TRACE_STEPS = 64;
   const AGENT_MAX_MESSAGES = 512;
   const AGENT_MAX_EVENT_TEXT = 240;
@@ -111,6 +128,14 @@
   function stringValue(value = '', limit = 0) {
     const text = String(value ?? '').trim();
     return limit > 0 ? text.slice(0, limit) : text;
+  }
+
+  function isReadableImageMime(value = '') {
+    return AGENT_READABLE_IMAGE_MIMES.includes(stringValue(value).toLowerCase());
+  }
+
+  function isEditableImageMime(value = '') {
+    return AGENT_EDITABLE_IMAGE_MIMES.includes(stringValue(value).toLowerCase());
   }
 
   function clipTraceStreamText(value = '') {
@@ -446,7 +471,7 @@
     if (typeof resource.mime !== 'string') return null;
     const mime = resource.mime.trim().toLowerCase();
     if (type === 'image') {
-      if (!/^image\/(?:png|jpeg|gif|webp|bmp|svg\+xml|avif|heic|heif)$/.test(mime)) return null;
+      if (!isReadableImageMime(mime)) return null;
     } else if (!/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(mime)) {
       return null;
     }
@@ -800,6 +825,8 @@
     AGENT_IMAGE_PER_CALL_MAX,
     AGENT_IMAGE_TASK_MAX,
     AGENT_IMAGE_TASK_MAX_BYTES,
+    AGENT_READABLE_IMAGE_MIMES,
+    AGENT_EDITABLE_IMAGE_MIMES,
     AGENT_MAX_TRACE_STEPS,
     AGENT_MAX_MESSAGES,
     AGENT_MAX_EVENT_TEXT,
@@ -826,6 +853,8 @@
     AGENT_ERROR_MESSAGES,
     createHistoryResourceMarker,
     parseHistoryResourceMarker,
+    isReadableImageMime,
+    isEditableImageMime,
     normalizeMode,
     utf8ByteLength,
     supportsMcpWait,

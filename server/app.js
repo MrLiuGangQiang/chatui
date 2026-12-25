@@ -25,7 +25,7 @@ const { createAccountService } = require('./services/account.service');
 const { createRedisCacheService } = require('./services/redis-cache.service');
 const { createRedisIdempotencyService } = require('./services/redis-idempotency.service');
 const { createRedisRateLimitService } = require('./services/redis-rate-limit.service');
-const { createRedisJobStateService } = require('./jobs/redis-state');
+const { createRedisJobStateService, buildJobSnapshot } = require('./jobs/redis-state');
 const { createWebSearchCapabilityService } = require('./services/agent/web-search-capability.service');
 const { createLoggers } = require('./logging');
 const { createRequestPrincipalService } = require('./security/request-principal');
@@ -88,12 +88,19 @@ function createApp({ principalSecretFile = '' } = {}) {
   const presenceSweeper = startPresenceSweeper(presence);
   const jobSubscribers = new Map();
   let applyRemoteJobUpdate = () => {};
+  let handleRunnerCommand = async () => {
+    const error = new Error('任务执行实例尚未就绪，请稍后重试。');
+    error.code = 'JOB_RUNNER_COMMAND_UNAVAILABLE';
+    error.statusCode = 503;
+    throw error;
+  };
   const redisJobState = createRedisJobStateService({
     client: redisCoordinationClient,
     reader: redisJobReader,
     errorLog,
     onUpdate: (kind, job) => applyRemoteJobUpdate(kind, job),
     onDelete: (kind, id) => closeJobSubscribersForId(jobSubscribers, id),
+    onCommand: (name, payload) => handleRunnerCommand(name, payload),
   });
   const syncJob = (job, { flush = false } = {}) => {
     if (!job?.kind) return false;
@@ -101,6 +108,9 @@ function createApp({ principalSecretFile = '' } = {}) {
   };
   const loadJob = (kind, id) => redisJobState.load(kind, id);
   const removeJob = (kind, id) => redisJobState.remove(kind, id);
+  const forwardJobCommand = (runnerInstanceId, name, payload, options) => (
+    redisJobState.command(runnerInstanceId, name, payload, options)
+  );
   // Late-bound so the job stores can be created before the job handlers that
   // own notifyJob. A store evicting a still-running job (TTL timeout or the
   // max-jobs bound) must surface a terminal state to its SSE subscribers;
@@ -125,6 +135,8 @@ function createApp({ principalSecretFile = '' } = {}) {
     syncJob,
     loadJob,
     removeJob,
+    forwardJobCommand,
+    snapshotJob: job => buildJobSnapshot(job, job?.kind),
     upstreamTimeoutMs: UPSTREAM_TIMEOUT_MS,
     agentRunTimeoutMs: AGENT_RUN_TIMEOUT_MS,
     contextWindowTokens: CONTEXT_WINDOW_TOKENS,
@@ -179,6 +191,9 @@ function createApp({ principalSecretFile = '' } = {}) {
     if (kind === 'image_batch') notifyImageBatchJob(job, { remote: true });
     else notifyJob(job, { remote: true });
   };
+  if (typeof jobHandlers.handleRunnerCommand === 'function') {
+    handleRunnerCommand = jobHandlers.handleRunnerCommand;
+  }
   redisJobState.start();
   const { proxy, proxyImage } = createOpenAiProxy({
     chatJobs,

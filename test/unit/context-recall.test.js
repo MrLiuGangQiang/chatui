@@ -55,6 +55,29 @@ function testResolveHistoricalReferenceUsesTopicToDisambiguateSameOrdinal() {
   assert.match(resolved.references[0].excerpt, /支付回调确认/);
 }
 
+function testResolveHistoricalReferenceDoesNotLetLongerOldMessageOutrankNewerMatch() {
+  const messages = [
+    {
+      role: 'assistant',
+      content: '方案二：支付回调流程：支付、付回、回调、调流、流程，完整执行',
+      sourceIndex: 0,
+    },
+    { role: 'user', content: '中间别的话题', sourceIndex: 1 },
+    { role: 'assistant', content: '方案二：支付回调优化方案', sourceIndex: 2 },
+  ];
+
+  const resolved = contextRecall.resolveHistoricalReference({
+    messages,
+    prompt: '继续改之前说的第二种支付回调流程方案',
+  });
+
+  assert.strictEqual(resolved.status, 'ambiguous',
+    'extra topic-token hits in an older long message must not make the reference unique');
+  assert.strictEqual(resolved.references[0].sourceIndex, 2,
+    'equal topic relevance must order the newer candidate first');
+  assert.ok(resolved.references.some(item => item.sourceIndex === 0));
+}
+
 function testResolveHistoricalReferenceMarksDistinctSecondPlansAmbiguous() {
   const messages = [
     { role: 'assistant', content: '方案一：本地缓存\n方案二：Redis 缓存', sourceIndex: 0 },
@@ -197,6 +220,7 @@ function testStructuredHistorySummaryDemotesInterruptedUserRequest() {
 module.exports = [
   testResolveHistoricalReferenceFindsSecondPlanInFullHistory,
   testResolveHistoricalReferenceUsesTopicToDisambiguateSameOrdinal,
+  testResolveHistoricalReferenceDoesNotLetLongerOldMessageOutrankNewerMatch,
   testResolveHistoricalReferenceMarksDistinctSecondPlansAmbiguous,
   testResolveHistoricalReferenceUsesTopicForTemporalCue,
   testResolveHistoricalReferenceIgnoresOrdinaryOrCurrentListFollowUps,

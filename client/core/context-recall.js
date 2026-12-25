@@ -400,7 +400,7 @@
   function sortCandidates(items = []) {
     return [...items].sort((left, right) => (
       (Number(right.exact) - Number(left.exact))
-      || (right.topicScore - left.topicScore)
+      || ((right.topicMatched || 0) - (left.topicMatched || 0))
       || ((right.kindScore || 0) - (left.kindScore || 0))
       || (right.sourceIndex - left.sourceIndex)
     ));
@@ -425,6 +425,9 @@
         ? Number(message.sourceIndex)
         : index;
       const topicScore = countTopicMatches(content, topicTokens);
+      // Topic relevance is binary: containing more prompt tokens in a long old
+      // message must not outweigh a newer message on the same topic.
+      const topicMatched = topicScore > 0 ? 1 : 0;
       if (cue.ordinal) {
         const match = findOrdinalMatch(content, cue.ordinal, cue.kind);
         if (!match) continue;
@@ -437,13 +440,13 @@
           role: message.role,
           excerpt,
           exact: true,
-          topicScore,
+          topicMatched,
           kindScore: cue.kind && content.includes(cue.kind) ? 1 : 0,
         });
         continue;
       }
       const kindScore = cue.kind && content.includes(cue.kind) ? 1 : 0;
-      if (topicTokens.length && topicScore === 0) continue;
+      if (topicTokens.length && topicMatched === 0) continue;
       if (!topicTokens.length && !kindScore) continue;
       const excerpt = extractTopicSnippet(content, topicTokens, 1100);
       if (!excerpt) continue;
@@ -452,7 +455,7 @@
         role: message.role,
         excerpt,
         exact: false,
-        topicScore,
+        topicMatched,
         kindScore,
       });
     }
@@ -464,7 +467,7 @@
       const unique = deduplicateCandidates(ranked, 3);
       if (!unique.length) return noneResult(cue);
       const [first, second] = unique;
-      if (unique.length === 1 || (second && first.topicScore > second.topicScore)) {
+      if (unique.length === 1 || (second && first.topicMatched > second.topicMatched)) {
         return {
           status: 'resolved',
           cue: cue.label,
@@ -486,7 +489,7 @@
     if (!unique.length) return noneResult(cue);
     const [first, second] = unique;
     const clearlyUnique = unique.length === 1
-      || (second && first.topicScore > second.topicScore)
+      || (second && first.topicMatched > second.topicMatched)
       || (second && (first.kindScore || 0) > (second.kindScore || 0))
       || (cue.immediate && !topicTokens.length && (first.kindScore || 0) > 0);
     if (clearlyUnique) {

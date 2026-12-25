@@ -24,7 +24,11 @@ const MAX_PROMPT_CHARS = 8000;
 const MAX_TASK_PROMPT_CHARS = 2000;
 const MAX_RESOURCE_IDS = 4;
 const MAX_IMAGE_EDGE = 100000;
-const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const SUPPORTED_IMAGE_MIMES = new Set(
+  Array.isArray(contract.AGENT_EDITABLE_IMAGE_MIMES) && contract.AGENT_EDITABLE_IMAGE_MIMES.length
+    ? contract.AGENT_EDITABLE_IMAGE_MIMES
+    : ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+);
 
 function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -32,6 +36,13 @@ function isPlainObject(value) {
 
 function stringValue(value = '') {
   return String(value ?? '').trim();
+}
+
+function isEditableImageMime(value = '') {
+  const mime = stringValue(value).toLowerCase();
+  return typeof contract.isEditableImageMime === 'function'
+    ? contract.isEditableImageMime(mime)
+    : SUPPORTED_IMAGE_MIMES.has(mime);
 }
 
 function normalizePromptComparison(value = '') {
@@ -223,8 +234,12 @@ function resourceDataUrl(resource = {}) {
 
 function resourceImageFile(resource = {}, role = 'target') {
   const mime = typeof resource.mime === 'string' ? resource.mime.trim().toLowerCase() : '';
-  if (!SUPPORTED_IMAGE_MIMES.has(mime)) {
-    throw imageToolError('图片资源格式不受支持。', 'AGENT_RESOURCE_INVALID', 400, { fatal: true });
+  if (!isEditableImageMime(mime)) {
+    throw imageToolError('图片资源格式不受支持。', 'AGENT_IMAGE_FORMAT_UNSUPPORTED', 400, {
+      fatal: false,
+      toolMessage: '当前图片格式仅支持查看，不能直接编辑。请转换为 PNG、JPEG、WebP 或 GIF 后重新上传，再继续编辑。',
+      toolTraceSummary: '图片格式不支持直接编辑，已交回模型处理',
+    });
   }
   const dataUrl = resourceDataUrl({ ...resource, mime });
   if (!dataUrl) throw imageToolError('图片资源内容不可用，请重新上传或重新生成。', 'AGENT_RESOURCE_INVALID', 400, { fatal: true });
@@ -618,7 +633,7 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageEdit,
         title: '编辑图片',
-        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张独立变体。count 表示本次并发执行的独立改图任务数量；多张时必须在 prompts 中提供长度等于 count 的逐图修改任务（每项写清该张不同的修改方向、场景、视角或风格，内容不能重复，也不能只改序号），严禁把同一个 prompt 并发重复 count 次；首次调用前先为 task_count 张规划互不重复的清单，跨批次也不得复用同一项。按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。`,
+        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。只能编辑 PNG、JPEG、WebP、GIF 格式；资源清单中出现 BMP、SVG、AVIF、HEIC 或 HEIF 时只能查看，不得调用 image_edit，应直接说明需要转换为上述可编辑格式后重新上传。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张独立变体。count 表示本次并发执行的独立改图任务数量；多张时必须在 prompts 中提供长度等于 count 的逐图修改任务（每项写清该张不同的修改方向、场景、视角或风格，内容不能重复，也不能只改序号），严禁把同一个 prompt 并发重复 count 次；首次调用前先为 task_count 张规划互不重复的清单，跨批次也不得复用同一项。按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。`,
         inputSchema: {
           type: 'object',
           properties: {

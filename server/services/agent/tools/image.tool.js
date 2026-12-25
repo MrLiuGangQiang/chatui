@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const { createUpstreamFetch } = require('../../../jobs/common');
 const { jobCancellationSignal, requestJobCancellation } = require('../../../jobs/cancellation');
 const {
@@ -20,6 +21,7 @@ const DEFAULT_IMAGE_COUNT = contract.AGENT_IMAGE_PER_CALL_DEFAULT;
 const MAX_IMAGE_COUNT = contract.AGENT_IMAGE_PER_CALL_MAX;
 const MAX_ARTIFACT_MEGABYTES = Math.round(MAX_ARTIFACT_BYTES / (1024 * 1024));
 const MAX_PROMPT_CHARS = 8000;
+const MAX_TASK_PROMPT_CHARS = 2000;
 const MAX_RESOURCE_IDS = 4;
 const MAX_IMAGE_EDGE = 100000;
 const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -30,6 +32,56 @@ function isPlainObject(value) {
 
 function stringValue(value = '') {
   return String(value ?? '').trim();
+}
+
+function normalizePromptComparison(value = '') {
+  return stringValue(value).normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
+}
+
+function buildImagePrompts({ prompt, prompts, count, isEdit, stylePrompt = '' }) {
+  const commonPrompt = stringValue(prompt);
+  const taskPrompts = Array.isArray(prompts) && prompts.length ? prompts : [commonPrompt];
+  const normalizedCommon = normalizePromptComparison(commonPrompt);
+  return Array.from({ length: count }, (_, index) => {
+    const taskPrompt = stringValue(taskPrompts[index]) || commonPrompt;
+    let composed = commonPrompt;
+    if (count > 1 || normalizePromptComparison(taskPrompt) !== normalizedCommon) {
+      const taskKind = isEdit ? '独立改图任务' : '独立生图任务';
+      const focus = isEdit
+        ? '最终只输出这一张编辑结果，不要生成多张、拼图或网格，不要把其他任务合并进来。'
+        : '最终只输出这一张图片，不要生成多张、拼图或网格，不要把其他任务合并进来。';
+      composed = `${commonPrompt}\n\n本次只执行第 ${index + 1}/${count} 个${taskKind}，必须与其他图片不同：\n${taskPrompt}\n\n${focus}`;
+    }
+    if (!isEdit && stylePrompt) {
+      composed = `${composed}\n\n图片样式要求：\n${stylePrompt}`;
+    }
+    if (composed.length > MAX_PROMPT_CHARS) {
+      throw imageToolError(
+        `第 ${index + 1} 个图片任务拼接后的提示词超过 ${MAX_PROMPT_CHARS} 个字符。`,
+        'AGENT_INVALID_TOOL_ARGUMENTS',
+        400,
+        {
+          fatal: false,
+          toolMessage: `第 ${index + 1} 个任务的最终提示词超过 ${MAX_PROMPT_CHARS} 个字符，请精简 prompt 或 prompts 后重试；本次未生成任何图片。`,
+          toolTraceSummary: '逐图任务提示词过长，未执行生成',
+        },
+      );
+    }
+    return composed;
+  });
+}
+
+function imageTaskSignature({ kind, args, taskPrompt }) {
+  const references = Array.isArray(args.reference_image_ids) ? [...args.reference_image_ids].sort() : [];
+  const styleReferences = Array.isArray(args.style_reference_image_ids) ? [...args.style_reference_image_ids].sort() : [];
+  return JSON.stringify([
+    kind,
+    stringValue(args.target_image_id),
+    references,
+    styleReferences,
+    stringValue(args.mask_image_id),
+    normalizePromptComparison(taskPrompt),
+  ]);
 }
 
 function imageToolError(message, code = 'AGENT_IMAGE_FAILED', statusCode = 502, options = {}) {
@@ -251,17 +303,19 @@ async function readResponseBuffer(response, maxBytes = MAX_IMAGE_PROXY_BYTES, to
 }
 
 function validateImageRunArgs(args = {}, mode = 'image') {
-  const invalid = toolMessage => {
+  const invalid = (toolMessage, toolTraceSummary = '') => {
     throw imageToolError(toolMessage, 'AGENT_INVALID_TOOL_ARGUMENTS', 400, {
       fatal: false,
       toolMessage,
+      ...(toolTraceSummary ? { toolTraceSummary } : {}),
     });
   };
   if (!isPlainObject(args)) invalid('图片工具参数格式无效，请使用 JSON 对象。');
   if (!['image', 'edit_image'].includes(mode)) invalid('图片工具模式无效。');
+  const action = mode === 'edit_image' ? '改图' : '生图';
   const allowed = mode === 'edit_image'
-    ? new Set(['prompt', 'target_image_id', 'reference_image_ids', 'style_reference_image_ids', 'mask_image_id', 'count', 'task_count', 'size', 'quality', 'background', 'output_format'])
-    : new Set(['prompt', 'count', 'task_count', 'size', 'quality', 'background', 'output_format']);
+    ? new Set(['prompt', 'prompts', 'target_image_id', 'reference_image_ids', 'style_reference_image_ids', 'mask_image_id', 'count', 'task_count', 'size', 'quality', 'background', 'output_format'])
+    : new Set(['prompt', 'prompts', 'count', 'task_count', 'size', 'quality', 'background', 'output_format']);
   const unknown = Object.keys(args).filter(key => !allowed.has(key));
   if (unknown.length) invalid(`图片工具不支持参数：${unknown.join('、')}`);
   if (typeof args.prompt !== 'string' || !args.prompt.trim()) invalid('缺少 prompt。');
@@ -274,14 +328,56 @@ function validateImageRunArgs(args = {}, mode = 'image') {
     }
     count = args.count;
   }
-  let taskCount = count ?? DEFAULT_IMAGE_COUNT;
+  let prompts = null;
+  if (args.prompts !== undefined) {
+    if (!Array.isArray(args.prompts) || args.prompts.length < 1 || args.prompts.length > MAX_IMAGE_COUNT) {
+      invalid(`prompts 必须包含 1-${MAX_IMAGE_COUNT} 条逐图独立任务说明。`, `逐图任务列表无效，未执行${action}`);
+    }
+    const seen = new Set();
+    prompts = args.prompts.map((item, index) => {
+      if (typeof item !== 'string' || !item.trim()) {
+        invalid(`prompts[${index}] 必须是非空字符串。`, `逐图任务列表无效，未执行${action}`);
+      }
+      const value = item.trim();
+      if (value.length > MAX_TASK_PROMPT_CHARS) {
+        invalid(`prompts[${index}] 不能超过 ${MAX_TASK_PROMPT_CHARS} 个字符，请精简该张图片的任务说明。`, `逐图任务说明过长，未执行${action}`);
+      }
+      const key = normalizePromptComparison(value);
+      if (seen.has(key)) {
+        invalid(
+          `prompts 中每个独立任务必须不同，prompts[${index}] 与其他任务重复；请写出不同的主体、品种、场景、视角或风格，不能复制同一提示词或只改序号。`,
+          `逐图任务说明重复，未执行${action}`,
+        );
+      }
+      seen.add(key);
+      return value;
+    });
+  }
+  let taskCount = null;
   if (args.task_count !== undefined) {
     const numeric = Number(args.task_count);
     if (Number.isInteger(numeric) && numeric > 0) {
       taskCount = Math.min(MAX_IMAGE_ARTIFACTS, numeric);
     }
   }
-  if (count === null) count = Math.min(MAX_IMAGE_COUNT, taskCount);
+  if (count === null) {
+    count = prompts
+      ? prompts.length
+      : Math.min(MAX_IMAGE_COUNT, taskCount ?? DEFAULT_IMAGE_COUNT);
+  }
+  if (taskCount === null) taskCount = count;
+  if (count > 1 && !prompts) {
+    invalid(
+      `count 大于 1 时必须通过 prompts 提供 ${count} 个互不相同的独立图片任务；不能把同一个 prompt 并发重复生成 ${count} 次。`,
+      `并发任务缺少逐图说明，未执行${action}`,
+    );
+  }
+  if (prompts && prompts.length !== count) {
+    invalid(
+      `prompts 数量必须等于 count（当前 prompts ${prompts.length} 条，count ${count}）；每个并发任务都要有一项独立说明。`,
+      `逐图任务数量与并发数不一致，未执行${action}`,
+    );
+  }
 
   const optionalEnum = (name, values) => {
     if (args[name] === undefined) return '';
@@ -302,6 +398,7 @@ function validateImageRunArgs(args = {}, mode = 'image') {
 
   const normalized = {
     prompt: args.prompt,
+    prompts: prompts || [],
     count,
     task_count: taskCount,
     size,
@@ -350,6 +447,7 @@ function createImageToolAdapter({
   artifacts = [],
   upstream = {},
   onArtifactsReady = null,
+  loadResources = null,
   runImageJobImpl = runImageJob,
   imageLimiter = defaultImageLimiter,
   upstreamLimiter,
@@ -363,6 +461,33 @@ function createImageToolAdapter({
   let artifactCounter = 0;
   let totalArtifactBytes = mutableArtifacts.reduce((sum, item) => sum + (Number(item?.byteLength) || 0), 0);
   let sequence = 0;
+  const completedTaskSignatures = new Map();
+
+  function imageTaskEntries(kind, validated) {
+    const taskPrompts = validated.prompts.length ? validated.prompts : [validated.prompt];
+    return taskPrompts.map((taskPrompt, index) => ({
+      index,
+      taskPrompt,
+      signature: imageTaskSignature({ kind, args: validated, taskPrompt }),
+    }));
+  }
+
+  function assertUnusedImageTasks(kind, entries) {
+    const repeated = entries.filter(entry => completedTaskSignatures.has(entry.signature));
+    if (!repeated.length) return;
+    const action = kind === 'edit_image' ? '改图' : '生图';
+    const positions = repeated.map(entry => `第 ${entry.index + 1} 个任务`).join('、');
+    throw imageToolError(
+      `${positions}与本轮已完成的${action}任务内容重复。`,
+      'AGENT_INVALID_TOOL_ARGUMENTS',
+      400,
+      {
+        fatal: false,
+        toolMessage: `${positions}与本轮已完成的${action}任务内容重复。每个并发任务必须在主体、品种、场景、视角或风格上有真实差异，跨批次也不能复用相同任务说明，不能只改序号；请重新规划剩余任务后再调用。`,
+        toolTraceSummary: `逐图任务内容重复，未执行${action}`,
+      },
+    );
+  }
 
   function modeAllows(kind) {
     const mode = typeof request.mode === 'string' ? request.mode.trim() : '';
@@ -406,25 +531,76 @@ function createImageToolAdapter({
     }
   }
 
+  async function ensureEditResourcesLoaded(validated, signal) {
+    if (!validated) return;
+    const ids = [...new Set([
+      validated.target_image_id,
+      ...(validated.reference_image_ids || []),
+      ...(validated.style_reference_image_ids || []),
+      validated.mask_image_id,
+    ].filter(Boolean))];
+    const byId = new Map(mutableResources.map(resource => [stringValue(resource?.id), resource]));
+    const deferredIds = ids.filter(id => {
+      const resource = byId.get(id);
+      return resource?.deferred === true && resource.type === 'image';
+    });
+    if (!deferredIds.length) return;
+    if (signal?.aborted) throw abortError();
+    if (typeof loadResources !== 'function') {
+      throw imageToolError('编辑所需的图片内容暂时无法读取。', 'AGENT_RESOURCE_READ_UNAVAILABLE', 502, {
+        fatal: false,
+        toolMessage: '编辑所需的图片内容无法读取，请告知用户重新上传或稍后重试。',
+        toolTraceSummary: '图片资源读取失败',
+      });
+    }
+    try {
+      await loadResources(deferredIds, { signal });
+    } catch (error) {
+      if (error?.name === 'AbortError' || error?.cancelled === true || error?.code === 'AGENT_CANCELLED') throw abortError();
+      throw imageToolError('编辑所需的图片内容暂时无法读取。', 'AGENT_RESOURCE_READ_FAILED', 502, {
+        fatal: false,
+        toolMessage: '编辑所需的图片内容读取失败，请告知用户重新上传或稍后重试。',
+        toolTraceSummary: '图片资源读取失败',
+      });
+    }
+    if (signal?.aborted) throw abortError();
+    const latestById = new Map(mutableResources.map(resource => [stringValue(resource?.id), resource]));
+    const unavailable = deferredIds.filter(id => latestById.get(id)?.deferred === true);
+    if (unavailable.length) {
+      throw imageToolError('编辑所需的图片内容未能读取。', 'AGENT_RESOURCE_UNAVAILABLE', 400, {
+        fatal: false,
+        toolMessage: `以下图片内容不可用：${unavailable.join('、')}。请告知用户重新上传或稍后重试。`,
+        toolTraceSummary: '图片资源不可用',
+      });
+    }
+  }
+
   function listTools() {
     const tools = [];
     if (modeAllows('generate')) {
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageGenerate,
         title: '生成图片',
-        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片，每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的图片总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
+        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片。count 表示本次并发执行的独立图片任务数量；多张时必须在 prompts 中提供长度等于 count 的逐图任务说明（每项写清该张不同的主体、品种、场景、视角或风格，内容不能重复，也不能只改序号），严禁把同一个 prompt 并发重复 count 次；首次调用前先为 task_count 张规划互不重复的清单，跨批次也不得复用同一项。每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的图片总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
         inputSchema: {
           type: 'object',
           properties: {
-            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '完整的图片生成提示词' },
-            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成图片数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
+            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '单张图片共享的整体画风或基础约束；不要在这里写总数量、生成多张或某一张的具体主体，每张独立内容必须分别写进 prompts' },
+            prompts: {
+              type: 'array',
+              minItems: 1,
+              maxItems: MAX_IMAGE_COUNT,
+              items: { type: 'string', minLength: 1, maxLength: MAX_TASK_PROMPT_CHARS },
+              description: `逐图独立任务说明，数组长度必须等于 count；每项都要写清该张不同的主体、品种、场景、视角或风格，不能重复或只改序号。count>1 时绝不能只传同一个 prompt；跨批次也不得复用已执行过的任务说明`,
+            },
+            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次并发执行的独立图片任务数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；每个并发任务必须对应 prompts 中的一项独立任务；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
             task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选尺寸，省略则使用配置默认值' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt', 'count', 'task_count'],
+          required: ['prompt', 'prompts', 'count', 'task_count'],
           additionalProperties: false,
         },
         source: 'builtin',
@@ -442,23 +618,30 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageEdit,
         title: '编辑图片',
-        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张变体，按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。`,
+        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张独立变体。count 表示本次并发执行的独立改图任务数量；多张时必须在 prompts 中提供长度等于 count 的逐图修改任务（每项写清该张不同的修改方向、场景、视角或风格，内容不能重复，也不能只改序号），严禁把同一个 prompt 并发重复 count 次；首次调用前先为 task_count 张规划互不重复的清单，跨批次也不得复用同一项。按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。`,
         inputSchema: {
           type: 'object',
           properties: {
-            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '明确的图片修改说明' },
+            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '单张改图共享的基准约束；不要在这里写总数量、生成多张或某一张的具体修改，每张不同的修改方向或风格必须分别写进 prompts' },
+            prompts: {
+              type: 'array',
+              minItems: 1,
+              maxItems: MAX_IMAGE_COUNT,
+              items: { type: 'string', minLength: 1, maxLength: MAX_TASK_PROMPT_CHARS },
+              description: `逐图独立改图任务说明，数组长度必须等于 count；每项都要写清该张不同的修改方向、场景、视角或风格，不能重复或只改序号。count>1 时绝不能只传同一个 prompt；跨批次也不得复用已执行过的任务说明`,
+            },
             target_image_id: { type: 'string', minLength: 1, maxLength: 128, description: '要修改的目标图片资源 ID' },
             reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '内容参考图片资源 ID，可省略' },
             style_reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '风格参考图片资源 ID，可省略' },
             mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略' },
-            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次调用生成变体数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
+            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次并发执行的独立改图任务数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；每个并发任务必须对应 prompts 中的一项独立任务；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
             task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选输出尺寸' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt', 'target_image_id', 'count', 'task_count'],
+          required: ['prompt', 'prompts', 'target_image_id', 'count', 'task_count'],
           additionalProperties: false,
         },
         source: 'builtin',
@@ -480,6 +663,27 @@ function createImageToolAdapter({
       artifactCounter,
       totalArtifactBytes,
     };
+  }
+
+  function assertDistinctStagedImages(staging) {
+    if (staging.artifacts.length <= 1) return;
+    const digests = new Set();
+    for (const artifact of staging.artifacts) {
+      const digest = crypto.createHash('sha256').update(artifact.buffer).digest('hex');
+      if (digests.has(digest)) {
+        throw imageToolError(
+          '同一批并发任务返回了完全相同的图片，本次结果未交付。',
+          'AGENT_IMAGE_DUPLICATE_RESULT',
+          502,
+          {
+            fatal: false,
+            toolMessage: '图片服务对不同的并发任务返回了完全相同的图片，本次结果未交付。请为每张图补充不同的主体、品种、场景、构图或风格后重试，不要重复相同提示词。',
+            toolTraceSummary: '并发任务返回重复图片，未交付结果',
+          },
+        );
+      }
+      digests.add(digest);
+    }
   }
 
   function commitArtifactStaging(staging) {
@@ -671,9 +875,16 @@ function createImageToolAdapter({
       });
     }
     const isEdit = kind === 'edit_image';
+    const taskPrompts = buildImagePrompts({
+      prompt: args.prompt,
+      prompts: args.prompts,
+      count: args.count,
+      isEdit,
+      stylePrompt: isEdit ? '' : stringValue(request.options?.imageStylePrompt),
+    });
     const payload = {
       model: imageModel,
-      prompt: args.prompt,
+      prompt: taskPrompts[0],
     };
     const defaultSize = stringValue(request.options?.imageSize);
     const size = args.size || (defaultSize && defaultSize !== 'auto' ? defaultSize : '');
@@ -681,9 +892,6 @@ function createImageToolAdapter({
     if (args.quality) payload.quality = args.quality;
     if (args.background) payload.background = args.background;
     if (args.output_format) payload.output_format = args.output_format;
-    if (!isEdit && request.options?.imageStylePrompt) {
-      payload.prompt = `${payload.prompt}\n\n图片样式要求：\n${request.options.imageStylePrompt}`;
-    }
 
     let files = [];
     let masks = [];
@@ -773,7 +981,7 @@ function createImageToolAdapter({
       sequence += 1;
       const body = {
         mode: isEdit ? 'edit_image' : 'image',
-        payload: { ...payload },
+        payload: { ...payload, prompt: taskPrompts[index] },
         ...(files.length ? { files } : {}),
         ...(masks.length ? { masks } : {}),
       };
@@ -871,6 +1079,7 @@ function createImageToolAdapter({
     const results = indexedResults.flat();
     const stagedById = new Map(staging.artifacts.map(item => [item.id, item]));
     staging.artifacts = results.map(item => stagedById.get(item.id)).filter(Boolean);
+    assertDistinctStagedImages(staging);
     commitArtifactStaging(staging);
     return results;
   }
@@ -897,9 +1106,13 @@ function createImageToolAdapter({
       });
     }
     const validated = validateImageRunArgs(args, kind);
+    const taskEntries = imageTaskEntries(kind, validated);
     try {
+      assertUnusedImageTasks(kind, taskEntries);
+      if (isEdit) await ensureEditResourcesLoaded(validated, signal);
       assertImageTaskBudget(validated.count);
       const artifactsResult = await runOneImage({ kind, args: validated, signal });
+      for (const entry of taskEntries) completedTaskSignatures.set(entry.signature, entry.taskPrompt);
       const generatedThisCall = artifactsResult.length;
       const taskGeneratedCount = mutableArtifacts.length;
       const remainingCount = Math.max(0, MAX_IMAGE_ARTIFACTS - taskGeneratedCount);
@@ -924,6 +1137,7 @@ function createImageToolAdapter({
           remainingCount,
           limitReached: remainingCount === 0,
           budgetNotice,
+          completedTasks: taskEntries.map(entry => ({ index: entry.index + 1, prompt: entry.taskPrompt })),
           artifacts: artifactsResult,
         }),
         artifacts: artifactsResult.map(item => ({

@@ -214,6 +214,20 @@ async function testAgentStreamUsesBoundedIncrementalFrames() {
   assert.strictEqual(initial[0].data.data.choices[0].message.content, 'a');
   assert.strictEqual(initial[0].data.agentStreamSeq, 1);
 
+  job.resourceRequest = { id: 'resource-req-1', resourceIds: ['img_current_1'], createdAt: 3 };
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  const afterResourceRequest = parseJobEvents(response.chunks.at(-1))[0].data;
+  assert.deepStrictEqual(afterResourceRequest.resourceRequest, job.resourceRequest);
+  assert.strictEqual(afterResourceRequest.d, undefined, 'requesting attachment content must not resend text');
+  assert.ok(!JSON.stringify(afterResourceRequest).includes('base64'), 'the public request must expose resource IDs only');
+
+  job.resourceRequest = null;
+  notifyJob(job);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.strictEqual(parseJobEvents(response.chunks.at(-1))[0].data.resourceRequest, null,
+    'clearing an attachment request must be visible to reconnecting browser tabs');
+
   job.data.choices[0].message.content += 'b'.repeat(2000);
   notifyJob(job);
   await new Promise(resolve => setTimeout(resolve, 35));

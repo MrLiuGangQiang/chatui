@@ -54,7 +54,7 @@ function createJobRouteHandler({ basePath, store, sendJson, sendMethodNotAllowed
   };
 }
 
-function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob, getArtifact, rateLimiter = null }) {
+function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abortJob, disposeJob, publicJob, subscribeJob, startJob, getJob, getArtifact, submitResources = null, rateLimiter = null }) {
   const genericRoute = createJobRouteHandler({
     basePath: '/api/agent-jobs',
     store,
@@ -74,11 +74,15 @@ function createAgentJobRouteHandler({ sendJson, sendMethodNotAllowed, store, abo
     if (req.method === 'GET' && segments.length === 5 && segments[0] === 'api' && segments[1] === 'agent-jobs' && segments[3] === 'artifacts') {
       return getArtifact(req, res);
     }
+    if (req.method === 'POST' && segments.length === 4 && segments[0] === 'api' && segments[1] === 'agent-jobs' && segments[3] === 'resources') {
+      if (typeof submitResources !== 'function') return sendMethodNotAllowed(res);
+      return submitResources(req, res);
+    }
     return genericRoute(req, res);
   };
 }
 
-function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, agentJobs, abortJob, disposeJob, publicJob, subscribeJob, startImageJob, getImageJob, startChatJob, getChatJob, startAgentJob, getAgentJob, getAgentArtifact, imageBatchJobs, startImageBatchJob, getImageBatchJob, publicImageBatchJob, subscribeImageBatchJob, abortImageBatchJob, disposeImageBatchJob, rateLimiter = null }) {
+function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, agentJobs, abortJob, disposeJob, publicJob, subscribeJob, startImageJob, getImageJob, startChatJob, getChatJob, startAgentJob, getAgentJob, getAgentArtifact, submitAgentResources = null, imageBatchJobs, startImageBatchJob, getImageBatchJob, publicImageBatchJob, subscribeImageBatchJob, abortImageBatchJob, disposeImageBatchJob, rateLimiter = null }) {
   const routeChatJobs = createJobRouteHandler({
     basePath: '/api/chat-jobs',
     store: chatJobs,
@@ -120,6 +124,7 @@ function createJobRoutes({ sendJson, sendMethodNotAllowed, imageJobs, chatJobs, 
     startJob: startAgentJob,
     getJob: getAgentJob,
     getArtifact: getAgentArtifact,
+    submitResources: submitAgentResources,
     rateLimiter,
   }) : null;
 

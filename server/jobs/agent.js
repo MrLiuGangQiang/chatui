@@ -27,8 +27,13 @@ const {
 const { limiter, withLimiter } = require('../concurrency');
 const { runAgentKernel } = require('../services/agent/kernel.service');
 const { createResponsesDriver } = require('../services/agent/responses-driver.service');
-const { prepareAgentRequestForModel } = require('../services/agent/document-text.service');
+const { prepareAgentResourceForModel } = require('../services/agent/document-text.service');
 const { createAgentToolRuntime } = require('../services/agent/tool-registry.service');
+const {
+  acceptAgentResourceDelivery,
+  createAgentResourceBroker,
+  releaseAgentResourceBroker,
+} = require('./agent-resource-broker');
 
 const AGENT_BODY_BYTES = 72 * 1024 * 1024;
 const MAX_AGENT_JOB_ID_LENGTH = 96;
@@ -127,6 +132,7 @@ function publicAgentError(error) {
 function releasePrivateJobData(job = {}) {
   job.request = null;
   job.resources = [];
+  job.resourceRequest = null;
   job.apiKey = '';
   job.extraHeaders = {};
   job.baseUrl = '';
@@ -305,6 +311,7 @@ function makeAgentJobId(value) {
 
 function createAgentJob(jobId, { request, baseUrl, apiKey, extraHeaders, submissionId = '' }) {
   const now = Date.now();
+  const resources = request.resources.map(item => ({ ...item }));
   return {
     id: jobId,
     kind: 'agent',
@@ -321,7 +328,8 @@ function createAgentJob(jobId, { request, baseUrl, apiKey, extraHeaders, submiss
     extraHeaders: normalizeExtraHeaders(extraHeaders),
     submissionId: String(submissionId || ''),
     request,
-    resources: request.resources.map(item => ({ ...item })),
+    resources,
+    resourceRequest: null,
     artifacts: [],
     pendingArtifacts: new Map(),
     data: { choices: [{ message: { content: '', reasoning_content: '' } }] },
@@ -336,12 +344,27 @@ function createAgentJob(jobId, { request, baseUrl, apiKey, extraHeaders, submiss
   };
 }
 
+function replaceResourceInPlace(target, next) {
+  if (!target || !next || typeof target !== 'object') return;
+  for (const key of Object.keys(target)) delete target[key];
+  Object.assign(target, next);
+}
+
+async function prepareLoadedAgentResources(resources = []) {
+  for (const resource of Array.isArray(resources) ? resources : []) {
+    if (!resource || resource.deferred === true || resource.type !== 'file' || !resource.data) continue;
+    const prepared = await prepareAgentResourceForModel(resource);
+    if (prepared && prepared !== resource) replaceResourceInPlace(resource, prepared);
+  }
+}
+
 async function runAgentJob(job, {
   pluginService = null,
   upstreamTimeoutMs,
   agentRunTimeoutMs,
   contextWindowTokens,
   imageDeliveryTimeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS,
+  resourceDeliveryTimeoutMs,
   errorLog = null,
   notifyJob = () => {},
   providerCapabilities = null,
@@ -352,6 +375,10 @@ async function runAgentJob(job, {
 } = {}) {
   const message = job.data.choices[0].message;
   const signal = jobCancellationSignal(job);
+  const resourceBroker = createAgentResourceBroker(job, {
+    notifyJob,
+    timeoutMs: resourceDeliveryTimeoutMs,
+  });
   const markFirstToken = () => {
     if (job.firstTokenMs === null || job.firstTokenMs === undefined) {
       job.firstTokenMs = elapsedSince(job.startedAtPerf);
@@ -387,7 +414,19 @@ async function runAgentJob(job, {
     // Keep driver/runtime references scoped to the kernel call so request
     // resources can be reclaimed as soon as model execution ends.
     const result = await (async () => {
-      const request = await prepareAgentRequestForModel(job.request);
+      await prepareLoadedAgentResources(job.resources);
+      const originalResources = Array.isArray(job.request?.resources) ? job.request.resources : [];
+      const resourcesChanged = job.resources.some((resource, index) => {
+        const original = originalResources[index];
+        return resource?.deferred === true
+          || !original
+          || original.data !== resource?.data
+          || original.text !== resource?.text
+          || original.deferred !== resource?.deferred;
+      });
+      const request = resourcesChanged
+        ? { ...job.request, resources: job.resources }
+        : job.request;
       const driver = createDriver({
         baseUrl: job.baseUrl,
         apiKey: job.apiKey,
@@ -406,6 +445,7 @@ async function runAgentJob(job, {
           : null,
         errorLog,
         resources: request.resources,
+        loadResources: (resourceIds, options) => resourceBroker.load(resourceIds, options),
         artifacts: job.artifacts,
         upstream: {
           baseUrl: job.baseUrl,
@@ -488,6 +528,7 @@ async function runAgentJob(job, {
       if (Array.isArray(job.artifacts)) job.artifacts.length = 0;
       if (job.data && typeof job.data === 'object') delete job.data.artifacts;
     }
+    releaseAgentResourceBroker(job);
     releasePrivateJobData(job);
     try { notifyJob(job); } catch {}
   }
@@ -504,6 +545,7 @@ function createAgentJobHandlers({
   agentRunTimeoutMs,
   contextWindowTokens,
   imageDeliveryTimeoutMs,
+  resourceDeliveryTimeoutMs = undefined,
   errorLog = null,
   providerCapabilities = null,
   webSearchCapability = null,
@@ -562,7 +604,7 @@ function createAgentJobHandlers({
 
       withLimiter(
         limiter,
-        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),
+        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),
         { signal: jobCancellationSignal(job) },
       ).catch(error => {
         if (preserveJobCancellation(job)) {
@@ -657,7 +699,46 @@ function createAgentJobHandlers({
     if (typeof res.once !== 'function') settle();
   }
 
-  return Object.freeze({ startAgentJob, getAgentJob, getAgentArtifact });
+  async function submitAgentResources(req, res) {
+    let body;
+    try {
+      const rawBody = await readBody(req, { maxBytes: AGENT_BODY_BYTES });
+      body = parseJson(rawBody);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        const error = new TypeError('Agent 资源回传请求体必须是 JSON 对象');
+        error.code = 'INVALID_REQUEST_BODY';
+        error.statusCode = 400;
+        throw error;
+      }
+    } catch (error) {
+      return respondJobError(res, error);
+    }
+
+    try {
+      const principal = assertRequestPrincipal(req);
+      const segments = pathSegments(req.url || '');
+      let jobId = '';
+      try { jobId = decodeURIComponent(segments[2] || ''); } catch { jobId = ''; }
+      const job = findOwnedJob(agentJobs, jobId, principal);
+      if (!job) return sendJobNotFound(res);
+      if (job.status !== 'running') {
+        const error = new Error('任务已结束，附件请求已失效。');
+        error.code = 'AGENT_RESOURCE_REQUEST_EXPIRED';
+        error.statusCode = 409;
+        throw error;
+      }
+      const result = await acceptAgentResourceDelivery(job, body);
+      return sendJson(res, 200, {
+        accepted: true,
+        requestId: result.requestId,
+        remainingCount: result.remainingResourceIds.length,
+      }, JOB_RESPONSE_HEADERS);
+    } catch (error) {
+      return respondJobError(res, error);
+    }
+  }
+
+  return Object.freeze({ startAgentJob, getAgentJob, getAgentArtifact, submitAgentResources });
 }
 
 module.exports = {

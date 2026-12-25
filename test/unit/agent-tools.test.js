@@ -11,11 +11,19 @@ const {
   imageMimeForFormat,
   createImageToolAdapter,
 } = require('../../server/services/agent/tools/image.tool');
+const { createResourceToolAdapter, MAX_RESOURCE_IDS } = require('../../server/services/agent/tools/resource.tool');
 const { ConcurrencyLimiter, DEFAULT_IMAGE_CONCURRENCY } = require('../../server/concurrency');
 const { jobCancellationSignal } = require('../../server/jobs/cancellation');
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const PNG_DATA_URL = `data:image/png;base64,${PNG_BASE64}`;
+const PNG_BYTES = Buffer.from(PNG_BASE64, 'base64');
+
+function uniquePngBase64(index = 0) {
+  const suffix = Buffer.alloc(1);
+  suffix[0] = (index % 250) + 1;
+  return Buffer.concat([PNG_BYTES, suffix]).toString('base64');
+}
 
 function makeRequest(overrides = {}) {
   return contract.assertAgentRunRequest({
@@ -694,12 +702,13 @@ function existingImageArtifacts(count) {
 
 function makeImageJobRunner(captured) {
   return async (job, options) => {
+    const index = captured.length;
     captured.push({
       job,
       options,
     });
     job.status = 'done';
-    job.data = { data: [{ b64_json: PNG_BASE64 }] };
+    job.data = { data: [{ b64_json: uniquePngBase64(index) }] };
     return job;
   };
 }
@@ -734,6 +743,8 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
   for (const descriptor of [generateDescriptor, editDescriptor]) {
     assert.ok(descriptor.description.includes('1-4'), 'image tool descriptions must state the per-call quantity range');
     assert.ok(descriptor.description.includes('16'), 'image tool descriptions must state the per-task image limit');
+    assert.ok(descriptor.description.includes('prompts'), 'image tool descriptions must require per-image task descriptions');
+    assert.ok(descriptor.description.includes('不能重复'), 'image tool descriptions must forbid repeated concurrent prompts');
     assert.ok(descriptor.description.includes(`如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张`),
       'image tool descriptions must make the over-limit rule explicit before the first call');
     assert.ok(descriptor.description.includes(`必须告知“单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张”`));
@@ -745,11 +756,28 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
     assert.strictEqual(descriptor.inputSchema.properties.task_count.maximum, contract.AGENT_IMAGE_TASK_MAX);
     assert.ok(descriptor.inputSchema.required.includes('task_count'),
       'image tool schemas must request the task total so the waiting panel can show it immediately');
+    assert.ok(descriptor.inputSchema.required.includes('prompts'),
+      'image tool schemas must request independent per-image tasks');
+    assert.strictEqual(descriptor.inputSchema.properties.prompts.type, 'array');
+    assert.strictEqual(descriptor.inputSchema.properties.prompts.maxItems, contract.AGENT_IMAGE_PER_CALL_MAX);
+    assert.strictEqual(descriptor.inputSchema.properties.prompts.items.type, 'string');
   }
-  const result = await adapter.execute({ name: 'image_generate', args: { prompt: '画一只猫', count: 2, task_count: 16 } });
+  const result = await adapter.execute({
+    name: 'image_generate',
+    args: {
+      prompt: '画一只猫，两张图姿态不同',
+      prompts: ['蜷缩睡觉', '伸懒腰'],
+      count: 2,
+      task_count: 16,
+    },
+  });
   assert.strictEqual(captured.length, 2);
   assert.ok(captured[0].job.payload.prompt.includes('画一只猫'));
   assert.ok(captured[0].job.payload.prompt.includes('水彩风格'));
+  assert.ok(captured[0].job.payload.prompt.includes('蜷缩睡觉'));
+  assert.ok(captured[1].job.payload.prompt.includes('伸懒腰'));
+  assert.notStrictEqual(captured[0].job.payload.prompt, captured[1].job.payload.prompt,
+    'concurrent image jobs must not reuse the same concrete prompt');
   assert.strictEqual(captured[0].job.payload.size, '1024x1024');
   assert.strictEqual(artifacts.length, 2);
   assert.strictEqual(resources.length, 0, 'generated results must not become server-retained resources for same-run editing');
@@ -791,17 +819,207 @@ function testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests() 
   for (const name of ['image_generate', 'image_edit']) {
     const descriptor = descriptors.find(item => item.name === name);
     assert.ok(descriptor.inputSchema.required.includes('count'), name + ' must require an explicit concurrent batch size');
+    assert.ok(descriptor.inputSchema.required.includes('prompts'), name + ' must require independent per-image tasks');
     assert.match(descriptor.description, /不要拆成多次 count=1 的串行调用/);
+    assert.match(descriptor.description, /不能重复/);
     assert.match(descriptor.inputSchema.properties.count.description, /并发/);
+    assert.match(descriptor.inputSchema.properties.prompts.description, /数组长度必须等于 count/);
   }
-  assert.strictEqual(validateImageRunArgs({ prompt: '多做几版各种风格的', task_count: 4 }, 'image').count, 4);
-  assert.strictEqual(validateImageRunArgs({ prompt: '生成十张', task_count: 10 }, 'image').count, 4);
+  const fourPrompts = ['水彩风海边', '赛博朋克夜景', '黑白胶片人像', '扁平插画草地'];
+  assert.strictEqual(validateImageRunArgs({ prompt: '多做几版各种风格的', prompts: fourPrompts, task_count: 4 }, 'image').count, 4);
+  assert.strictEqual(validateImageRunArgs({ prompt: '生成十张', prompts: fourPrompts, task_count: 10 }, 'image').count, 4);
   assert.strictEqual(validateImageRunArgs({
     prompt: '多做几版各种风格的',
+    prompts: fourPrompts,
     target_image_id: 'target_1',
     task_count: 4,
   }, 'edit_image').count, 4);
   assert.strictEqual(validateImageRunArgs({ prompt: '画一只猫' }, 'image').count, 1);
+}
+
+async function testImageToolRequiresDistinctIndependentPromptsForConcurrentGeneration() {
+  const captured = [];
+  const adapter = createImageToolAdapter({
+    request: makeRequest({ options: { reasoningEnabled: false, imageStylePrompt: '统一水彩插画' } }),
+    resources: [],
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+
+  for (const invalidArgs of [
+    { prompt: '画四只不同的狗', count: 4, task_count: 4 },
+    { prompt: '画四只不同的狗', prompts: ['金毛', '法斗', '哈士奇'], count: 4, task_count: 4 },
+    { prompt: '画四只不同的狗', prompts: ['Golden Retriever', '  golden   retriever ', 'Husky', 'Corgi'], count: 4, task_count: 4 },
+    { prompt: '画四只不同的狗', prompts: ['金毛', '法斗', 3, '柯基'], count: 4, task_count: 4 },
+  ]) {
+    await expectReject(
+      adapter.execute({ name: 'image_generate', args: invalidArgs }),
+      error => {
+        assert.strictEqual(error.code, 'AGENT_INVALID_TOOL_ARGUMENTS');
+        assert.strictEqual(error.fatal, false);
+        assert.match(error.toolMessage, /prompts|不同|重复/);
+        return true;
+      },
+    );
+  }
+  assert.strictEqual(captured.length, 0, 'invalid concurrent tasks must fail before starting any upstream job');
+
+  const commonPrompt = '每张图只画一只狗，写实摄影';
+  const firstTasks = ['金毛寻回犬在草地奔跑', '法国斗牛犬坐在沙发上', '哈士奇在雪地正面特写', '柯基犬在海边侧身回望'];
+  const first = await adapter.execute({
+    name: 'image_generate',
+    args: { prompt: commonPrompt, prompts: firstTasks, count: 4, task_count: 16 },
+  });
+  assert.strictEqual(captured.length, 4);
+  assert.strictEqual(first.display.requestedTotal, 16);
+  const payloadPrompts = captured.map(item => item.job.payload.prompt);
+  assert.strictEqual(new Set(payloadPrompts).size, 4, 'each concurrent job must receive a distinct concrete prompt');
+  firstTasks.forEach((task, index) => {
+    assert.ok(payloadPrompts[index].includes(commonPrompt), `job ${index + 1} must retain the shared requirements`);
+    assert.ok(payloadPrompts[index].includes(task), `job ${index + 1} must contain its own independent task`);
+    assert.ok(payloadPrompts[index].includes('统一水彩插画'), `job ${index + 1} must retain the configured style`);
+    for (const otherTask of firstTasks.filter((_, otherIndex) => otherIndex !== index)) {
+      assert.ok(!payloadPrompts[index].includes(otherTask), 'one image task must not leak into another concurrent job');
+    }
+  });
+  const firstOutput = JSON.parse(first.content);
+  assert.deepStrictEqual(firstOutput.completedTasks.map(item => item.prompt), firstTasks);
+
+  const secondTasks = ['贵宾犬在打网球', '德国牧羊犬在站岗', '秋田犬在赏樱', '边境牧羊犬在接飞盘'];
+  await adapter.execute({
+    name: 'image_generate',
+    args: { prompt: commonPrompt, prompts: secondTasks, count: 4, task_count: 16 },
+  });
+  assert.strictEqual(captured.length, 8);
+  assert.strictEqual(new Set(captured.map(item => item.job.payload.prompt)).size, 8,
+    'later batches must not reuse a task prompt from an earlier batch');
+
+  await expectReject(
+    adapter.execute({
+      name: 'image_generate',
+      args: {
+        prompt: '每张图只画一只狗，电影感摄影',
+        prompts: [firstTasks[0], secondTasks[0], secondTasks[1], secondTasks[2]],
+        count: 4,
+        task_count: 16,
+      },
+    }),
+    error => {
+      assert.strictEqual(error.code, 'AGENT_INVALID_TOOL_ARGUMENTS');
+      assert.strictEqual(error.fatal, false);
+      assert.match(error.toolMessage, /重复/);
+      assert.match(error.toolMessage, /真实差异/);
+      return true;
+    },
+  );
+  assert.strictEqual(captured.length, 8, 'a repeated task must reject the whole batch before starting any upstream job');
+}
+
+async function testImageToolKeepsEditTaskIdentityAnchoredToTargetImage() {
+  const captured = [];
+  const resources = [imageResource('target_1'), imageResource('target_2')];
+  const adapter = createImageToolAdapter({
+    request: makeRequest({ resources: resources.map(item => ({ ...item })) }),
+    resources,
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  await adapter.execute({
+    name: 'image_edit',
+    args: {
+      prompt: '保持主体不变',
+      prompts: ['换成海边日落', '换成赛博朋克夜景'],
+      target_image_id: 'target_1',
+      count: 2,
+      task_count: 2,
+    },
+  });
+  await adapter.execute({
+    name: 'image_edit',
+    args: {
+      prompt: '保持主体不变',
+      prompts: ['换成海边日落'],
+      target_image_id: 'target_2',
+      count: 1,
+      task_count: 1,
+    },
+  });
+  assert.strictEqual(captured.length, 3);
+  assert.strictEqual(captured[2].job.files[0].routeId, 'target_2',
+    'the same edit instruction must remain valid for a different target image');
+
+  await expectReject(
+    adapter.execute({
+      name: 'image_edit',
+      args: {
+        prompt: '保持主体不变',
+        prompts: ['换成海边日落'],
+        target_image_id: 'target_1',
+        count: 1,
+        task_count: 1,
+      },
+    }),
+    error => {
+      assert.strictEqual(error.code, 'AGENT_INVALID_TOOL_ARGUMENTS');
+      assert.strictEqual(error.fatal, false);
+      assert.ok(error.toolMessage.includes('重复'));
+      return true;
+    },
+  );
+  assert.strictEqual(captured.length, 3, 'repeating the same task on the same target must not start another edit');
+}
+
+async function testImageToolRejectsDuplicateConcurrentImages() {
+  let attemptCount = 0;
+  let returnUnique = false;
+  const artifacts = [];
+  const delivered = [];
+  const adapter = createImageToolAdapter({
+    request: makeRequest(),
+    resources: [],
+    artifacts,
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: staged => delivered.push(...staged),
+    runImageJobImpl: async job => {
+      attemptCount += 1;
+      job.status = 'done';
+      if (returnUnique) {
+        job.data = { data: [{ b64_json: uniquePngBase64(attemptCount + 10) }] };
+      } else {
+        job.data = { data: [{ b64_json: PNG_BASE64 }] };
+      }
+      return job;
+    },
+  });
+  const args = {
+    prompt: '每张图只画一只狗，照片风格',
+    prompts: ['金毛寻回犬在草地奔跑', '法国斗牛犬坐在沙发上'],
+    count: 2,
+    task_count: 2,
+  };
+  await expectReject(
+    adapter.execute({ name: 'image_generate', args }),
+    error => {
+      assert.strictEqual(error.code, 'AGENT_IMAGE_DUPLICATE_RESULT');
+      assert.strictEqual(error.fatal, false);
+      assert.ok(error.toolMessage.includes('完全相同的图片'));
+      assert.ok(error.toolMessage.includes('不同的主体'));
+      return true;
+    },
+  );
+  assert.strictEqual(attemptCount, 2);
+  assert.strictEqual(delivered.length, 0, 'duplicate concurrent results must not be delivered to the page');
+  assert.strictEqual(artifacts.length, 0, 'duplicate concurrent results must not consume task budget');
+
+  returnUnique = true;
+  const retried = await adapter.execute({ name: 'image_generate', args });
+  assert.strictEqual(retried.artifacts.length, 2);
+  assert.strictEqual(delivered.length, 2);
+  assert.strictEqual(artifacts.length, 2);
 }
 
 async function testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem() {
@@ -874,9 +1092,9 @@ async function testImageToolRejectsInvalidParametersResourcesAndProviderCapabili
   assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'target_1', mask_image_id: 'bad id!' }, 'edit_image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 123 }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', count: '2' }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
-  assert.strictEqual(validateImageRunArgs({ prompt: 'x', count: 2 }, 'image').task_count, 2,
+  assert.strictEqual(validateImageRunArgs({ prompt: 'x', prompts: ['a', 'b'], count: 2 }, 'image').task_count, 2,
     'missing task_count must fall back to the per-call count');
-  assert.strictEqual(validateImageRunArgs({ prompt: 'x', count: 2, task_count: 20 }, 'image').task_count,
+  assert.strictEqual(validateImageRunArgs({ prompt: 'x', prompts: ['a', 'b'], count: 2, task_count: 20 }, 'image').task_count,
     contract.AGENT_IMAGE_TASK_MAX, 'task totals at or above the cap must clamp to the task limit');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', quality: 'ultra' }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', unknown: true }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
@@ -918,7 +1136,10 @@ async function testImageToolReportsTaskLimitAndStopsBeforeExceedingIt() {
     runImageJobImpl: makeImageJobRunner(overBudgetCaptured),
   });
   await expectReject(
-    nearLimitAdapter.execute({ name: 'image_generate', args: { prompt: '画四张', count: 4 } }),
+    nearLimitAdapter.execute({
+      name: 'image_generate',
+      args: { prompt: '画四只狗', prompts: ['金毛', '法斗', '哈士奇', '柯基'], count: 4 },
+    }),
     error => {
       assert.strictEqual(error.code, 'AGENT_IMAGE_LIMIT_EXCEEDED');
       assert.strictEqual(error.fatal, false);
@@ -942,7 +1163,10 @@ async function testImageToolReportsTaskLimitAndStopsBeforeExceedingIt() {
     onArtifactsReady: staged => delivered.push(...staged),
     runImageJobImpl: makeImageJobRunner(captured),
   });
-  const completed = await adapter.execute({ name: 'image_generate', args: { prompt: '最后两张', count: 2 } });
+  const completed = await adapter.execute({
+    name: 'image_generate',
+    args: { prompt: '最后两只狗', prompts: ['萨摩耶', '比熊'], count: 2 },
+  });
   assert.strictEqual(captured.length, 2);
   assert.strictEqual(delivered.length, 2);
   assert.match(completed.display.label, /本次 2 张/);
@@ -992,7 +1216,15 @@ async function testImageLimitReturnsToModelInsteadOfFailingAgentJob() {
           if (round === 1) {
             return {
               text: '',
-              functionCalls: [{ callId: 'img_over', name: 'image_generate', arguments: '{"prompt":"再画四张","count":4}' }],
+              functionCalls: [{
+                callId: 'img_over',
+                name: 'image_generate',
+                arguments: JSON.stringify({
+                  prompt: '再画四只不同的狗',
+                  prompts: ['金毛', '法斗', '哈士奇', '柯基'],
+                  count: 4,
+                }),
+              }],
               streamedText: false,
             };
           }
@@ -1057,11 +1289,18 @@ async function testImageToolRunsGenerationConcurrentlyUpToDefaultFour() {
 
   const execution = adapter.execute({
     name: 'image_generate',
-    args: { prompt: 'concurrent four images', count: 4, task_count: 4 },
+    args: {
+      prompt: 'concurrent four dog images',
+      prompts: ['golden retriever in a park', 'french bulldog on a sofa', 'husky in snow', 'corgi at the beach'],
+      count: 4,
+      task_count: 4,
+    },
   });
   await waitFor(() => started.length === 4, 'all four image jobs must start concurrently');
   assert.strictEqual(maxActive, 4);
   assert.strictEqual(runs.size, 4);
+  assert.strictEqual(new Set(started.map(job => job.payload.prompt)).size, 4,
+    'every concurrent generation job must receive its own task prompt');
   for (const entry of [...runs.values()].reverse()) complete(entry);
 
   const result = await execution;
@@ -1098,6 +1337,7 @@ async function testImageToolRunsEditVariantsConcurrentlyUpToDefaultFour() {
     upstreamLimiter: null,
     onArtifactsReady: () => {},
     runImageJobImpl: async job => {
+      const index = started.length;
       started.push(job);
       active += 1;
       maxActive = Math.max(maxActive, active);
@@ -1106,17 +1346,25 @@ async function testImageToolRunsEditVariantsConcurrentlyUpToDefaultFour() {
       await gate.promise;
       active -= 1;
       job.status = 'done';
-      job.data = { data: [{ b64_json: PNG_BASE64 }] };
+      job.data = { data: [{ b64_json: uniquePngBase64(index) }] };
       return job;
     },
   });
   const execution = adapter.execute({
     name: 'image_edit',
-    args: { prompt: '把背景改成海边，多做四个版本', target_image_id: 'target_1', count: 4, task_count: 4 },
+    args: {
+      prompt: '保持主体不变，分别改成不同场景和风格',
+      prompts: ['海边日落暖色调', '霓虹都市赛博朋克', '雪山清晨冷色调', '复古胶片黑白'],
+      target_image_id: 'target_1',
+      count: 4,
+      task_count: 4,
+    },
   });
   await waitFor(() => started.length === 4, 'all four image edit jobs must start concurrently');
   assert.strictEqual(maxActive, 4);
   assert.ok(started.every(job => job.mode === 'edit_image' && job.files?.length === 1));
+  assert.strictEqual(new Set(started.map(job => job.payload.prompt)).size, 4,
+    'every concurrent edit job must receive its own modification task');
   for (const gate of gates.reverse()) gate.resolve();
   const result = await execution;
   assert.strictEqual(result.artifacts.length, 4);
@@ -1160,7 +1408,12 @@ async function testImageToolConcurrentFailureCancelsSiblingsWithoutPartialCommit
 
   const execution = adapter.execute({
     name: 'image_generate',
-    args: { prompt: 'cancel siblings on failure', count: 4, task_count: 4 },
+    args: {
+      prompt: 'cancel siblings on failure',
+      prompts: ['golden retriever', 'french bulldog', 'husky', 'corgi'],
+      count: 4,
+      task_count: 4,
+    },
   });
   await waitFor(() => started.length === 4, 'four image jobs must start concurrently');
   const failed = started[0];
@@ -1394,6 +1647,225 @@ async function testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCrede
   assert.strictEqual(calls[0].options.crossOriginRedirect, 'safe');
 }
 
+
+async function testResourceToolLoadsOnlyRequestedDeferredResources() {
+  const ready = imageResource('img_ready');
+  const deferredImage = {
+    id: 'img_deferred',
+    type: 'image',
+    name: 'deferred.png',
+    mime: 'image/png',
+    source: 'current',
+    deferred: true,
+    bytes: 24,
+  };
+  const failedImage = {
+    id: 'img_failed',
+    type: 'image',
+    name: 'failed.png',
+    mime: 'image/png',
+    source: 'current',
+    deferred: true,
+    bytes: 24,
+  };
+  const deferredFile = {
+    id: 'file_deferred',
+    type: 'file',
+    name: 'deferred.txt',
+    mime: 'text/plain',
+    source: 'history',
+    deferred: true,
+    bytes: 9,
+    textChars: 4,
+  };
+  const resources = [ready, deferredImage, failedImage, deferredFile];
+  const loadCalls = [];
+  const adapter = createResourceToolAdapter({
+    resources,
+    loadResources: async ids => {
+      loadCalls.push([...ids]);
+      const loaded = [];
+      const failed = [];
+      for (const id of ids) {
+        const resource = resources.find(item => item.id === id);
+        if (!resource || resource.deferred !== true) continue;
+        if (id === failedImage.id) {
+          failed.push({ id, message: '附件已被清理' });
+          continue;
+        }
+        delete resource.deferred;
+        if (resource.type === 'image') resource.data = PNG_DATA_URL;
+        else resource.text = '说明正文';
+        loaded.push(id);
+      }
+      return { loaded, failed };
+    },
+  });
+
+  assert.deepStrictEqual(adapter.listTools().map(item => item.name), ['resource_read']);
+  const result = await adapter.execute({
+    name: 'resource_read',
+    args: { resource_ids: [ready.id, deferredImage.id, failedImage.id] },
+  });
+  assert.deepStrictEqual(loadCalls, [[deferredImage.id, failedImage.id]],
+    'already loaded resources and non-deferred evidence must not be requested from the browser again');
+  const payload = JSON.parse(result.content);
+  assert.strictEqual(payload.ok, false);
+  assert.deepStrictEqual(payload.loaded.map(item => item.id), [ready.id, deferredImage.id]);
+  assert.deepStrictEqual(payload.failed.map(item => item.id), [failedImage.id]);
+  assert.match(payload.guidance, /重新上传|重试/);
+  assert.strictEqual(deferredImage.deferred, undefined);
+  assert.strictEqual(failedImage.deferred, true);
+  assert.strictEqual(deferredFile.deferred, true);
+  assert.ok(adapter.listTools().some(item => item.name === 'resource_read'),
+    'remaining deferred resources must keep the read tool available');
+
+  await expectReject(
+    adapter.execute({ name: 'resource_read', args: { resource_ids: ['missing_resource'] } }),
+    error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS' && error.fatal === false,
+  );
+  await expectReject(
+    adapter.execute({ name: 'resource_read', args: { resource_ids: Array.from({ length: MAX_RESOURCE_IDS + 1 }, (_, i) => ready.id + i) } }),
+    error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS' && error.fatal === false,
+  );
+  await expectReject(
+    adapter.execute({ name: 'resource_read', args: { resource_ids: [deferredImage.id, deferredImage.id] } }),
+    error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS' && error.fatal === false,
+  );
+  await expectReject(
+    adapter.execute({ name: 'resource_read', args: { resource_ids: [deferredImage.id], extra: true } }),
+    error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS' && error.fatal === false,
+  );
+  const unavailableAdapter = createResourceToolAdapter({ resources: [{ ...deferredFile }] });
+  await expectReject(
+    unavailableAdapter.execute({ name: 'resource_read', args: { resource_ids: [deferredFile.id] } }),
+    error => error.code === 'AGENT_RESOURCE_READ_UNAVAILABLE' && error.fatal === false,
+  );
+}
+
+async function testResourceToolDisappearsAfterAllDeferredResourcesLoad() {
+  const image = {
+    id: 'img_all',
+    type: 'image',
+    name: 'all.png',
+    mime: 'image/png',
+    source: 'current',
+    deferred: true,
+    bytes: 24,
+  };
+  const fileResource = {
+    id: 'file_all',
+    type: 'file',
+    name: 'all.txt',
+    mime: 'text/plain',
+    source: 'quoted',
+    deferred: true,
+    bytes: 8,
+  };
+  const resources = [image, fileResource];
+  const adapter = createResourceToolAdapter({
+    resources,
+    loadResources: async ids => {
+      for (const id of ids) {
+        const resource = resources.find(item => item.id === id);
+        if (!resource) continue;
+        delete resource.deferred;
+        if (resource.type === 'image') resource.data = PNG_DATA_URL;
+        else resource.text = '正文';
+      }
+      return { loaded: [...ids], failed: [] };
+    },
+  });
+  const result = await adapter.execute({
+    name: 'resource_read',
+    args: { resource_ids: [image.id, fileResource.id] },
+  });
+  assert.strictEqual(JSON.parse(result.content).ok, true);
+  assert.deepStrictEqual(adapter.listTools(), [],
+    'the lifecycle tool must disappear once every resource has real content');
+}
+
+async function testImageToolAutoLoadsDeferredEditResources() {
+  const resources = [
+    { ...imageResource('target_1'), data: undefined, deferred: true, bytes: 24 },
+    { ...imageResource('ref_1'), data: undefined, deferred: true, bytes: 24 },
+    { ...imageResource('style_1'), data: undefined, deferred: true, bytes: 24 },
+    { ...imageResource('mask_1'), data: undefined, deferred: true, bytes: 24 },
+  ].map(resource => {
+    delete resource.data;
+    return resource;
+  });
+  const loadCalls = [];
+  const captured = [];
+  const request = makeRequest({ resources: resources.map(item => ({ ...item })) });
+  const adapter = createImageToolAdapter({
+    request,
+    resources,
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    loadResources: async ids => {
+      loadCalls.push([...ids]);
+      for (const id of ids) {
+        const resource = resources.find(item => item.id === id);
+        if (!resource) continue;
+        resource.data = PNG_DATA_URL;
+        delete resource.deferred;
+      }
+      return { loaded: [...ids], failed: [] };
+    },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+
+  const result = await adapter.execute({
+    name: 'image_edit',
+    args: {
+      prompt: '同时生成两张海边版本',
+      prompts: ['清晨薄雾中的海边', '夕阳下的海边'],
+      target_image_id: 'target_1',
+      reference_image_ids: ['ref_1'],
+      style_reference_image_ids: ['style_1'],
+      mask_image_id: 'mask_1',
+      count: 2,
+      task_count: 2,
+    },
+  });
+  assert.deepStrictEqual(loadCalls, [['target_1', 'ref_1', 'style_1', 'mask_1']],
+    'an edit call must load all referenced deferred images before starting the concurrent batch');
+  assert.strictEqual(captured.length, 2, 'image edit variants must still run concurrently after loading');
+  assert.ok(resources.every(item => item.deferred === undefined && item.data === PNG_DATA_URL));
+  assert.ok(captured.every(entry => entry.job.files.length === 3 && entry.job.files.every(file => file.data === PNG_DATA_URL)));
+  assert.ok(captured.every(entry => entry.job.masks.length === 1 && entry.job.masks[0].data === PNG_DATA_URL));
+  assert.strictEqual(result.artifacts.length, 2);
+
+  let nonImageLoadCalls = 0;
+  const fileResource = {
+    id: 'file_target',
+    type: 'file',
+    name: 'notes.txt',
+    mime: 'text/plain',
+    source: 'current',
+    deferred: true,
+    bytes: 5,
+  };
+  const fileAdapter = createImageToolAdapter({
+    request: makeRequest({ resources: [fileResource] }),
+    resources: [fileResource],
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    loadResources: async () => {
+      nonImageLoadCalls += 1;
+      return { loaded: [], failed: [] };
+    },
+    runImageJobImpl: makeImageJobRunner([]),
+  });
+  await expectReject(
+    fileAdapter.execute({ name: 'image_edit', args: { prompt: '编辑', target_image_id: fileResource.id } }),
+    error => error.code === 'AGENT_RESOURCE_INVALID' && error.fatal === true,
+  );
+  assert.strictEqual(nonImageLoadCalls, 0, 'non-image resource IDs must fail without requesting attachment bytes');
+}
+
 async function testMcpDefaultSelectionIsResolvedByBackend() {
   const orders = plugin('orders', { tools: [tool('query')] });
   const service = makePluginService([orders]);
@@ -1407,6 +1879,9 @@ async function testMcpDefaultSelectionIsResolvedByBackend() {
 }
 
 module.exports = [
+  testResourceToolLoadsOnlyRequestedDeferredResources,
+  testResourceToolDisappearsAfterAllDeferredResourcesLoad,
+  testImageToolAutoLoadsDeferredEditResources,
   testMcpDefaultSelectionIsResolvedByBackend,
   testMcpLongPollSurvivesOrdinaryTimeoutAndReturnsFreshProgress,
   testMcpWaitRespectsAdminAndRemainingRunDeadlines,
@@ -1437,6 +1912,9 @@ module.exports = [
   testImageToolReportsTaskLimitAndStopsBeforeExceedingIt,
   testImageLimitReturnsToModelInsteadOfFailingAgentJob,
   testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests,
+  testImageToolRequiresDistinctIndependentPromptsForConcurrentGeneration,
+  testImageToolKeepsEditTaskIdentityAnchoredToTargetImage,
+  testImageToolRejectsDuplicateConcurrentImages,
   testImageToolRunsGenerationConcurrentlyUpToDefaultFour,
   testImageToolRunsEditVariantsConcurrentlyUpToDefaultFour,
   testImageToolConcurrentFailureCancelsSiblingsWithoutPartialCommit,

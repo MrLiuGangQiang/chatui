@@ -236,7 +236,12 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
         imageContext: JSON.stringify({
           target: 'uploaded',
           referenceId: 'history-1',
-          attachments: [{ name: 'history.png', type: 'image/png', referenceId: 'history-1' }],
+          attachments: [{
+            name: 'history.png',
+            type: 'image/png',
+            src: 'indexeddb://history.png',
+            referenceId: 'history-1',
+          }],
         }),
       },
       { id: 'a1', role: 'assistant', content: '第一答', rawText: '第一答' },
@@ -305,9 +310,25 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
   assert.deepStrictEqual(request.resources.map(resource => resource.source), ['current', 'quoted', 'history']);
   for (const resource of request.resources) {
     assert.match(resource.id, /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
-    assert.ok(resource.data || resource.text);
+    assert.strictEqual(resource.deferred, true);
+    assert.strictEqual(Object.hasOwn(resource, 'data'), false);
+    assert.strictEqual(Object.hasOwn(resource, 'text'), false);
   }
-  const input = buildAgentInput(request);
+  assert.ok(!JSON.stringify(request).includes('AAA'));
+  assert.ok(!JSON.stringify(request).includes('BBB'));
+  assert.ok(!JSON.stringify(request).includes('CCC'));
+  const loadedResources = new Map();
+  for (const resource of request.resources) {
+    const loaded = await prepared.resourceLoaders.get(resource.id)();
+    const next = { ...resource, ...loaded };
+    delete next.deferred;
+    loadedResources.set(resource.id, next);
+  }
+  const loadedRequest = {
+    ...request,
+    resources: request.resources.map(resource => loadedResources.get(resource.id)),
+  };
+  const input = buildAgentInput(loadedRequest);
   const historyUser = input.find(message => message.role === 'user');
   const currentUser = input.filter(message => message.role === 'user').at(-1);
   assert.ok(JSON.stringify(historyUser).includes('CCC'), 'historical images stay attached to their original user turn');
@@ -2655,7 +2676,13 @@ async function testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUplo
   const fixture = makeFixture({
     session,
     deps: {
-      restoreImageAttachmentsFromContext: async context => context?.referenceId === 'imgref_generated5' ? generated : uploaded,
+      restoreImageAttachmentsFromContext: async context => {
+        const source = context?.referenceId === 'imgref_generated5' ? generated : uploaded;
+        const requested = Array.isArray(context?.attachments) ? context.attachments : source;
+        return requested.map(item => source.find(candidate => (
+          candidate.attachmentId === item.attachmentId || candidate.name === item.name
+        )) || item);
+      },
     },
   });
   const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
@@ -2683,8 +2710,16 @@ async function testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUplo
   );
   const uploadedResources = request.resources.slice(5);
   assert.ok(uploadedResources.every(item => item.referenceId === 'imgref_uploaded4'));
+  assert.ok(request.resources.every(item => item.deferred === true && !item.data && !item.text));
+  assert.ok(!JSON.stringify(request).includes('data:image/png;base64'),
+    'historical image bytes must stay out of the intent request');
 
-  const input = buildAgentInput(request);
+  const loadedResources = await Promise.all(request.resources.map(async resource => {
+    const loaded = { ...resource, ...(await prepared.resourceLoaders.get(resource.id)()) };
+    delete loaded.deferred;
+    return loaded;
+  }));
+  const input = buildAgentInput({ ...request, resources: loadedResources });
   const historyUser = input.filter(message => message.role === 'user')[0];
   const lastUser = input.filter(message => message.role === 'user').at(-1);
   assert.ok(Array.isArray(historyUser.content), 'historical images must be attached to their original user turn');
@@ -3572,6 +3607,334 @@ async function testAgentWorkflowStreamsSearchOutputInsideLiveToolCard() {
   dom.window.close();
 }
 
+
+async function testRunAgentLoadsOnlyBrowserRequestedResourceContent() {
+  const session = {
+    id: 'session-agent-lazy-load',
+    messages: [
+      {
+        id: 'u-history-image',
+        role: 'user',
+        content: '旧图',
+        rawText: '旧图',
+        messageIndex: '0',
+        imageContext: JSON.stringify({
+          referenceId: 'imgref_history',
+          attachments: [{
+            attachmentId: 'att_history',
+            name: 'history.png',
+            type: 'image/png',
+            src: 'indexeddb://history.png',
+          }],
+        }),
+      },
+      { id: 'a-history-image', role: 'assistant', content: '看到旧图了', rawText: '看到旧图了', responseIndex: '1' },
+      { id: 'u-current-image', role: 'user', content: '现在看这张图', rawText: '现在看这张图', messageIndex: '2' },
+    ],
+    display: [],
+  };
+  const liveItem = {
+    id: 'display-agent-lazy',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    pending: '1',
+    responseIndex: '3',
+    jobId: '',
+  };
+  session.display.push(liveItem);
+  const currentImage = {
+    attachmentId: 'att_current',
+    name: 'current.png',
+    type: 'image/png',
+    size: 4,
+    dataUrl: 'data:image/png;base64,QUJD',
+    src: 'data:image/png;base64,QUJD',
+  };
+  let prepareCalls = 0;
+  let historyRestoreCalls = 0;
+  let imageRefCalls = 0;
+  const fixture = makeFixture({
+    session,
+    liveItem,
+    deps: {
+      prepareChatAttachments: async list => {
+        prepareCalls += 1;
+        return list;
+      },
+      restoreImageAttachmentsFromContext: async () => {
+        historyRestoreCalls += 1;
+        return [];
+      },
+      imageRefToDataUrl: async value => {
+        imageRefCalls += 1;
+        return value === 'indexeddb://history.png' ? 'data:image/png;base64,SGlTVE9SWQ==' : value;
+      },
+    },
+  });
+  let startPayload = null;
+  let submitPayload = null;
+  let resolveSubmit;
+  const submitted = new Promise(resolve => { resolveSubmit = resolve; });
+  const runningJob = {
+    id: 'agentjob-lazyclient01',
+    status: 'running',
+    agentTrace: agentWorkflow.createInitialTrace(),
+    data: { choices: [{ message: { content: '' } }] },
+  };
+  fixture.deps.startAgentJob = async options => {
+    startPayload = options;
+    runningJob.id = options.jobId;
+    assert.strictEqual(prepareCalls, 0, 'starting the intent round must not prepare attachment blobs');
+    assert.strictEqual(historyRestoreCalls, 0, 'starting the intent round must not open historical images');
+    assert.strictEqual(imageRefCalls, 0, 'starting the intent round must not decode durable image references');
+    return runningJob;
+  };
+  fixture.deps.submitAgentResources = async payload => {
+    submitPayload = payload;
+    resolveSubmit();
+    return { accepted: true, requestId: payload.requestId, remainingCount: 0 };
+  };
+  fixture.deps.waitJobEvent = async options => {
+    const currentResource = startPayload.request.resources.find(resource => resource.source === 'current');
+    assert.ok(currentResource);
+    const resourceRequest = {
+      id: 'resource-req-client-1',
+      resourceIds: [currentResource.id],
+      createdAt: 1,
+    };
+    options.onUpdate({
+      ...runningJob,
+      resourceRequest,
+      agentStreamSeq: 1,
+      agentStreamFrameSeq: 1,
+    });
+    let timer = null;
+    try {
+      await Promise.race([
+        submitted,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('resource request was not submitted by the browser')), 1000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    const finalJob = {
+      ...runningJob,
+      status: 'done',
+      agentStreamSeq: 2,
+      agentStreamFrameSeq: 2,
+      agentTrace: {
+        schema_version: 'agent_trace.v1',
+        status: 'ready',
+        title: '正在处理你的请求',
+        steps: [],
+        updatedAt: Date.now(),
+      },
+      data: { choices: [{ message: { content: '已看到当前图片' } }] },
+      metrics: { durationMs: 20 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: session.id,
+    jobId: 'agentjob-lazyclient01',
+    promptText: '现在看这张图',
+    rawPromptText: '现在看这张图',
+    currentUserMessageIndex: 2,
+    responseIndex: 3,
+    liveItem,
+    attachments: [currentImage],
+    quotedAttachments: [],
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.ok(startPayload, 'the Agent job must still be created');
+  assert.deepStrictEqual(startPayload.request.resources.map(resource => resource.source), ['current', 'history']);
+  assert.ok(startPayload.request.resources.every(resource => resource.deferred === true
+    && !Object.hasOwn(resource, 'data') && !Object.hasOwn(resource, 'text')));
+  assert.ok(!JSON.stringify(startPayload.request).includes('QUJD'),
+    'starting the intent round must not serialize current image bytes');
+  assert.strictEqual(historyRestoreCalls, 0, 'historical images must stay unopened until selected');
+  assert.strictEqual(imageRefCalls, 0, 'building the intent request must not decode durable image references');
+
+  const currentResource = startPayload.request.resources.find(resource => resource.source === 'current');
+  assert.ok(submitPayload, 'the browser must answer the server resource request');
+  assert.strictEqual(submitPayload.jobId, 'agentjob-lazyclient01');
+  assert.strictEqual(submitPayload.requestId, 'resource-req-client-1');
+  assert.deepStrictEqual(submitPayload.resources.map(resource => resource.id), [currentResource.id],
+    'only the resource ID requested by the model may be loaded');
+  assert.strictEqual(submitPayload.resources[0].data, currentImage.dataUrl);
+  assert.strictEqual(submitPayload.resources[0].width, 100);
+  assert.strictEqual(submitPayload.resources[0].height, 80);
+  assert.strictEqual(prepareCalls, 1, 'the requested current image must be prepared exactly when loaded');
+  assert.strictEqual(historyRestoreCalls, 0, 'unrequested historical attachment blobs must remain unread');
+  assert.strictEqual(imageRefCalls, 0);
+  assert.ok(fixture.calls.savedSnapshots.some(snapshot => (
+    snapshot?.resourceHints?.length === 2
+    && !JSON.stringify(snapshot.resourceHints).includes('QUJD')
+  )), 'resume snapshots must retain only lightweight resource hints');
+}
+
+async function testResumeAgentJobRebuildsLazyResourceLoadersFromSnapshot() {
+  const restoredDataUrl = 'data:image/png;base64,UkVTVU1F';
+  const session = {
+    id: 'session-agent-resume-resource',
+    messages: [{
+      id: 'u-resume-resource',
+      role: 'user',
+      content: '描述恢复后的图片',
+      rawText: '描述恢复后的图片',
+      messageIndex: '0',
+      imageContext: JSON.stringify({
+        referenceId: 'imgref_resume',
+        attachments: [{
+          attachmentId: 'att_resume',
+          name: 'resume.png',
+          type: 'image/png',
+          src: 'indexeddb://resume.png',
+        }],
+      }),
+    }],
+    display: [{
+      id: 'display-resume-resource',
+      role: 'assistant',
+      rawText: '正在处理你的请求',
+      html: '',
+      pending: '1',
+      responseIndex: '1',
+      jobId: '',
+    }],
+  };
+  const liveItem = session.display[0];
+  let restoreCalls = 0;
+  let prepareCalls = 0;
+  const fixture = makeFixture({
+    session,
+    liveItem,
+    deps: {
+      restoreImageAttachmentsFromContext: async context => {
+        restoreCalls += 1;
+        return (context?.attachments || []).map(item => ({
+          ...item,
+          dataUrl: restoredDataUrl,
+          file: null,
+        }));
+      },
+      prepareChatAttachments: async list => {
+        prepareCalls += 1;
+        return list;
+      },
+    },
+  });
+  const currentAttachment = {
+    attachmentId: 'att_resume',
+    name: 'resume.png',
+    type: 'image/png',
+    src: 'indexeddb://resume.png',
+  };
+  const requestWorkflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const prepared = await requestWorkflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '描述恢复后的图片',
+    rawPromptText: '描述恢复后的图片',
+    currentUserMessageIndex: 0,
+    attachments: [currentAttachment],
+  });
+  assert.strictEqual(restoreCalls, 0, 'metadata-only request assembly must not open persisted image blobs');
+  assert.strictEqual(prepareCalls, 0);
+  assert.strictEqual(prepared.request.resources.length, 1);
+  assert.strictEqual(prepared.request.resources[0].deferred, true);
+
+  fixture.calls.persistedStorage.set(session.id, {
+    id: 'agentjob-resumeresource',
+    kind: 'agent',
+    prompt: '描述恢复后的图片',
+    startedAt: Date.now() - 1000,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    currentUserMessageIndex: 0,
+    agentTextRevision: 0,
+    agentTrace: agentWorkflow.createInitialTrace(),
+    images: [],
+    artifacts: [],
+    resourceHints: prepared.resourceHints,
+  });
+  fixture.state.activeRuns.clear();
+  let startCalls = 0;
+  let getCalls = 0;
+  let submitPayload = null;
+  let resolveSubmit;
+  const submitted = new Promise(resolve => { resolveSubmit = resolve; });
+  fixture.deps.startAgentJob = async () => {
+    startCalls += 1;
+    throw new Error('resumed jobs must not restart');
+  };
+  fixture.deps.getAgentJob = async () => {
+    getCalls += 1;
+    return {
+      id: 'agentjob-resumeresource',
+      status: 'running',
+      agentTrace: agentWorkflow.createInitialTrace(),
+      data: { choices: [{ message: { content: '' } }] },
+      resourceRequest: {
+        id: 'resource-req-resume-1',
+        resourceIds: [prepared.request.resources[0].id],
+        createdAt: 1,
+      },
+    };
+  };
+  fixture.deps.submitAgentResources = async payload => {
+    submitPayload = payload;
+    resolveSubmit();
+    return { accepted: true, requestId: payload.requestId, remainingCount: 0 };
+  };
+  fixture.deps.waitJobEvent = async options => {
+    let timer = null;
+    try {
+      await Promise.race([
+        submitted,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('resumed browser did not rebuild the resource loader')), 1000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    const finalJob = {
+      id: 'agentjob-resumeresource',
+      status: 'done',
+      agentTrace: {
+        schema_version: 'agent_trace.v1',
+        status: 'ready',
+        title: '正在处理你的请求',
+        steps: [],
+        updatedAt: Date.now(),
+      },
+      data: { choices: [{ message: { content: '恢复后已看到图片' } }] },
+      metrics: { durationMs: 15 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.resumeAgentJob(session.id);
+  assert.strictEqual(result.finalText, '恢复后已看到图片');
+  assert.strictEqual(startCalls, 0);
+  assert.strictEqual(getCalls, 1);
+  assert.strictEqual(restoreCalls, 1, 'resume must load only the resource requested after reload');
+  assert.strictEqual(prepareCalls, 1);
+  assert.ok(submitPayload);
+  assert.strictEqual(submitPayload.requestId, 'resource-req-resume-1');
+  assert.deepStrictEqual(submitPayload.resources.map(resource => resource.id), [prepared.request.resources[0].id]);
+  assert.strictEqual(submitPayload.resources[0].data, restoredDataUrl);
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
@@ -3613,4 +3976,6 @@ module.exports = [
   testTraceToHtmlShowsDynamicStatusAndMcpIdentityWithoutSensitiveData,
   testAgentTraceTitleUsesRequestedImageCountAcrossCalls,
   testAgentRequestKeepsFiveGeneratedHistoryImagesAheadOfFourOldUploads,
+  testRunAgentLoadsOnlyBrowserRequestedResourceContent,
+  testResumeAgentJobRebuildsLazyResourceLoadersFromSnapshot,
 ];

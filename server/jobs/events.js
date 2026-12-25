@@ -66,6 +66,26 @@ function agentArtifactsForJob(job) {
   return Array.isArray(job?.data?.artifacts) ? job.data.artifacts : [];
 }
 
+function agentResourceRequestForJob(job) {
+  const value = job?.resourceRequest;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const id = String(value.id || '').trim();
+  const resourceIds = [];
+  for (const rawId of Array.isArray(value.resourceIds) ? value.resourceIds : []) {
+    const resourceId = String(rawId || '').trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(resourceId) || resourceIds.includes(resourceId)) continue;
+    resourceIds.push(resourceId);
+    if (resourceIds.length >= agentContract.AGENT_MAX_RESOURCES) break;
+  }
+  if (!id || id.length > 128 || !resourceIds.length) return null;
+  const createdAt = Number(value.createdAt);
+  return {
+    id,
+    resourceIds,
+    ...(Number.isFinite(createdAt) && createdAt > 0 ? { createdAt } : {}),
+  };
+}
+
 function streamMetadataKey(value) {
   try { return JSON.stringify(value); } catch { return ''; }
 }
@@ -100,6 +120,7 @@ function publicJob(job, options = {}) {
     metrics,
     ...(Array.isArray(job.pluginTrace) ? { pluginTrace: job.pluginTrace } : {}),
     ...(job.agentTrace && typeof job.agentTrace === 'object' ? { agentTrace: agentContract.normalizeTrace(job.agentTrace) } : {}),
+    ...(agentResourceRequestForJob(job) ? { resourceRequest: agentResourceRequestForJob(job) } : {}),
     ...(Number.isSafeInteger(job.agentTextRevision) && job.agentTextRevision >= 0
       ? { agentTextRevision: job.agentTextRevision }
       : {}),
@@ -206,6 +227,7 @@ function createJobEvents({
       agentTextRevision: Number.isSafeInteger(job.agentTextRevision) ? job.agentTextRevision : 0,
       agentTraceKey: streamMetadataKey(agentTraceForJob(job)),
       agentArtifactKey: streamMetadataKey(agentArtifactsForJob(job)),
+      agentResourceRequestKey: streamMetadataKey(agentResourceRequestForJob(job)),
     };
     subscriber.bindings.set(job.id, binding);
     if (!jobSubscribers.has(job.id)) jobSubscribers.set(job.id, new Set());
@@ -219,8 +241,10 @@ function createJobEvents({
     if (job.streamMode === 'agent') {
       const trace = agentTraceForJob(job);
       const artifacts = agentArtifactsForJob(job);
+      const resourceRequest = agentResourceRequestForJob(job);
       const traceKey = streamMetadataKey(trace);
       const artifactKey = streamMetadataKey(artifacts);
+      const resourceRequestKey = streamMetadataKey(resourceRequest);
       const revision = Number.isSafeInteger(job.agentTextRevision) ? job.agentTextRevision : 0;
       if (binding.initial) {
         return {
@@ -231,6 +255,7 @@ function createJobEvents({
           agentTextRevision: revision,
           agentTraceKey: traceKey,
           agentArtifactKey: artifactKey,
+          agentResourceRequestKey: resourceRequestKey,
         };
       }
       const textReset = revision !== binding.agentTextRevision;
@@ -251,6 +276,7 @@ function createJobEvents({
         ...(textReset ? { agentTextRevision: revision } : {}),
         ...(traceKey !== binding.agentTraceKey && trace ? { agentTrace: trace } : {}),
         ...(artifactKey !== binding.agentArtifactKey ? { artifacts } : {}),
+        ...(resourceRequestKey !== binding.agentResourceRequestKey ? { resourceRequest } : {}),
         ...(job.error ? { error: { message: job.error } } : {}),
       };
       return {
@@ -259,6 +285,7 @@ function createJobEvents({
         agentTextRevision: revision,
         agentTraceKey: traceKey,
         agentArtifactKey: artifactKey,
+        agentResourceRequestKey: resourceRequestKey,
       };
     }
     if (job.compactStream !== true) {
@@ -300,6 +327,7 @@ function createJobEvents({
     if (frame.agentTextRevision !== undefined) binding.agentTextRevision = frame.agentTextRevision;
     if (frame.agentTraceKey !== undefined) binding.agentTraceKey = frame.agentTraceKey;
     if (frame.agentArtifactKey !== undefined) binding.agentArtifactKey = frame.agentArtifactKey;
+    if (frame.agentResourceRequestKey !== undefined) binding.agentResourceRequestKey = frame.agentResourceRequestKey;
     if (frame.legacy) {
       const current = binding.legacyDelta || {};
       const sentContent = String(frame.legacySent?.content || '');
@@ -389,6 +417,10 @@ function createJobEvents({
       initial: false,
       legacyDelta: null,
       firstTokenSent: !!job.firstTokenNotified,
+      agentTextRevision: Number.isSafeInteger(job.agentTextRevision) ? job.agentTextRevision : 0,
+      agentTraceKey: streamMetadataKey(agentTraceForJob(job)),
+      agentArtifactKey: streamMetadataKey(agentArtifactsForJob(job)),
+      agentResourceRequestKey: streamMetadataKey(agentResourceRequestForJob(job)),
     };
     adopted.bindings.set(job.id, binding);
     activeSubscribers.delete(legacy);

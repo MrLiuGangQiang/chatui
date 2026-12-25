@@ -10,6 +10,18 @@ const { buildAgentInput } = require('../../server/services/agent/responses-drive
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const TERMINAL_DATA_URL = 'data:image/png;base64,iVBORw0KGgoVEVSTUlOQUw=';
 
+function applyLoadedResource(request, resourceId, payload) {
+  return {
+    ...request,
+    resources: request.resources.map(resource => {
+      if (resource.id !== resourceId) return resource;
+      const loaded = { ...resource, ...(payload || {}) };
+      delete loaded.deferred;
+      return loaded;
+    }),
+  };
+}
+
 async function docxDataUrl(text) {
   const zip = new JSZip();
   zip.file('word/document.xml', [
@@ -59,7 +71,7 @@ function buildSession(messageCount) {
   return { id: 'session-context-assembly', messages, display: [] };
 }
 
-function makeDeps(session, { uploadedContext = null, docDataUrl = '', terminalScreenshotSeen } = {}) {
+function makeDeps(session, { uploadedContext = null, docDataUrl = '', terminalScreenshotSeen, counters = null } = {}) {
   const state = {
     activeSessionId: session.id,
     sessions: [session],
@@ -83,21 +95,28 @@ function makeDeps(session, { uploadedContext = null, docDataUrl = '', terminalSc
     pluginWorkflow: { shouldPrefetchForAgent: () => false },
     pluginService: { clientTokens: () => ({}) },
     sessionStorage: { getItem: () => null },
-    prepareChatAttachments: async list => list.map(item => item.name === '引言.docx'
-      ? { ...item, inputFile: true, fileData: docDataUrl, text: '' }
-      : item),
-    restoreUserAttachmentsFromContext: async context => (context?.attachments || [])
-      .filter(item => item?.name === '引言.docx')
-      .map(item => ({
-        ...item,
-        type: DOCX_MIME,
-        inputFile: true,
-        file: { name: item.name, type: DOCX_MIME, size: Number(item.size) || 1024 },
-        text: '',
-      })),
+    prepareChatAttachments: async list => {
+      if (counters) counters.prepare = (counters.prepare || 0) + 1;
+      return list.map(item => item.name === '引言.docx'
+        ? { ...item, inputFile: true, fileData: docDataUrl, text: '' }
+        : item);
+    },
+    restoreUserAttachmentsFromContext: async context => {
+      if (counters) counters.restoreUser = (counters.restoreUser || 0) + 1;
+      return (context?.attachments || [])
+        .filter(item => item?.name === '引言.docx')
+        .map(item => ({
+          ...item,
+          type: DOCX_MIME,
+          inputFile: true,
+          file: { name: item.name, type: DOCX_MIME, size: Number(item.size) || 1024 },
+          text: '',
+        }));
+    },
     getLatestUploadedImageContext: () => uploadedContext,
     getPreviousImageAttachments: async () => [],
     restoreImageAttachmentsFromContext: async context => {
+      if (counters) counters.restoreImage = (counters.restoreImage || 0) + 1;
       if (terminalScreenshotSeen) terminalScreenshotSeen.count += 1;
       return (context?.attachments || []).map(item => ({
         ...item,
@@ -108,8 +127,14 @@ function makeDeps(session, { uploadedContext = null, docDataUrl = '', terminalSc
         text: '',
       }));
     },
-    imageRefToDataUrl: async value => value,
-    imageSrcSize: async () => ({ width: 100, height: 100 }),
+    imageRefToDataUrl: async value => {
+      if (counters) counters.imageRef = (counters.imageRef || 0) + 1;
+      return value;
+    },
+    imageSrcSize: async () => {
+      if (counters) counters.imageSize = (counters.imageSize || 0) + 1;
+      return { width: 100, height: 100 };
+    },
   };
 }
 
@@ -180,17 +205,27 @@ async function testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot() {
     responseIndex: 32,
   });
 
+  const documentResource = prepared.request.resources.find(resource => resource.source === 'history' && resource.name === '引言.docx');
   assert.ok(
-    prepared.request.resources.some(resource => resource.source === 'history' && resource.name === '引言.docx'),
+    documentResource,
     'the recently uploaded document must stay available as a historical attachment',
   );
+  assert.ok(prepared.request.resources.every(resource => resource.deferred === true));
+  assert.ok(!JSON.stringify(prepared.request).includes('唯一文档内容'),
+    'intent understanding must receive document metadata without the document body');
+  assert.ok(!JSON.stringify(prepared.request).includes('VEVSTUlOQUw'));
   assert.ok(
     prepared.request.resources.every(resource => !JSON.stringify(resource).includes('VEVSTUlOQUw')),
     'an old screenshot outside the recent visual turn must not be reattached as current evidence',
   );
   assert.strictEqual(screenshotSeen, 0, 'stale screenshot blobs must not be restored for an unrelated document follow-up');
 
-  const serverRequest = await prepareAgentRequestForModel(prepared.request);
+  const loaded = await prepared.resourceLoaders.get(documentResource.id)();
+  assert.ok(loaded.data || loaded.text, 'the requested document must be materialized only on demand');
+  assert.strictEqual(screenshotSeen, 0, 'loading the document must not materialize unrelated image context');
+  const serverRequest = await prepareAgentRequestForModel(
+    applyLoadedResource(prepared.request, documentResource.id, loaded),
+  );
   const input = buildAgentInput(serverRequest);
 
   const current = input.at(-1);
@@ -262,12 +297,18 @@ async function testContextRecallAndSummaryKeepHistoricalFileAnchored() {
   assert.strictEqual(outboundCurrent.role, 'user');
   assert.match(outboundCurrent.content, /\[历史指代承接/);
   assert.match(outboundCurrent.content, /增量同步并保留回滚记录/);
+  const documentResource = prepared.request.resources.find(resource => resource.source === 'history' && resource.name === '引言.docx');
   assert.ok(
-    prepared.request.resources.some(resource => resource.source === 'history' && resource.name === '引言.docx'),
+    documentResource,
     'the historical document must remain an anchored history resource',
   );
+  assert.strictEqual(documentResource.deferred, true);
+  assert.ok(!JSON.stringify(prepared.request).includes('唯一文档内容'));
 
-  const serverRequest = await prepareAgentRequestForModel(prepared.request);
+  const loaded = await prepared.resourceLoaders.get(documentResource.id)();
+  const serverRequest = await prepareAgentRequestForModel(
+    applyLoadedResource(prepared.request, documentResource.id, loaded),
+  );
   const input = buildAgentInput(serverRequest);
   const systemText = String(input[0]?.content || '');
   const agentRuleIndex = systemText.indexOf('你是 ChatUI 的轻量任务编排内核');
@@ -353,11 +394,20 @@ async function testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn() {
     responseIndex: 3,
   });
 
+  const historyResource = prepared.request.resources.find(resource => resource.source === 'history' && resource.type === 'image');
   assert.ok(
-    prepared.request.resources.some(resource => resource.source === 'history' && resource.type === 'image'),
+    historyResource,
     'a recent image should remain available as historical context',
   );
-  const input = buildAgentInput(await prepareAgentRequestForModel(prepared.request));
+  assert.strictEqual(historyResource.deferred, true);
+  const intentInput = buildAgentInput(await prepareAgentRequestForModel(prepared.request));
+  assert.ok(!JSON.stringify(intentInput).includes(TERMINAL_DATA_URL),
+    'the first intent round must not include historical image bytes');
+  const loaded = await prepared.resourceLoaders.get(historyResource.id)();
+  assert.strictEqual(loaded.data, TERMINAL_DATA_URL);
+  const input = buildAgentInput(await prepareAgentRequestForModel(
+    applyLoadedResource(prepared.request, historyResource.id, loaded),
+  ));
   const historyUser = input.find(message => message.role === 'user');
   const currentUser = input.filter(message => message.role === 'user').at(-1);
   assert.ok(Array.isArray(historyUser.content)
@@ -403,15 +453,25 @@ async function testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence() {
   });
   const serialized = JSON.stringify(prepared.request);
   assert.ok(serialized.includes('q1') && serialized.includes('a1'));
-  assert.ok(serialized.includes('CURRENT TARGET'));
+  assert.ok(!serialized.includes('CURRENT TARGET'), 'current attachment content must stay out of the intent round');
   assert.ok(!serialized.includes('TARGET OLD ANSWER'), 'the replaced answer must not enter its own retry context');
   assert.ok(!serialized.includes('q3') && !serialized.includes('LATER ANSWER'), 'turns after the retry target must not enter the retry context');
-  assert.ok(serialized.includes('BEFORE EVIDENCE'), 'prior history evidence must remain anchored as history');
+  assert.ok(!serialized.includes('BEFORE EVIDENCE'), 'historical attachment content must stay out of the intent round');
   assert.ok(!serialized.includes('TARGET OLD EVIDENCE') && !serialized.includes('AFTER EVIDENCE'), 'target and later attachments must not be injected as history');
-  assert.ok(prepared.request.resources.some(resource => resource.source === 'current' && resource.name === 'current.txt'));
-  assert.ok(prepared.request.resources.some(resource => resource.source === 'history' && resource.name === 'before.txt'));
+  const currentResource = prepared.request.resources.find(resource => resource.source === 'current' && resource.name === 'current.txt');
+  const beforeResource = prepared.request.resources.find(resource => resource.source === 'history' && resource.name === 'before.txt');
+  assert.ok(currentResource);
+  assert.ok(beforeResource);
+  assert.ok(prepared.request.resources.every(resource => resource.deferred === true));
   assert.ok(!prepared.request.resources.some(resource => /target-old|after/.test(resource.name)));
-  const input = buildAgentInput(await prepareAgentRequestForModel(prepared.request));
+  const loadedCurrent = await prepared.resourceLoaders.get(currentResource.id)();
+  const loadedBefore = await prepared.resourceLoaders.get(beforeResource.id)();
+  const loadedRequest = applyLoadedResource(
+    applyLoadedResource(prepared.request, currentResource.id, loadedCurrent),
+    beforeResource.id,
+    loadedBefore,
+  );
+  const input = buildAgentInput(await prepareAgentRequestForModel(loadedRequest));
   const inputJson = JSON.stringify(input);
   assert.ok(inputJson.includes('BEFORE EVIDENCE'));
   assert.ok(inputJson.includes('CURRENT TARGET'));
@@ -419,10 +479,61 @@ async function testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence() {
   assert.ok(!inputJson.includes('AFTER EVIDENCE'));
 }
 
+async function testDeferredResourcesLoadOnlyRequestedAttachment() {
+  const session = {
+    id: 'session-selective-load',
+    messages: [
+      {
+        role: 'user',
+        content: '先看历史图',
+        rawText: '先看历史图',
+        messageIndex: '0',
+        imageContext: imageContext('history.png', 'imgref_history', 'm0'),
+      },
+      { role: 'assistant', content: '已看', rawText: '已看', responseIndex: '1' },
+      { role: 'user', content: '现在处理当前图', rawText: '现在处理当前图', messageIndex: '2' },
+    ],
+    display: [],
+  };
+  const counters = {};
+  const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session, { counters }));
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: session.id,
+    promptText: '现在处理当前图',
+    rawPromptText: '现在处理当前图',
+    currentUserMessageIndex: 2,
+    responseIndex: 3,
+    attachments: [{
+      name: 'current.png',
+      type: 'image/png',
+      size: 24,
+      dataUrl: TERMINAL_DATA_URL,
+      src: 'indexeddb://current.png',
+    }],
+  });
+
+  assert.deepStrictEqual(prepared.request.resources.map(resource => resource.source), ['current', 'history']);
+  assert.ok(prepared.request.resources.every(resource => resource.deferred === true && !resource.data && !resource.text));
+  assert.ok(!JSON.stringify(prepared.request).includes('VEVSTUlOQUw'),
+    'building the intent request must not embed attachment bytes');
+  assert.deepStrictEqual(counters, {}, 'metadata construction must not read or prepare attachment content');
+
+  const currentResource = prepared.request.resources.find(resource => resource.source === 'current');
+  const historyResource = prepared.request.resources.find(resource => resource.source === 'history');
+  const currentPayload = await prepared.resourceLoaders.get(currentResource.id)();
+  assert.strictEqual(currentPayload.data, TERMINAL_DATA_URL);
+  assert.ok((counters.prepare || 0) >= 1, 'the current attachment must be prepared when requested');
+  assert.strictEqual(counters.restoreImage || 0, 0, 'loading the current image must not touch historical images');
+
+  const historyPayload = await prepared.resourceLoaders.get(historyResource.id)();
+  assert.strictEqual(historyPayload.data, TERMINAL_DATA_URL);
+  assert.strictEqual(counters.restoreImage, 1, 'the historical image must be read only after it is requested');
+}
 module.exports = [
   testAgentDocumentFollowUpUsesDocumentNotStaleScreenshot,
   testContextRecallAndSummaryKeepHistoricalFileAnchored,
   testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn,
   testRecentHistoryImageAnchorsToOriginalTurnNotCurrentTurn,
   testMiddleRetryUsesOnlyPriorTurnsAndTargetEvidence,
+  testDeferredResourcesLoadOnlyRequestedAttachment,
 ];

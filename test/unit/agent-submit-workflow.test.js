@@ -211,16 +211,23 @@ async function testQuotedAndCurrentAttachmentsArePassedToAgent() {
     role: 'assistant',
     content: '这是被引用的消息',
     rawText: '这是被引用的消息',
-    imageContext: JSON.stringify({ mode: 'previous', attachments: [{ name: 'quoted.png' }] }),
-    attachmentContext: '__quote__',
+    imageContext: JSON.stringify({
+      mode: 'previous',
+      attachments: [{ name: 'quoted.png', type: 'image/png', src: 'indexeddb://quoted.png' }],
+    }),
+    attachmentContext: JSON.stringify({
+      attachments: [{
+        id: 'att_quoted_txt',
+        name: 'quoted.txt',
+        type: 'text/plain',
+        size: 18,
+        src: 'indexeddb://quoted.txt',
+      }],
+    }),
   };
-  const quotedImage = { name: 'quoted.png', type: 'image/png', dataUrl: 'data:image/png;base64,QUJD' };
-  const quotedFile = { name: 'quoted.txt', type: 'text/plain', text: '引用文件正文' };
   let result = null;
   const fixture = createSubmitFixture({
     quotedMessage,
-    restoredQuotedImages: [quotedImage],
-    restoredQuotedFiles: [quotedFile],
     agentWorkflow: {
       runAgent: async options => {
         result = options;
@@ -229,6 +236,17 @@ async function testQuotedAndCurrentAttachmentsArePassedToAgent() {
       },
     },
   });
+  let quotedRestoreCalls = 0;
+  const restoreImage = fixture.deps.restoreImageAttachmentsFromContext;
+  const restoreUser = fixture.deps.restoreUserAttachmentsFromContext;
+  fixture.deps.restoreImageAttachmentsFromContext = async (...args) => {
+    quotedRestoreCalls += 1;
+    return restoreImage(...args);
+  };
+  fixture.deps.restoreUserAttachmentsFromContext = async (...args) => {
+    quotedRestoreCalls += 1;
+    return restoreUser(...args);
+  };
   fixture.state.attachments = [{ name: 'current.txt', type: 'text/plain', text: '当前文件正文' }];
   const restore = [
     replaceGlobal('window', globalThis),
@@ -240,8 +258,14 @@ async function testQuotedAndCurrentAttachmentsArePassedToAgent() {
     await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
     assert.ok(result);
     assert.deepStrictEqual(result.attachments.map(item => item.name), ['current.txt']);
-    assert.deepStrictEqual(result.quotedAttachments.map(item => item.name), ['quoted.png', 'quoted.txt']);
+    assert.deepStrictEqual(result.quotedAttachments, [], 'quoted attachments must stay lazy instead of being restored before the Agent request');
+    assert.deepStrictEqual(
+      result.quotedImageContext.attachments.map(item => item.name),
+      ['quoted.png'],
+      'quoted image metadata must be forwarded for on-demand loading',
+    );
     assert.strictEqual(result.quotedMessage.id, 'quoted-1');
+    assert.strictEqual(quotedRestoreCalls, 0, 'submitting a quoted message must not eagerly read attachment blobs');
   } finally {
     restore.reverse().forEach(fn => fn());
   }

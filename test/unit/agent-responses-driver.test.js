@@ -324,6 +324,9 @@ function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
   assert.ok(input[0].content.includes('"source":"history"'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('仅当最后一条用户消息明确要求生成或编辑图片时'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('不得仅因历史中出现过生图、改图或查询请求就重复执行它们'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('count 是独立任务数'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('多张时 prompts 必须逐项写清差异'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('禁止同一 prompt 重复 count 次'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`每次调用都必须按用户要求设置 count（1-${contract.AGENT_IMAGE_PER_CALL_MAX}`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`用户未指定数量时设为 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('多张或多版本请求应一次并发执行'));
@@ -2348,6 +2351,190 @@ async function testResponsesDriverReservesContextForToolDefinitions() {
   }
 }
 
+function testBuildAgentInputKeepsDeferredResourcesMetadataOnlyUntilLoaded() {
+  const deferredHistory = {
+    id: 'img-history-1',
+    type: 'image',
+    name: 'history.png',
+    mime: 'image/png',
+    source: 'history',
+    deferred: true,
+    bytes: 4096,
+    width: 100,
+    height: 80,
+  };
+  const deferredCurrent = {
+    id: 'img-current-1',
+    type: 'image',
+    name: 'current.png',
+    mime: 'image/png',
+    source: 'current',
+    deferred: true,
+    bytes: 2048,
+    width: 200,
+    height: 120,
+  };
+  const request = makeRequest({
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: '看看这张历史图' },
+          { type: 'input_text', text: contract.createHistoryResourceMarker(deferredHistory.id) },
+        ],
+      },
+      { role: 'assistant', content: '历史回答' },
+      { role: 'user', content: '当前问题' },
+    ],
+    resources: [deferredCurrent, deferredHistory],
+  });
+  const intentInput = buildAgentInput(request);
+  const intentJson = JSON.stringify(intentInput);
+  const systemText = String(intentInput[0]?.content || '');
+  assert.ok(systemText.includes('"deferred":true'), 'the intent manifest must mark deferred resources');
+  assert.ok(systemText.includes('"bytes":2048') && systemText.includes('"bytes":4096'), 'metadata sizes must be visible to the model');
+  assert.ok(!intentJson.includes('data:image/png;base64'), 'the intent round must not include image bytes');
+  assert.ok(!intentInput.some(message => Array.isArray(message.content)
+    && message.content.some(part => part.type === 'input_image')));
+
+  const loadedResources = request.resources.map(resource => ({
+    ...resource,
+    data: resource.source === 'history'
+      ? 'data:image/png;base64,HISTORY'
+      : 'data:image/png;base64,CURRENT',
+    deferred: undefined,
+  })).map(resource => {
+    delete resource.deferred;
+    return resource;
+  });
+  const loadedInput = buildAgentInput({ ...request, resources: loadedResources });
+  const historyUser = loadedInput.find(message => message.role === 'user');
+  const currentUser = loadedInput.filter(message => message.role === 'user').at(-1);
+  assert.ok(JSON.stringify(historyUser).includes('HISTORY'), 'loaded history evidence must stay on its original turn');
+  assert.ok(!JSON.stringify(historyUser).includes('CURRENT'));
+  assert.ok(JSON.stringify(currentUser).includes('CURRENT'), 'loaded current evidence must attach to the current turn');
+}
+
+async function testResponsesDriverRebuildsInputAfterOnDemandResourceLoad() {
+  const normalized = makeRequest({
+    messages: [{ role: 'user', content: '描述当前图片' }],
+    resources: [{
+      id: 'img_current_1',
+      type: 'image',
+      name: 'current.png',
+      mime: 'image/png',
+      source: 'current',
+      deferred: true,
+      bytes: 2048,
+    }],
+  });
+  const request = {
+    ...normalized,
+    resources: normalized.resources.map(resource => ({ ...resource })),
+  };
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({
+        status: 'completed',
+        output: [{
+          type: 'function_call',
+          call_id: 'call_read',
+          name: 'resource_read',
+          arguments: '{"resource_ids":["img_current_1"]}',
+        }],
+      }),
+      jsonResponse({
+        status: 'completed',
+        output: [{
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '已经看到图片' }],
+        }],
+      }),
+    ], calls),
+  });
+  const session = driver.createSession({ request });
+  try {
+    const first = await session.runTurn({ round: 1, tools: [], providerTools: [] });
+    assert.strictEqual(first.functionCalls.length, 1);
+    assert.ok(!JSON.stringify(calls[0].body.input).includes('data:image/png;base64'),
+      'the first model round must stay metadata-only');
+
+    delete request.resources[0].deferred;
+    request.resources[0].data = 'data:image/png;base64,AAAA';
+    const second = await session.runTurn({
+      round: 2,
+      tools: [],
+      providerTools: [],
+      functionOutputs: [{ callId: 'call_read', output: '{"ok":true}' }],
+    });
+    assert.strictEqual(second.text, '已经看到图片');
+    const secondJson = JSON.stringify(calls[1].body.input);
+    assert.ok(secondJson.includes('data:image/png;base64,AAAA'),
+      'the next round must rebuild input with the on-demand resource');
+    assert.ok(secondJson.includes('function_call_output'), 'the resource load result must remain in replay history');
+  } finally {
+    session.close();
+  }
+}
+
+function testBuildAgentInputDoesNotMarkDeferredCurrentAttachmentsAsAbsent() {
+  const deferredHistory = {
+    id: 'img-history-deferred',
+    type: 'image',
+    name: 'history.png',
+    mime: 'image/png',
+    source: 'history',
+    deferred: true,
+    bytes: 2048,
+  };
+  const deferredCurrent = {
+    id: 'img-current-deferred',
+    type: 'image',
+    name: 'current.png',
+    mime: 'image/png',
+    source: 'current',
+    deferred: true,
+    bytes: 4096,
+  };
+  const historyTurn = {
+    role: 'user',
+    content: [
+      { type: 'input_text', text: '旧问题' },
+      { type: 'input_text', text: contract.createHistoryResourceMarker(deferredHistory.id) },
+    ],
+  };
+  const withCurrent = makeRequest({
+    messages: [
+      historyTurn,
+      { role: 'assistant', content: '旧回答' },
+      { role: 'user', content: '描述当前这张图' },
+    ],
+    resources: [deferredCurrent, deferredHistory],
+  });
+  const input = buildAgentInput(withCurrent);
+  const current = input.filter(message => message.role === 'user').at(-1);
+  const currentText = JSON.stringify(current.content);
+  assert.ok(!currentText.includes('当前消息没有新增附件'),
+    'deferred current attachments must not be described as absent');
+  assert.ok(currentText.includes('尚未读取原内容'), 'the model must be told current attachments are metadata-only');
+  assert.ok(currentText.includes('resource_read'), 'the model must be told how to fetch needed attachment content');
+
+  const historyOnly = makeRequest({
+    messages: [
+      historyTurn,
+      { role: 'assistant', content: '旧回答' },
+      { role: 'user', content: '问一个与旧附件无关的问题' },
+    ],
+    resources: [deferredHistory],
+  });
+  const historyOnlyCurrent = buildAgentInput(historyOnly).filter(message => message.role === 'user').at(-1);
+  assert.ok(JSON.stringify(historyOnlyCurrent.content).includes('当前消息没有新增附件'),
+    'history-only context may still warn that the current turn has no new attachment');
+}
+
 module.exports = [
   testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks,
   testResponsesDriverStripsDsmlMarkupFromNonStreamingJson,
@@ -2373,6 +2560,9 @@ module.exports = [
   testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,
   testResponsesDriverAppliesContextBudgetToHistoryBeforeSending,
   testResponsesDriverReservesContextForToolDefinitions,
+  testBuildAgentInputKeepsDeferredResourcesMetadataOnlyUntilLoaded,
+  testResponsesDriverRebuildsInputAfterOnDemandResourceLoad,
+  testBuildAgentInputDoesNotMarkDeferredCurrentAttachmentsAsAbsent,
   testResponsesDriverRoutesCommentaryToProcessChannelAndFinalAnswerToBody,
   testResponsesDriverUsesContentPartPhaseForCommentaryAndFinalAnswer,
   testResponsesDriverResolvesPhaseByOutputIndexWhenDeltaOmitsItemId,

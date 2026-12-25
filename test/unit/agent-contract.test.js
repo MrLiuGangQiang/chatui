@@ -347,6 +347,59 @@ function testAgentContractPreservesImageTraceCounts() {
   assert.strictEqual(Object.hasOwn(invalid, 'taskLimit'), false);
 }
 
+function testAgentContractSupportsDeferredResourceMetadata() {
+  const deferredImage = {
+    id: 'img-current-1-cat.png',
+    type: 'image',
+    name: 'cat.png',
+    mime: 'image/png',
+    source: 'current',
+    deferred: true,
+    bytes: 2048,
+    width: 640,
+    height: 480,
+  };
+  const deferredFile = {
+    id: 'file-history-1-doc.docx',
+    type: 'file',
+    name: 'doc.docx',
+    mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    source: 'history',
+    deferred: true,
+    bytes: 4096,
+    textChars: 800,
+    textTruncated: true,
+    anchor: { messageIndex: 2, itemIndex: 1 },
+  };
+  const normalized = contract.normalizeAgentRunRequest(baseRequest({
+    resources: [deferredImage, deferredFile],
+  }));
+  assert.ok(normalized, 'deferred metadata-only resources must satisfy the request contract');
+  assert.strictEqual(normalized.resources[0].deferred, true);
+  assert.strictEqual(normalized.resources[0].bytes, 2048);
+  assert.strictEqual(Object.hasOwn(normalized.resources[0], 'data'), false);
+  assert.strictEqual(normalized.resources[1].textChars, 800);
+  assert.strictEqual(normalized.resources[1].textTruncated, true);
+  assert.deepStrictEqual(normalized.resources[1].anchor, { messageIndex: 2, itemIndex: 1 });
+
+  for (const invalid of [
+    { ...deferredImage, data: 'data:image/png;base64,AAAA' },
+    { ...deferredFile, text: '原文' },
+    { ...deferredImage, deferred: false },
+    { ...deferredFile, deferred: false },
+    { ...deferredImage, deferred: 'yes' },
+    { ...deferredImage, bytes: 0 },
+    { ...deferredImage, anchor: { messageIndex: 0, itemIndex: 0 } },
+  ]) {
+    assert.strictEqual(
+      contract.normalizeAgentRunRequest(baseRequest({ resources: [invalid] })),
+      null,
+      'deferred resources must not carry raw content or invalid metadata: ' + JSON.stringify(invalid),
+    );
+  }
+  assert.strictEqual(contract.AGENT_TOOL_NAMES.resourceRead, 'resource_read');
+}
+
 module.exports = [
   testAgentContractPreservesImageTraceCounts,
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
@@ -357,4 +410,5 @@ module.exports = [
   testAgentContractDropsLegacyClientSearchModel,
   testAgentContractSupportsExplicitTextResetEvent,
   testAgentContractPreservesLiveSearchTraceStreams,
+  testAgentContractSupportsDeferredResourceMetadata,
 ];

@@ -191,7 +191,7 @@
             emitTaskEvent(sessionId,taskEvents.ATTACHMENT_CAPTURED,{submissionId});
             const parseContextValue=submitHelpers.parseContextValue;
             const quotedMessage=resumePendingSubmit?.quoteContext?parseContextValue(resumePendingSubmit.quoteContext):(state.editingIndex===null?getQuotedMessage?.():(state.editingQuoteContext?parseContextValue(state.editingQuoteContext):null)),quoteContext=submitHelpers.quoteContextJson(resumePendingSubmit?.quoteContext||quotedMessage||"");
-            let quotedImageContext=parseContextValue(quotedMessage?.imageContext),quotedImageAttachments=[],quotedImageRestoreFailure=null;
+            let quotedImageContext=parseContextValue(quotedMessage?.imageContext);
             const inheritedQuotedImageContext=submitHelpers.inheritQuotedImageContext?.({
               quotedMessage,
               sessionMessages:isTargetActive()?state.messages:(targetSession?.messages||[]),
@@ -276,11 +276,6 @@
             const hasQuotedImageContext=!!(quotedImageContext?.attachments?.length);
             const preflightConfig=typeof getConfig==="function"?getConfig():{};const preflightDecision=preflightGuard.buildPreflightDecision?.({input:preflightText,attachments,previousAssistantCount:(targetSession.messages||[]).filter(m=>m&&m.role==="assistant").length,config:preflightConfig,isImageFile:typeof isImageFile==="function"?isImageFile:void 0,hasPreviousEditableImage:!!(typeof getLatestUploadedImageContext==="function"&&getLatestUploadedImageContext(sessionId)),hasPreviousFileContext:hasPreviousFileContext(),hasQuotedImageContext,recentMessages:targetSession.messages||state.messages||[]});
             if(preflightDecision?.action==="reply")return finishPreflightReply(preflightDecision.message,{metaText:preflightDecision.metaText});
-            if(quotedImageContext?.attachments?.length){
-              if(typeof restoreImageAttachmentsFromContext!=="function")quotedImageRestoreFailure=new Error("引用图片恢复服务不可用");
-              else try{quotedImageAttachments=await restoreImageAttachmentsFromContext(quotedImageContext);if(!Array.isArray(quotedImageAttachments)||quotedImageAttachments.length<quotedImageContext.attachments.length)quotedImageRestoreFailure=new Error("引用图片恢复结果不完整")}catch(e){console.warn("restore quoted image attachments failed",e);quotedImageAttachments=[];quotedImageRestoreFailure=e}
-              if(quotedImageRestoreFailure)return finishPreflightReply("引用消息中的图片当前无法完整恢复。为避免脱离引用内容继续执行，请重新发送或重新上传图片后再试。",{metaText:"未发送到模型"})
-            }
             const isImageAttachment=item=>typeof isImageFile==="function"?isImageFile(item):String(item?.type||item?.file?.type||"").startsWith("image/");
             const currentTurnAttachments=[...attachments];
             const hasQuotedMessage=!!quotedMessage;
@@ -318,24 +313,6 @@
               throw error
             }
 
-            let agentQuotedAttachments=[...quotedImageAttachments];
-            if(quotedMessage?.attachmentContext&&typeof restoreUserAttachmentsFromContext==="function"){
-              const restoredQuotedFiles=await restoreUserAttachmentsFromContext(quotedMessage.attachmentContext);
-              for(const item of Array.isArray(restoredQuotedFiles)?restoredQuotedFiles:[]){
-                const type=isImageAttachment(item)?"image":"file";
-                const id=submitHelpers.mediaIdentity?.(item,type)||"";
-                const duplicate=agentQuotedAttachments.some(existing=>{
-                  if(isImageAttachment(existing)!==isImageAttachment(item))return false;
-                  if(id)return submitHelpers.mediaIdentity?.(existing,type)===id;
-                  const leftName=String(existing?.name||existing?.filename||existing?.file?.name||"");
-                  const rightName=String(item?.name||item?.filename||item?.file?.name||"");
-                  const leftData=String(existing?.dataUrl||existing?.src||existing?.data||"");
-                  const rightData=String(item?.dataUrl||item?.src||item?.data||"");
-                  return leftName===rightName&&leftData===rightData
-                });
-                if(!duplicate)agentQuotedAttachments.push(item)
-              }
-            }
             if(submissionCancelled()){clearPendingSubmit(sessionId);return}
 
             const resumedAgentJobId=resumePendingSubmit?.jobKind==="agent"&&/^agentjob-/.test(String(resumePendingSubmit?.jobId||""))
@@ -395,7 +372,8 @@
               promptText,
               rawPromptText,
               attachments:currentTurnAttachments,
-              quotedAttachments:agentQuotedAttachments,
+              quotedAttachments:[],
+              quotedImageContext:quotedImageContext||null,
               quotedMessage:hasQuotedMessage?quotedMessage:null,
               currentUserMessageIndex:replacement?replacement.index:messageIndex,
               replacementIndex:replacement?replacement.index:null,

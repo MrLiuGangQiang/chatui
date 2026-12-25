@@ -101,6 +101,7 @@ function applyEvent(record, incoming) {
     ...(eventOwn(incoming, 'agentStreamSeq') ? { agentStreamSeq: incoming.agentStreamSeq } : {}),
     ...(eventOwn(incoming, 'agentStreamFrameSeq') ? { agentStreamFrameSeq: incoming.agentStreamFrameSeq } : {}),
     ...(eventOwn(incoming, 'agentTrace') ? { agentTrace: incoming.agentTrace } : {}),
+    ...(eventOwn(incoming, 'resourceRequest') ? { resourceRequest: incoming.resourceRequest || null } : {}),
   };
   if (status === 'error') {
     next.error = typeof incoming.error === 'object' && incoming.error

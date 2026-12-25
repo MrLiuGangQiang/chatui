@@ -30,20 +30,6 @@ body,
   color: var(--chatui-text) !important;
 }
 
-/* Keep fixed utility controls in a quiet header band instead of letting
- * them sit on top of the first visible message while the list scrolls. */
-.main::after {
-  content: "";
-  position: fixed;
-  top: 0;
-  right: 0;
-  left: var(--session-sidebar-width, 256px);
-  z-index: 44;
-  height: 64px;
-  pointer-events: none;
-  background: linear-gradient(to bottom, var(--chatui-canvas) 0%, var(--chatui-canvas) 72%, var(--calm-fade, rgba(247,248,251,0)) 100%);
-}
-
 /* Sidebar and rail: quiet navigation surface, no glass or gradients. */
 .session-sidebar,
 .session-rail {
@@ -396,16 +382,6 @@ body,
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
-
-@media (max-width: 840px) {
-  /* Phone clearance lives in .main padding-top; a fixed overlay here would
-     paint over scenic and skin backgrounds. */
-  .main::after {
-    content: none !important;
-    display: none !important;
-  }
-}
-
 
 /* Live agent process: a spacious, continuous timeline. */
 .message.assistant .bubble:has(.agent-live-trace) {

@@ -3,6 +3,7 @@
 const contract = require('../../../shared/agent-contract');
 const { createMcpToolAdapter } = require('./tools/mcp.tool');
 const { createImageToolAdapter } = require('./tools/image.tool');
+const { createResourceToolAdapter } = require('./tools/resource.tool');
 const { createWebSearchToolAdapter } = require('./tools/web-search.tool');
 
 function registryError(message, code = 'AGENT_TOOL_FAILED', statusCode = 502) {
@@ -36,6 +37,7 @@ function createAgentToolRuntime({
   providerCapabilities = null,
   webSearchCapability = null,
   webSearchConfig = null,
+  loadResources = null,
   onArtifactsReady = null,
   upstreamFetch = null,
   errorLog = null,
@@ -50,7 +52,9 @@ function createAgentToolRuntime({
     upstream,
     providerCapabilities,
     onArtifactsReady,
+    loadResources,
   });
+  const resourceAdapter = createResourceToolAdapter({ resources, loadResources });
   const webSearchAdapter = createWebSearchToolAdapter({
     request,
     webSearchConfig,
@@ -63,7 +67,7 @@ function createAgentToolRuntime({
 
   async function listTools() {
     const builtinTools = assertFunctionTools(
-      [...imageAdapter.listTools(), ...webSearchAdapter.listTools()],
+      [...imageAdapter.listTools(), ...webSearchAdapter.listTools(), ...resourceAdapter.listTools()],
       '内置工具',
     );
     const providerTools = [];
@@ -129,13 +133,20 @@ function createAgentToolRuntime({
         onReset: call.onReset,
       });
     }
+    if (name === contract.AGENT_TOOL_NAMES.resourceRead) {
+      return resourceAdapter.execute({
+        name,
+        args: call.args,
+        signal: call.signal,
+      });
+    }
     throw registryError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400);
   }
 
   return Object.freeze({
     listTools,
     execute,
-    adapters: Object.freeze({ mcp: mcpAdapter, image: imageAdapter, webSearch: webSearchAdapter }),
+    adapters: Object.freeze({ mcp: mcpAdapter, image: imageAdapter, webSearch: webSearchAdapter, resource: resourceAdapter }),
   });
 }
 

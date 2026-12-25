@@ -119,6 +119,7 @@ function testAgentFramesMergeTraceArtifactsAndRejectStaleSequence() {
     agentStreamSeq: 2,
     status: 'running',
     d: 'b',
+    resourceRequest: { id: 'resource-req-1', resourceIds: ['img_current_1'] },
     agentTrace: { schema_version: 'agent_trace.v1', status: 'running', title: 'processing', steps: [], progressText: 'working', updatedAt: 2 },
     artifacts: [{ id: 'art_img_1', filename: 'one.png', mime: 'image/png', kind: 'image', width: 1, height: 1, byteLength: 4 }],
   });
@@ -127,6 +128,17 @@ function testAgentFramesMergeTraceArtifactsAndRejectStaleSequence() {
   assert.strictEqual(result.aggregate.agentTrace.progressText, 'working');
   assert.strictEqual(result.aggregate.data.artifacts[0].id, 'art_img_1');
   assert.strictEqual(result.aggregate.agentStreamSeq, 2);
+  assert.deepStrictEqual(result.aggregate.resourceRequest, { id: 'resource-req-1', resourceIds: ['img_current_1'] });
+  assert.ok(!JSON.stringify(result.aggregate).includes('base64'));
+
+  record = { aggregate: result.aggregate };
+  result = jobEventAggregate.applyEvent(record, {
+    agentStream: 1,
+    agentStreamSeq: 3,
+    status: 'running',
+    resourceRequest: null,
+  });
+  assert.strictEqual(result.aggregate.resourceRequest, null, 'clearing a completed resource request must survive aggregation');
 
   record = { aggregate: result.aggregate };
   result = jobEventAggregate.applyEvent(record, {
@@ -135,11 +147,13 @@ function testAgentFramesMergeTraceArtifactsAndRejectStaleSequence() {
     status: 'running',
     z: 1,
     d: 'stale',
+    resourceRequest: { id: 'resource-req-stale', resourceIds: ['img_stale'] },
   });
   assert.strictEqual(result.changed, false);
   assert.strictEqual(result.aggregate.data.choices[0].message.content, 'ab', 'stale Agent frames must not overwrite newer state');
   assert.strictEqual(result.aggregate.agentTrace.progressText, 'working');
   assert.strictEqual(result.aggregate.data.artifacts[0].id, 'art_img_1');
+  assert.strictEqual(result.aggregate.resourceRequest, null, 'stale Agent frames must not resurrect an old resource request');
 }
 
 async function testAgentStreamStopsPollingAndResumesAfterStreamEnds() {

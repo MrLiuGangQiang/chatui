@@ -92,6 +92,7 @@
   const AGENT_STAGE_KEYS = Object.freeze(Object.keys(AGENT_STAGES));
   const AGENT_TOOL_NAMES = Object.freeze({
     mcpSelectServer: 'mcp_select_server',
+    resourceRead: 'resource_read',
     imageGenerate: 'image_generate',
     imageEdit: 'image_edit',
     webSearch: 'search_web',
@@ -465,6 +466,29 @@
         item.referenceId = resource.referenceId;
       }
     }
+    if (resource.deferred !== undefined && typeof resource.deferred !== 'boolean') return null;
+    const deferred = resource.deferred === true;
+    if (deferred) item.deferred = true;
+    if (resource.bytes !== undefined && resource.bytes !== null) {
+      if (!Number.isSafeInteger(resource.bytes) || resource.bytes <= 0 || resource.bytes > 128 * 1024 * 1024) return null;
+      item.bytes = resource.bytes;
+    }
+    if (resource.textChars !== undefined && resource.textChars !== null) {
+      if (!Number.isSafeInteger(resource.textChars) || resource.textChars <= 0 || resource.textChars > 100000000) return null;
+      item.textChars = resource.textChars;
+    }
+    for (const key of ['textTruncated', 'textUnavailable']) {
+      if (resource[key] === undefined || resource[key] === null) continue;
+      if (typeof resource[key] !== 'boolean') return null;
+      if (resource[key]) item[key] = true;
+    }
+    if (resource.anchor !== undefined && resource.anchor !== null) {
+      const anchor = resource.anchor;
+      if (!isPlainObject(anchor)
+        || !Number.isSafeInteger(anchor.messageIndex) || anchor.messageIndex < 0 || anchor.messageIndex > 100000
+        || !Number.isSafeInteger(anchor.itemIndex) || anchor.itemIndex <= 0 || anchor.itemIndex > 100000) return null;
+      item.anchor = { messageIndex: anchor.messageIndex, itemIndex: anchor.itemIndex };
+    }
     const dataValues = [];
     for (const key of ['data', 'dataUrl', 'fileData']) {
       if (resource[key] === undefined || resource[key] === null) continue;
@@ -478,7 +502,8 @@
     const text = typeof resource.text === 'string' && resource.text.trim() ? resource.text : '';
     if (data) item.data = data;
     if (text) item.text = text;
-    if (!item.data && !item.text) return null;
+    if (deferred && (item.data || item.text)) return null;
+    if (!deferred && !item.data && !item.text) return null;
     for (const key of ['width', 'height']) {
       if (resource[key] === undefined || resource[key] === null) continue;
       if (typeof resource[key] !== 'number' || !Number.isInteger(resource[key])
@@ -813,6 +838,7 @@
     webSearchProviderTools,
     webSearchProviderToolCandidates,
     normalizeReasoningOptions,
+    normalizeResource,
     normalizeAgentRunRequest,
     assertAgentRunRequest,
     makeAgentEvent,

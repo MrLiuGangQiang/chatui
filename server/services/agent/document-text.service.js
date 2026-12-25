@@ -203,33 +203,33 @@ function extractTextFileFromData(data) {
   return extractTextFileFromDataDetailed(data).text;
 }
 
+async function prepareAgentResourceForModel(resource) {
+  if (!resource || resource.type !== 'file' || !resource.data) return resource;
+  const existingText = typeof resource.text === 'string' ? resource.text.trim() : '';
+  let extracted = textMetadata('', MAX_TEXT_FILE_CHARS);
+  if (isDocxResource(resource)) extracted = await extractDocxTextFromDataUrlDetailed(resource.data);
+  else if (isTextFileResource(resource)) extracted = extractTextFileFromDataDetailed(resource.data);
+  const { data: _data, deferred: _deferred, ...withoutData } = resource;
+  if (!extracted.text && !existingText) return { ...withoutData, data: resource.data, textUnavailable: true };
+  return {
+    ...withoutData,
+    text: extracted.text || resource.text,
+    ...(extracted.text ? {
+      textMeta: {
+        totalChars: extracted.totalChars,
+        keptChars: extracted.keptChars,
+        truncated: extracted.truncated,
+      },
+    } : {}),
+  };
+}
+
 async function prepareAgentRequestForModel(request = {}) {
   const resources = Array.isArray(request?.resources) ? request.resources : [];
   const hasConvertibleFile = resources.some(resource => resource?.type === 'file' && resource.data
     && (isDocxResource(resource) || isTextFileResource(resource)));
   if (!hasConvertibleFile) return request;
-  const prepared = await Promise.all(resources.map(async resource => {
-    if (!resource || resource.type !== 'file' || !resource.data) return resource;
-    const existingText = typeof resource.text === 'string' ? resource.text.trim() : '';
-    let extracted = textMetadata('', MAX_TEXT_FILE_CHARS);
-    if (isDocxResource(resource)) extracted = await extractDocxTextFromDataUrlDetailed(resource.data);
-    else if (isTextFileResource(resource)) extracted = extractTextFileFromDataDetailed(resource.data);
-    if (!extracted.text && !existingText) {
-      return { ...resource, textUnavailable: true };
-    }
-    const { data: _data, ...withoutData } = resource;
-    return {
-      ...withoutData,
-      text: extracted.text || resource.text,
-      ...(extracted.text ? {
-        textMeta: {
-          totalChars: extracted.totalChars,
-          keptChars: extracted.keptChars,
-          truncated: extracted.truncated,
-        },
-      } : {}),
-    };
-  }));
+  const prepared = await Promise.all(resources.map(prepareAgentResourceForModel));
   if (prepared.every((resource, index) => resource === resources[index])) return request;
   return { ...request, resources: prepared };
 }
@@ -252,5 +252,6 @@ module.exports = {
   extractDocxTextFromDataUrlDetailed,
   extractTextFileFromData,
   extractTextFileFromDataDetailed,
+  prepareAgentResourceForModel,
   prepareAgentRequestForModel,
 };

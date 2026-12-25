@@ -42,6 +42,18 @@
     'image/heic',
     'image/heif',
   ]);
+  const IMAGE_MIME_BY_EXTENSION = Object.freeze({
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    bmp: 'image/bmp',
+    svg: 'image/svg+xml',
+    avif: 'image/avif',
+    heic: 'image/heic',
+    heif: 'image/heif',
+  });
 
   function normalizeImageMime(value = '') {
     const mime = String(value || '').split(';')[0].trim().toLowerCase().replace(/^image\/jpg$/, 'image/jpeg');
@@ -393,7 +405,7 @@
   }
 
   function normalizedMime(item = {}, type = 'file') {
-    const declared = text(item?.type || item?.mime || item?.file?.type);
+    const declared = text(item?.type || item?.mime || item?.file?.type).split(';')[0].trim().toLowerCase();
     if (type === 'image') return imageMime(item);
     return declared || 'application/octet-stream';
   }
@@ -412,15 +424,6 @@
     }
     used.add(id);
     return id;
-  }
-
-  function resourceFingerprint(resource = {}) {
-    const data = String(resource.data || '');
-    if (data) {
-      return `${resource.type}:${resource.mime}:${data.length}:${data.slice(0, 96)}:${data.slice(-96)}`;
-    }
-    const content = String(resource.text || '');
-    return `${resource.type}:${resource.name}:${resource.mime}:${content.length}:${content.slice(0, 96)}`;
   }
 
   function mergeAttachmentLists(left = [], right = []) {
@@ -529,50 +532,354 @@
     return null;
   }
 
-  async function prepareAttachmentList(list, source, options, deps, usedIds, notes, anchors = null) {
-    const sourceList = Array.isArray(list) ? list : [];
-    if (!sourceList.length) return [];
-    const tagged = sourceList.map(item => ({ ...(item && typeof item === 'object' ? item : {}), __chatuiAgentSource: source }));
-    let prepared = tagged;
-    if (typeof deps.prepareChatAttachments === 'function' && source !== 'context' && source !== 'history') {
-      prepared = await deps.prepareChatAttachments(tagged, {
-        config: options.config,
-        signal: options.signal,
-        sessionId: options.sessionId,
-      });
-    }
-    if (!Array.isArray(prepared) || prepared.length !== tagged.length) {
-      const error = new Error('附件准备结果不完整，请重新选择附件后再试');
-      error.code = 'AGENT_ATTACHMENT_PREPARE_FAILED';
-      throw error;
-    }
-    const preparedList = prepared;
-    const resources = [];
-    for (let index = 0; index < preparedList.length; index += 1) {
-      const original = tagged[index] || {};
-      const item = { ...original, ...(preparedList[index] || {}) };
-      if (item.sourceIndex === undefined && original.sourceIndex !== undefined) item.sourceIndex = original.sourceIndex;
-      if (item.referenceId === undefined && original.referenceId !== undefined) item.referenceId = original.referenceId;
-      const actualSource = ['current', 'quoted', 'history', 'context'].includes(item.__chatuiAgentSource)
-        ? item.__chatuiAgentSource
-        : source;
-      try {
-        const resource = await materializeAttachment(item, actualSource, index + 1, options, deps, usedIds, notes);
-        if (resource) {
-          resources.push(resource);
-          const historyMessageIndex = parseIndex(original.__chatuiHistoryMessageIndex);
-          if (actualSource === 'history' && anchors && historyMessageIndex !== null) {
-            anchors.push({ resourceId: resource.id, sourceMessageIndex: historyMessageIndex });
-          }
-        }
-      } catch (error) {
-        if (actualSource === 'history' || actualSource === 'context') continue;
-        throw error;
-      }
-    }
-    return resources;
+  function fileExtension(name = '') {
+    const match = /\.([A-Za-z0-9]+)$/.exec(String(name || '').trim());
+    return match ? match[1].toLowerCase() : '';
   }
 
+  function dataUrlDeclaredMime(value = '') {
+    const prefix = String(value || '').slice(0, 160);
+    const match = /^data:([^;,]+)/i.exec(prefix);
+    return match ? match[1].trim().toLowerCase() : '';
+  }
+
+  function metadataImageMime(item = {}) {
+    const declared = normalizeImageMime(String(item.type || item.mime || item.file?.type || '').split(';')[0]);
+    if (declared) return declared;
+    const dataMime = normalizeImageMime(dataUrlDeclaredMime(item.dataUrl || item.src || item.previewSrc || ''));
+    if (dataMime) return dataMime;
+    const extension = fileExtension(item.name || item.filename || item.file?.name || '');
+    return IMAGE_MIME_BY_EXTENSION[extension] || '';
+  }
+
+  function metadataByteSize(item = {}) {
+    for (const candidate of [item.size, item.bytes, item.file?.size, item.blob?.size]) {
+      const size = Number(candidate);
+      if (Number.isFinite(size) && size > 0) return Math.round(size);
+    }
+    for (const candidate of [item.dataUrl, item.data_url, item.fileData, item.file_data, item.data]) {
+      const raw = String(candidate || '');
+      if (!/^data:/i.test(raw)) continue;
+      const comma = raw.indexOf(',');
+      if (comma < 0) continue;
+      const metadata = raw.slice(5, Math.min(comma, 160));
+      if (!/;base64(?:;|$)/i.test(metadata)) continue;
+      const length = raw.length - comma - 1;
+      const padding = raw.endsWith('==') ? 2 : raw.endsWith('=') ? 1 : 0;
+      const size = Math.floor(length * 3 / 4) - padding;
+      if (size > 0) return size;
+    }
+    const text = typeof item.text === 'string' ? item.text : '';
+    return text.length ? contract.utf8ByteLength(text) : 0;
+  }
+
+  function metadataDimensions(item = {}) {
+    const width = Number(item.width || item.originalWidth || item.previewWidth || item.preview_width || 0);
+    const height = Number(item.height || item.originalHeight || item.previewHeight || item.preview_height || 0);
+    return width > 0 && width <= 100000 && height > 0 && height <= 100000
+      ? { width: Math.floor(width), height: Math.floor(height) }
+      : { width: 0, height: 0 };
+  }
+
+  function durableAttachmentRef(item = {}) {
+    for (const candidate of [item.persistedSrc, item.persisted_src, item.previewSrc, item.preview_src, item.src, item.url]) {
+      const value = text(candidate);
+      if (value && !/^(?:data:|blob:)/i.test(value)) return value;
+    }
+    return '';
+  }
+
+  function attachmentHasContent(item = {}) {
+    return Boolean(
+      item && typeof item === 'object' && (
+        item.file || item.blob
+        || item.data || item.dataUrl || item.data_url || item.fileData || item.file_data
+        || item.src || item.persistedSrc || item.persisted_src || item.previewSrc || item.preview_src
+        || (typeof item.text === 'string' && item.text.trim())
+      )
+    );
+  }
+
+  function attachmentDedupeKey(item = {}, type = 'file') {
+    const id = text(item.attachmentId || item.attachment_id || item.imageId || item.image_id || item.id);
+    if (id) return `id:${type}:${id}`;
+    const durable = durableAttachmentRef(item);
+    if (durable) return `ref:${type}:${durable}`;
+    const data = String(item.dataUrl || item.data_url || item.fileData || item.file_data || item.data || '');
+    if (data) return `data:${type}:${data.length}:${data.slice(0, 72)}:${data.slice(-72)}`;
+    const name = attachmentName(item, type, 1);
+    return `meta:${type}:${name}:${metadataByteSize(item)}:${metadataImageMime(item) || normalizedMime(item, type)}`;
+  }
+
+  function sameAttachmentRecord(left = {}, right = {}, type = 'file') {
+    if (!left || !right) return false;
+    const leftIds = [left.attachmentId, left.attachment_id, left.imageId, left.image_id, left.id].map(text).filter(Boolean);
+    const rightIds = [right.attachmentId, right.attachment_id, right.imageId, right.image_id, right.id].map(text).filter(Boolean);
+    if (leftIds.some(id => rightIds.includes(id))) return true;
+    const leftRef = durableAttachmentRef(left);
+    const rightRef = durableAttachmentRef(right);
+    if (leftRef && rightRef && leftRef === rightRef) return true;
+    const leftData = String(left.dataUrl || left.fileData || left.data || '');
+    const rightData = String(right.dataUrl || right.fileData || right.data || '');
+    if (leftData && rightData && leftData.length === rightData.length
+      && leftData.slice(0, 72) === rightData.slice(0, 72)
+      && leftData.slice(-72) === rightData.slice(-72)) return true;
+    const leftName = attachmentName(left, type, 1);
+    const rightName = attachmentName(right, type, 1);
+    return leftName === rightName && metadataByteSize(left) === metadataByteSize(right)
+      && (metadataImageMime(left) || normalizedMime(left, type)) === (metadataImageMime(right) || normalizedMime(right, type));
+  }
+
+  function findSessionMessageIndex(messages = [], message = null) {
+    if (!message || typeof message !== 'object') return -1;
+    const list = Array.isArray(messages) ? messages : [];
+    const directIndex = list.indexOf(message);
+    if (directIndex >= 0) return directIndex;
+    const declaredIndex = parseIndex(message.messageIndex ?? message.message_index);
+    if (declaredIndex !== null && declaredIndex < list.length && list[declaredIndex]) return declaredIndex;
+    const ids = [message.id, message.messageId, message.message_id, message.submissionId, message.submission_id].map(text).filter(Boolean);
+    if (!ids.length) return -1;
+    return list.findIndex(candidate => candidate && [candidate.id, candidate.messageId, candidate.message_id, candidate.submissionId, candidate.submission_id]
+      .map(text).some(id => id && ids.includes(id)));
+  }
+
+  function locateAttachmentContextHint(item, source, type, options = {}, session = null) {
+    if (!['current', 'quoted', 'context'].includes(source)) return null;
+    const messages = Array.isArray(session?.messages)
+      ? session.messages
+      : (Array.isArray(options.state?.messages) ? options.state.messages : []);
+    let messageIndex = null;
+    if (source === 'current') messageIndex = parseIndex(options.currentUserMessageIndex);
+    else if (source === 'quoted') messageIndex = findSessionMessageIndex(messages, options.quotedMessage);
+    else if (source === 'context') messageIndex = parseIndex(options.contextMessageIndex);
+    if (messageIndex === null || messageIndex < 0) return null;
+    const message = messages[messageIndex];
+    if (!message) return null;
+    const contexts = type === 'image'
+      ? [['imageContext', message.imageContext], ['attachmentContext', message.attachmentContext]]
+      : [['attachmentContext', message.attachmentContext]];
+    for (const [slot, rawContext] of contexts) {
+      const context = parseHistoryContext(rawContext);
+      const attachments = Array.isArray(context?.attachments) ? context.attachments : [];
+      for (let itemIndex = 0; itemIndex < attachments.length; itemIndex += 1) {
+        const candidate = attachments[itemIndex];
+        const candidateType = isImageAttachment(candidate) ? 'image' : 'file';
+        if (candidateType === type && sameAttachmentRecord(item, candidate, type)) {
+          return {
+            restoreKind: slot === 'imageContext' ? 'imageContext' : 'attachmentContext',
+            context,
+            contextMessageIndex: messageIndex,
+            contextItemIndex: itemIndex,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  function hintAttachmentRef(item = {}, resource = {}) {
+    const durable = durableAttachmentRef(item);
+    const attachmentId = text(item.attachmentId || item.attachment_id || item.id);
+    const referenceId = text(item.referenceId || item.reference_id);
+    const sourceIndex = Number(item.sourceIndex ?? item.source_index);
+    return {
+      name: resource.name || attachmentName(item, resource.type === 'image' ? 'image' : 'file', 1),
+      type: text(item.type || item.mime || item.file?.type) || resource.mime,
+      ...(attachmentId ? { id: attachmentId } : {}),
+      ...(metadataByteSize(item) ? { size: metadataByteSize(item) } : {}),
+      ...(durable ? { src: durable } : {}),
+      ...(Number.isSafeInteger(sourceIndex) && sourceIndex > 0 ? { sourceIndex } : {}),
+      ...(referenceId && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(referenceId) ? { referenceId } : {}),
+      ...(item.inputFile === true ? { inputFile: true } : {}),
+    };
+  }
+
+  function createDeferredResourceLoader({
+    item,
+    source,
+    index,
+    options,
+    deps,
+    restoreKind = 'direct',
+    context = null,
+  }) {
+    let cached = null;
+    return async () => {
+      if (cached) return { ...cached };
+      let current = { ...(item && typeof item === 'object' ? item : {}) };
+      if (restoreKind === 'imageContext' || restoreKind === 'quotedImageContext') {
+        if (typeof deps.restoreImageAttachmentsFromContext !== 'function') {
+          throw new Error('图片缓存读取服务不可用');
+        }
+        const sourceContext = context && typeof context === 'object' ? context : {};
+        const restored = await deps.restoreImageAttachmentsFromContext({
+          ...sourceContext,
+          attachments: [item],
+          masks: [],
+        });
+        if (!Array.isArray(restored) || !restored[0]) throw new Error(`${current.name || '图片'}内容不可用`);
+        current = { ...current, ...restored[0] };
+      } else if (restoreKind === 'attachmentContext') {
+        const inlineText = typeof current.text === 'string' ? current.text.trim() : '';
+        const needsRestore = !inlineText || current.inputFile === true || current.input_file === true || !!current.file;
+        if (needsRestore) {
+          const restore = deps.restoreUserAttachmentsFromContext || root?.restoreUserAttachmentsFromContext;
+          if (typeof restore !== 'function') throw new Error('附件缓存读取服务不可用');
+          const restored = await restore({ attachments: [item] });
+          if (!Array.isArray(restored) || !restored[0]) throw new Error(`${current.name || '附件'}内容不可用`);
+          current = { ...current, ...restored[0] };
+        }
+      }
+      const type = isImageAttachment(current) ? 'image' : 'file';
+      const hasInlineText = typeof current.text === 'string' && Boolean(current.text.trim());
+      const hasBinarySource = Boolean(current.file || current.blob)
+        || /^data:/i.test(String(current.fileData || current.file_data || current.dataUrl || current.data_url || current.data || ''));
+      const shouldPrepare = typeof deps.prepareChatAttachments === 'function' && (
+        source === 'current'
+        || source === 'quoted'
+        || (type === 'file' && (!hasInlineText || hasBinarySource || current.inputFile === true || current.input_file === true))
+      );
+      if (shouldPrepare) {
+        try {
+          const prepared = await deps.prepareChatAttachments(
+            [{ ...current, __chatuiAgentSource: source }],
+            { config: options.config, signal: options.signal, sessionId: options.sessionId },
+          );
+          if (!Array.isArray(prepared) || prepared.length !== 1) {
+            throw new Error('附件准备结果不完整');
+          }
+          current = { ...current, ...(prepared[0] || {}) };
+        } catch (error) {
+          if (!(type === 'file' && hasInlineText && !hasBinarySource && !current.file)) throw error;
+        }
+      }
+      const notes = [];
+      const full = await materializeAttachment(current, source, index, options, deps, new Set(), notes);
+      if (!full || (!full.data && !full.text)) {
+        throw new Error(notes[0] || `${current.name || '附件'}内容不可用`);
+      }
+      cached = full.data
+        ? {
+            data: full.data,
+            ...(full.mime ? { mime: full.mime } : {}),
+            ...(full.width ? { width: full.width } : {}),
+            ...(full.height ? { height: full.height } : {}),
+          }
+        : {
+            text: full.text,
+            ...(full.mime ? { mime: full.mime } : {}),
+          };
+      return { ...cached };
+    };
+  }
+
+  function createDeferredResourceEntry(
+    item,
+    source,
+    index,
+    options,
+    deps,
+    usedIds,
+    notes,
+    contextInfo = {},
+  ) {
+    if (!item || typeof item !== 'object') return null;
+    const type = isImageAttachment(item) ? 'image' : 'file';
+    const name = attachmentName(item, type, index);
+    const contextual = source === 'history' || source === 'context';
+    if (!attachmentHasContent(item)) {
+      if (item.unsupportedReason) notes.push(`${name}：${String(item.unsupportedReason).slice(0, 240)}`);
+      if (type === 'image' && !contextual) {
+        const error = new Error(item.unsupportedReason || '图片未成功读取，无法发送给模型，请重新上传图片后再试');
+        error.code = 'AGENT_IMAGE_RESOURCE_INVALID';
+        throw error;
+      }
+      return null;
+    }
+    let mime = '';
+    if (type === 'image') {
+      mime = metadataImageMime(item);
+      if (!mime) {
+        if (contextual) {
+          notes.push(`${name}：图片格式无法识别`);
+          return null;
+        }
+        const error = new Error('图片格式无法识别，请重新上传支持的图片后再试');
+        error.code = 'AGENT_IMAGE_RESOURCE_INVALID';
+        throw error;
+      }
+    } else {
+      mime = normalizedMime(item, 'file');
+    }
+    const session = options.session || (options.state?.sessions || []).find(sessionItem => sessionItem?.id === options.sessionId) || {};
+    const directHint = text(contextInfo.restoreKind || item.__chatuiRestoreKind)
+      ? null
+      : locateAttachmentContextHint(item, source, type, options, session);
+    const restoreKind = text(contextInfo.restoreKind || item.__chatuiRestoreKind)
+      || directHint?.restoreKind
+      || 'direct';
+    const context = contextInfo.context
+      || item.__chatuiRestoreContext
+      || directHint?.context
+      || null;
+    const contextMessageIndex = parseIndex(
+      contextInfo.contextMessageIndex
+      ?? item.__chatuiContextMessageIndex
+      ?? directHint?.contextMessageIndex,
+    );
+    const contextItemIndex = parseIndex(
+      contextInfo.contextItemIndex
+      ?? item.__chatuiContextItemIndex
+      ?? directHint?.contextItemIndex,
+    );
+    const historyAnchorIndex = parseIndex(contextInfo.anchorMessageIndex ?? item.__chatuiHistoryMessageIndex);
+    const bytes = metadataByteSize(item);
+    const textChars = type === 'file' && typeof item.text === 'string' && item.text.trim() ? item.text.length : 0;
+    const dimensions = metadataDimensions(item);
+    const sourceIndex = Number(item.sourceIndex ?? item.source_index);
+    const referenceId = text(item.referenceId || item.reference_id);
+    const id = resourceId(`${type === 'image' ? 'img' : 'file'}-${source}`, index, name, usedIds);
+    const resource = {
+      id,
+      type,
+      name,
+      mime,
+      source,
+      ...(Number.isSafeInteger(sourceIndex) && sourceIndex > 0 ? { sourceIndex } : {}),
+      ...(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(referenceId) ? { referenceId } : {}),
+      deferred: true,
+      ...(bytes > 0 && bytes <= 128 * 1024 * 1024 ? { bytes } : {}),
+      ...(textChars > 0 && textChars <= 100000000 ? { textChars } : {}),
+      ...(item.textTruncated === true ? { textTruncated: true } : {}),
+      ...(dimensions.width ? { width: dimensions.width } : {}),
+      ...(dimensions.height ? { height: dimensions.height } : {}),
+    };
+    const hint = {
+      id: resource.id,
+      source,
+      restore: restoreKind,
+      name,
+      mime,
+      ...(contextMessageIndex !== null ? { contextMessageIndex } : {}),
+      ...(contextItemIndex !== null ? { itemIndex: contextItemIndex } : {}),
+      ...(historyAnchorIndex !== null ? { messageIndex: historyAnchorIndex } : {}),
+      ref: hintAttachmentRef(item, resource),
+    };
+    return {
+      resource,
+      hint,
+      dedupeKey: attachmentDedupeKey(item, type),
+      loader: createDeferredResourceLoader({
+        item,
+        source,
+        index,
+        options,
+        deps,
+        restoreKind,
+        context,
+      }),
+    };
+  }
   function parseHistoryContext(value) {
     if (!value) return null;
     if (typeof value === 'object') return value;
@@ -672,13 +979,12 @@
     const cutoff = resolveHistoryCutoff(sourceMessages, options);
     const candidates = [];
     const seen = new Set();
-    const imageKey = item => text(item.attachmentId || item.attachment_id || item.imageId || item.image_id || item.id)
-      || `${text(item.name || item.filename || item.file?.name)}:${String(item.src || item.dataUrl || item.previewSrc || '').slice(-160)}`;
     const pushCandidate = (item, messageIndex, extra = {}) => {
       if (!item || typeof item !== 'object') return false;
       const index = parseIndex(messageIndex);
       if (index === null || index >= cutoff) return false;
-      const key = imageKey(item);
+      const type = isImageAttachment(item) ? 'image' : 'file';
+      const key = attachmentDedupeKey(item, type);
       if (key && seen.has(key)) return false;
       if (key) seen.add(key);
       candidates.push({ ...item, ...extra, __chatuiHistoryMessageIndex: index });
@@ -691,38 +997,30 @@
         && parseHistoryContext(message?.imageContext)?.attachments?.length);
     const minImageIndex = Math.max(0, cutoff - MAX_HISTORY_IMAGE_LOOKBACK);
     let imageCount = 0;
-    const addImageGroup = (items, role, knownMessageIndex, context = {}) => {
-      const entries = (Array.isArray(items) ? items : []).filter(item => item && isImageAttachment(item));
+    const addImageGroup = (items, role, knownMessageIndex, context = null, contextMessageIndex = null) => {
+      const entries = (Array.isArray(items) ? items : [])
+        .map((item, itemIndex) => ({ item, itemIndex }))
+        .filter(entry => entry.item && typeof entry.item === 'object' && isImageAttachment(entry.item));
       if (!entries.length) return;
       const anchor = role === 'user'
         ? (knownMessageIndex >= 0 ? knownMessageIndex : findLastMessageIndex(sourceMessages, cutoff, 'user'))
         : findUserMessageForImageMessage(sourceMessages, cutoff, knownMessageIndex);
       if (anchor < 0 || anchor < minImageIndex) return;
-      const groupReferenceId = text(context.referenceId || context.selectedReferenceId);
-      for (let position = 0; position < entries.length && imageCount < MAX_HISTORY_IMAGE_RESOURCES; position += 1) {
-        const item = entries[position];
+      const groupReferenceId = text(context?.referenceId || context?.selectedReferenceId);
+      for (const { item, itemIndex } of entries) {
+        if (imageCount >= MAX_HISTORY_IMAGE_RESOURCES) break;
         const sourceIndex = Number(item.sourceIndex ?? item.source_index);
         const referenceId = text(item.referenceId || item.reference_id || groupReferenceId);
-        if (pushCandidate(item, anchor, {
+        const added = pushCandidate(item, anchor, {
           ...(Number.isSafeInteger(sourceIndex) && sourceIndex > 0 ? { sourceIndex } : {}),
           ...(referenceId && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(referenceId) ? { referenceId } : {}),
-        })) {
-          imageCount += 1;
-        }
+          __chatuiRestoreKind: context ? 'imageContext' : 'direct',
+          ...(context ? { __chatuiRestoreContext: context } : {}),
+          ...(parseIndex(contextMessageIndex) !== null ? { __chatuiContextMessageIndex: parseIndex(contextMessageIndex) } : {}),
+          __chatuiContextItemIndex: itemIndex,
+        });
+        if (added) imageCount += 1;
       }
-    };
-    const restoreContextImages = async context => {
-      if (!context?.attachments?.length) return [];
-      if (typeof deps.restoreImageAttachmentsFromContext === 'function') {
-        try {
-          const restored = await deps.restoreImageAttachmentsFromContext(context);
-          if (Array.isArray(restored) && restored.length) return restored;
-        } catch (error) {
-          notes.push(`历史图片上下文读取失败：${String(error?.message || '浏览器存储不可用').slice(0, 160)}`);
-          return [];
-        }
-      }
-      return context.attachments;
     };
 
     let generatedContext = null;
@@ -736,27 +1034,45 @@
       if (generatedContext && uploadedContext) break;
     }
     if (generatedContext) {
-      addImageGroup(await restoreContextImages(generatedContext.context), 'assistant', generatedContext.index, generatedContext.context);
-    } else if (!hasPersistedGeneratedImageMessages && typeof deps.getPreviousImageAttachments === 'function') {
-      try {
-        const previous = await deps.getPreviousImageAttachments(sessionId);
-        addImageGroup(previous, 'assistant', -1, {});
-      } catch (error) {
-        notes.push(`最近生成图片上下文读取失败：${String(error?.message || '浏览器存储不可用').slice(0, 160)}`);
+      addImageGroup(
+        generatedContext.context.attachments,
+        'assistant',
+        generatedContext.index,
+        generatedContext.context,
+        generatedContext.index,
+      );
+    } else if (!hasPersistedGeneratedImageMessages) {
+      const previous = session.lastGeneratedImage
+        || (sessionId === state.activeSessionId ? state.lastGeneratedImage : null);
+      const previousImages = Array.isArray(previous?.images)
+        ? previous.images
+        : (previous?.src ? [{ src: previous.src, filename: previous.filename || 'previous-image.png' }] : []);
+      if (previousImages.length) {
+        const items = previousImages.map((item, index) => ({
+          ...item,
+          name: item.filename || item.name || `previous-image-${index + 1}`,
+          type: item.type || item.mime || metadataImageMime(item) || 'image/png',
+          sourceIndex: Number(item.sourceIndex) || index + 1,
+          referenceId: item.referenceId || previous.referenceId || '',
+        }));
+        addImageGroup(items, 'assistant', -1, null, null);
       }
     }
     if (uploadedContext) {
-      addImageGroup(await restoreContextImages(uploadedContext.context), 'user', uploadedContext.index, uploadedContext.context);
+      addImageGroup(
+        uploadedContext.context.attachments,
+        'user',
+        uploadedContext.index,
+        uploadedContext.context,
+        uploadedContext.index,
+      );
     } else if (typeof deps.getLatestUploadedImageContext === 'function') {
       try {
-        const context = deps.getLatestUploadedImageContext(sessionId);
+        const context = parseHistoryContext(deps.getLatestUploadedImageContext(sessionId));
         if (context?.attachments?.length) {
           const anchor = findImageContextMessageIndex(sourceMessages, cutoff, context, session);
           if (anchor >= minImageIndex && anchor < cutoff) {
-            const restored = typeof deps.restoreImageAttachmentsFromContext === 'function'
-              ? await deps.restoreImageAttachmentsFromContext(context)
-              : context.attachments;
-            addImageGroup(restored, 'user', anchor, context);
+            addImageGroup(context.attachments, 'user', anchor, context, null);
           }
         }
       } catch (error) {
@@ -765,77 +1081,132 @@
     }
 
     const restoreUserAttachments = deps.restoreUserAttachmentsFromContext || root?.restoreUserAttachmentsFromContext;
-    if (typeof restoreUserAttachments === 'function' && typeof deps.prepareChatAttachments === 'function') {
-      const minFileIndex = Math.max(0, cutoff - MAX_HISTORY_FILE_LOOKBACK);
-      let fileCount = 0;
-      for (let index = cutoff - 1; index >= minFileIndex && fileCount < MAX_HISTORY_FILE_RESOURCES; index -= 1) {
-        const message = sourceMessages[index];
-        if (!message || message.role !== 'user' || !message.attachmentContext) continue;
-        const context = parseHistoryContext(message.attachmentContext);
-        const entries = Array.isArray(context?.attachments) ? context.attachments : [];
-        if (!entries.some(item => item && !isImageAttachment(item))) continue;
-        let restored = [];
-        try {
-          restored = await restoreUserAttachments(context);
-        } catch (error) {
-          notes.push(`历史文件上下文读取失败：${String(error?.message || '浏览器存储不可用').slice(0, 160)}`);
-          continue;
-        }
-        const files = (Array.isArray(restored) ? restored : []).filter(item => item && !isImageAttachment(item));
-        if (!files.length) continue;
-        let prepared = [];
-        try {
-          prepared = await deps.prepareChatAttachments(files, {
-            config: options.config,
-            signal: options.signal,
-            sessionId,
-          });
-        } catch (error) {
-          notes.push(`历史文件准备失败：${String(error?.message || '历史附件不可用').slice(0, 160)}`);
-          continue;
-        }
-        for (const item of (Array.isArray(prepared) ? prepared : [])) {
-          if (fileCount >= MAX_HISTORY_FILE_RESOURCES) break;
-          if (pushCandidate(item, index)) fileCount += 1;
-        }
+    const minFileIndex = Math.max(0, cutoff - MAX_HISTORY_FILE_LOOKBACK);
+    let fileCount = 0;
+    for (let index = cutoff - 1; index >= minFileIndex && fileCount < MAX_HISTORY_FILE_RESOURCES; index -= 1) {
+      const message = sourceMessages[index];
+      if (!message || message.role !== 'user' || !message.attachmentContext) continue;
+      const context = parseHistoryContext(message.attachmentContext);
+      const attachments = Array.isArray(context?.attachments) ? context.attachments : [];
+      for (let itemIndex = 0; itemIndex < attachments.length && fileCount < MAX_HISTORY_FILE_RESOURCES; itemIndex += 1) {
+        const item = attachments[itemIndex];
+        if (!item || typeof item !== 'object' || isImageAttachment(item)) continue;
+        if (!attachmentHasContent(item) && typeof restoreUserAttachments !== 'function') continue;
+        const added = pushCandidate(item, index, {
+          __chatuiRestoreKind: 'attachmentContext',
+          __chatuiRestoreContext: context,
+          __chatuiContextMessageIndex: index,
+          __chatuiContextItemIndex: itemIndex,
+        });
+        if (added) fileCount += 1;
       }
     }
     return candidates;
   }
 
-  async function buildAgentResources(options = {}, deps = {}) {
-    const usedIds = new Set();
-    const seenFingerprints = new Set();
-    const notes = [];
-    const resources = [];
-    const historyAnchors = [];
-    const pushUnique = resource => {
-      if (!resource) return false;
-      const key = resourceFingerprint(resource);
-      if (seenFingerprints.has(key)) return false;
-      seenFingerprints.add(key);
-      resources.push(resource);
+  function collectQuotedResourceCandidates(options = {}, session = {}) {
+    const result = [];
+    const seen = new Set();
+    const messages = Array.isArray(session.messages)
+      ? session.messages
+      : (Array.isArray(options.state?.messages) ? options.state.messages : []);
+    const quotedMessage = options.quotedMessage && typeof options.quotedMessage === 'object'
+      ? options.quotedMessage
+      : null;
+    const quotedIndex = findSessionMessageIndex(messages, quotedMessage);
+    const push = (item, info = {}) => {
+      if (!item || typeof item !== 'object') return false;
+      const type = isImageAttachment(item) ? 'image' : 'file';
+      const key = attachmentDedupeKey(item, type);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      result.push({
+        ...item,
+        ...(info.restoreKind ? { __chatuiRestoreKind: info.restoreKind } : {}),
+        ...(info.context ? { __chatuiRestoreContext: info.context } : {}),
+        ...(parseIndex(info.contextMessageIndex) !== null ? { __chatuiContextMessageIndex: parseIndex(info.contextMessageIndex) } : {}),
+        ...(parseIndex(info.contextItemIndex) !== null ? { __chatuiContextItemIndex: parseIndex(info.contextItemIndex) } : {}),
+      });
       return true;
     };
+    const addImageContext = (raw, restoreKind, contextMessageIndex = null) => {
+      const context = parseHistoryContext(raw);
+      const attachments = Array.isArray(context?.attachments) ? context.attachments : [];
+      for (let itemIndex = 0; itemIndex < attachments.length; itemIndex += 1) {
+        const item = attachments[itemIndex];
+        if (!item || typeof item !== 'object' || !isImageAttachment(item)) continue;
+        push(item, { restoreKind, context, contextMessageIndex, contextItemIndex: itemIndex });
+      }
+    };
 
-    const current = await prepareAttachmentList(
-      options.currentAttachments || options.attachments || [],
-      'current',
-      options,
-      deps,
-      usedIds,
-      notes,
-    );
-    current.forEach(pushUnique);
+    if (quotedMessage?.imageContext) {
+      addImageContext(quotedMessage.imageContext, 'imageContext', quotedIndex >= 0 ? quotedIndex : null);
+    }
+    if (options.quotedImageContext) {
+      addImageContext(options.quotedImageContext, 'quotedImageContext', null);
+    }
+    const attachmentContext = parseHistoryContext(quotedMessage?.attachmentContext);
+    const attachmentEntries = Array.isArray(attachmentContext?.attachments) ? attachmentContext.attachments : [];
+    for (let itemIndex = 0; itemIndex < attachmentEntries.length; itemIndex += 1) {
+      const item = attachmentEntries[itemIndex];
+      if (!item || typeof item !== 'object') continue;
+      push(item, {
+        restoreKind: 'attachmentContext',
+        context: attachmentContext,
+        contextMessageIndex: quotedIndex >= 0 ? quotedIndex : null,
+        contextItemIndex: itemIndex,
+      });
+    }
+    for (const item of mergeAttachmentLists(options.quotedAttachments || [], options.quotedImageAttachments || [])) {
+      push(item);
+    }
+    return result;
+  }
+
+  async function buildAgentResources(options = {}, deps = {}) {
+    const usedIds = new Set();
+    const seenKeys = new Set();
+    const notes = [];
+    const resources = [];
+    const loaders = new Map();
+    const hints = [];
+    const historyAnchors = [];
+    const pushEntry = entry => {
+      if (!entry) return false;
+      if (seenKeys.has(entry.dedupeKey)) return false;
+      seenKeys.add(entry.dedupeKey);
+      resources.push(entry.resource);
+      loaders.set(entry.resource.id, entry.loader);
+      hints.push(entry.hint);
+      return true;
+    };
+    const addList = (list, source) => {
+      const sourceList = Array.isArray(list) ? list : [];
+      for (let index = 0; index < sourceList.length; index += 1) {
+        const entry = createDeferredResourceEntry(
+          sourceList[index],
+          source,
+          index + 1,
+          options,
+          deps,
+          usedIds,
+          notes,
+        );
+        if (entry) pushEntry(entry);
+      }
+    };
+
+    const state = deps.state || options.state || {};
+    const session = (state.sessions || []).find(item => item?.id === options.sessionId) || options.session || {};
+
+    addList(options.currentAttachments || options.attachments || [], 'current');
     if (resources.length > MAX_AGENT_RESOURCES) {
       const error = new Error(`本轮附件过多，最多支持 ${MAX_AGENT_RESOURCES} 个资源，请减少附件后重试`);
       error.code = 'AGENT_RESOURCES_LIMIT';
       throw error;
     }
 
-    const quotedRaw = mergeAttachmentLists(options.quotedAttachments || [], options.quotedImageAttachments || []);
-    const quoted = await prepareAttachmentList(quotedRaw, 'quoted', options, deps, usedIds, notes);
-    quoted.forEach(pushUnique);
+    addList(collectQuotedResourceCandidates(options, session), 'quoted');
     if (resources.length > MAX_AGENT_RESOURCES) {
       const error = new Error(`本轮附件过多，最多支持 ${MAX_AGENT_RESOURCES} 个资源，请减少附件后重试`);
       error.code = 'AGENT_RESOURCES_LIMIT';
@@ -844,28 +1215,31 @@
 
     if (options.includeHistory !== false && resources.length < MAX_AGENT_RESOURCES) {
       const historyCandidates = await collectHistoryAttachments(options.sessionId, options, deps, notes);
-      const anchors = [];
-      const historyResources = await prepareAttachmentList(
-        historyCandidates,
-        'history',
-        options,
-        deps,
-        usedIds,
-        notes,
-        anchors,
-      );
-      for (const resource of historyResources) {
-        if (resources.length >= MAX_AGENT_RESOURCES) break;
-        pushUnique(resource);
-      }
-      const keptIds = new Set(resources.map(resource => resource.id));
-      for (const anchor of anchors) {
-        if (keptIds.has(anchor.resourceId)) historyAnchors.push(anchor);
+      for (let index = 0; index < historyCandidates.length && resources.length < MAX_AGENT_RESOURCES; index += 1) {
+        const entry = createDeferredResourceEntry(
+          historyCandidates[index],
+          'history',
+          index + 1,
+          options,
+          deps,
+          usedIds,
+          notes,
+        );
+        if (!entry || !pushEntry(entry)) continue;
+        const anchorIndex = parseIndex(entry.hint?.messageIndex);
+        if (anchorIndex !== null) {
+          historyAnchors.push({ resourceId: entry.resource.id, sourceMessageIndex: anchorIndex });
+        }
       }
     }
-    return { resources: resources.slice(0, MAX_AGENT_RESOURCES), attachmentNotes: notes.slice(0, 12), historyAnchors };
+    return {
+      resources: resources.slice(0, MAX_AGENT_RESOURCES),
+      attachmentNotes: notes.slice(0, 12),
+      historyAnchors,
+      loaders,
+      hints,
+    };
   }
-
   function extractMessageText(message = {}) {
     if (typeof message?.rawText === 'string' && message.rawText.trim()) return message.rawText.trim();
     const content = message?.content;
@@ -1196,7 +1570,18 @@
         throw error;
       }
     }
-    return { request: normalized, config, session, chatModel, agentModel, imageModel, resources: resources.resources, messages };
+    return {
+      request: normalized,
+      config,
+      session,
+      chatModel,
+      agentModel,
+      imageModel,
+      resources: resources.resources,
+      resourceLoaders: resources.loaders || new Map(),
+      resourceHints: Array.isArray(resources.hints) ? resources.hints : [],
+      messages,
+    };
   }
 
   function createTextScheduler(apply, options = {}) {
@@ -2097,6 +2482,7 @@
 
     function handleJobSnapshot(job, context) {
       if (!job || !context) return;
+      handleResourceRequest(job, context);
       const incomingSeq = Number.isSafeInteger(job.agentStreamSeq) ? job.agentStreamSeq : null;
       const previousSeq = Number.isSafeInteger(context.lastAgentStreamSeq) ? context.lastAgentStreamSeq : null;
       const incomingFrameSeq = Number.isSafeInteger(job.agentStreamFrameSeq) ? job.agentStreamFrameSeq : null;
@@ -2533,6 +2919,222 @@
       return { result, complete };
     }
 
+    function normalizeResourceHints(value) {
+      const hints = [];
+      for (const raw of Array.isArray(value) ? value : []) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const id = text(raw.id);
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id)) continue;
+        if (hints.some(hint => hint.id === id)) continue;
+        const source = ['current', 'quoted', 'history', 'context'].includes(text(raw.source))
+          ? text(raw.source)
+          : 'history';
+        const restore = text(raw.restore) || 'direct';
+        const contextMessageIndex = parseIndex(raw.contextMessageIndex);
+        const itemIndex = parseIndex(raw.itemIndex);
+        const messageIndex = parseIndex(raw.messageIndex);
+        const name = text(raw.name).slice(0, 240);
+        const mime = text(raw.mime).slice(0, 128);
+        const ref = raw.ref && typeof raw.ref === 'object' && !Array.isArray(raw.ref) ? {} : null;
+        if (ref) {
+          const refId = text(raw.ref.id);
+          const refName = text(raw.ref.name).slice(0, 240);
+          const refType = text(raw.ref.type).slice(0, 128);
+          const refSrc = text(raw.ref.src);
+          const refReferenceId = text(raw.ref.referenceId);
+          const size = Number(raw.ref.size);
+          const sourceIndex = Number(raw.ref.sourceIndex);
+          if (refId) ref.id = refId.slice(0, 160);
+          if (refName) ref.name = refName;
+          if (refType) ref.type = refType;
+          if (refSrc && !/^(?:data:|blob:)/i.test(refSrc)) ref.src = refSrc.slice(0, 2048);
+          if (refReferenceId && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(refReferenceId)) ref.referenceId = refReferenceId;
+          if (Number.isFinite(size) && size > 0) ref.size = Math.round(size);
+          if (Number.isSafeInteger(sourceIndex) && sourceIndex > 0) ref.sourceIndex = sourceIndex;
+          if (raw.ref.inputFile === true) ref.inputFile = true;
+        }
+        hints.push({
+          id,
+          source,
+          restore,
+          ...(contextMessageIndex !== null ? { contextMessageIndex } : {}),
+          ...(itemIndex !== null ? { itemIndex } : {}),
+          ...(messageIndex !== null ? { messageIndex } : {}),
+          ...(name ? { name } : {}),
+          ...(mime ? { mime } : {}),
+          ...(ref && Object.keys(ref).length ? { ref } : {}),
+        });
+        if (hints.length >= MAX_AGENT_RESOURCES) break;
+      }
+      return hints;
+    }
+
+    function createLoadersFromResourceHints(hints, { session = {}, signal = null, config = {}, sessionId = '' } = {}) {
+      const loaders = new Map();
+      const messages = Array.isArray(session?.messages)
+        ? session.messages
+        : (Array.isArray(state.messages) ? state.messages : []);
+      for (const hint of normalizeResourceHints(hints)) {
+        let restoreKind = hint.restore || 'direct';
+        let item = null;
+        let context = null;
+        const contextMessageIndex = parseIndex(hint.contextMessageIndex);
+        if (contextMessageIndex !== null && messages[contextMessageIndex]) {
+          const message = messages[contextMessageIndex];
+          const rawContext = restoreKind === 'attachmentContext'
+            ? message.attachmentContext
+            : (['imageContext', 'quotedImageContext'].includes(restoreKind) ? message.imageContext : '');
+          context = parseHistoryContext(rawContext);
+          const attachments = Array.isArray(context?.attachments) ? context.attachments : [];
+          item = attachments[hint.itemIndex] || null;
+        }
+        if (!item && hint.ref) {
+          item = { ...hint.ref };
+          if (['imageContext', 'quotedImageContext'].includes(restoreKind) && !context) restoreKind = 'direct';
+        }
+        if (!item) continue;
+        loaders.set(hint.id, createDeferredResourceLoader({
+          item,
+          source: hint.source,
+          index: Math.max(1, Number(hint.itemIndex) + 1 || 1),
+          options: { config, signal, sessionId },
+          deps,
+          restoreKind,
+          context,
+        }));
+      }
+      return loaders;
+    }
+
+    function resourceLoadersForContext(context) {
+      if (context?.prepared?.resourceLoaders instanceof Map) return context.prepared.resourceLoaders;
+      if (context?.resourceLoaders instanceof Map) return context.resourceLoaders;
+      if (!Array.isArray(context?.resourceHints) || !context.resourceHints.length) return new Map();
+      const config = typeof deps.getConfig === 'function' ? (deps.getConfig() || {}) : {};
+      context.resourceLoaders = createLoadersFromResourceHints(context.resourceHints, {
+        session: getSession(context.sessionId) || context.session || {},
+        signal: context.signal,
+        config,
+        sessionId: context.sessionId,
+      });
+      return context.resourceLoaders;
+    }
+
+    function normalizeJobResourceRequest(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      const id = text(value.id);
+      if (!id || id.length > 128) return null;
+      const resourceIds = [];
+      for (const rawId of Array.isArray(value.resourceIds) ? value.resourceIds : []) {
+        const resourceId = text(rawId);
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(resourceId) || resourceIds.includes(resourceId)) continue;
+        resourceIds.push(resourceId);
+        if (resourceIds.length >= MAX_AGENT_RESOURCES) break;
+      }
+      return resourceIds.length ? { id, resourceIds } : null;
+    }
+
+    async function mapWithConcurrency(items = [], limit = 4, mapper = async item => item) {
+      const list = Array.isArray(items) ? items : [];
+      const results = new Array(list.length);
+      let next = 0;
+      const workers = Array.from({ length: Math.min(list.length, Math.max(1, Number(limit) || 1)) }, async () => {
+        while (next < list.length) {
+          const index = next;
+          next += 1;
+          results[index] = await mapper(list[index], index);
+        }
+      });
+      await Promise.all(workers);
+      return results;
+    }
+
+    function chunkResourceDeliveries(deliveries = [], maxChars = 24 * 1024 * 1024) {
+      const batches = [];
+      let batch = [];
+      let size = 0;
+      for (const delivery of Array.isArray(deliveries) ? deliveries : []) {
+        const payloadSize = String(delivery?.data || delivery?.text || '').length + 1024;
+        if (batch.length && (batch.length >= 8 || size + payloadSize > maxChars)) {
+          batches.push(batch);
+          batch = [];
+          size = 0;
+        }
+        batch.push(delivery);
+        size += payloadSize;
+      }
+      if (batch.length) batches.push(batch);
+      return batches;
+    }
+
+    async function respondToResourceRequest(request, context) {
+      const submit = deps.submitAgentResources || agentService.submitAgentResources;
+      if (typeof submit !== 'function') {
+        console.warn('[agent] resource response service is unavailable');
+        return;
+      }
+      const loaders = resourceLoadersForContext(context);
+      const deliveries = await mapWithConcurrency(request.resourceIds, 4, async id => {
+        const loader = loaders.get(id);
+        if (typeof loader !== 'function') return { id, error: { code: 'AGENT_RESOURCE_UNAVAILABLE' } };
+        try {
+          const payload = await loader();
+          if (!payload || typeof payload !== 'object') {
+            return { id, error: { code: 'AGENT_RESOURCE_UNAVAILABLE' } };
+          }
+          const result = { id };
+          if (typeof payload.data === 'string' && payload.data) result.data = payload.data;
+          else if (typeof payload.text === 'string' && payload.text) result.text = payload.text;
+          else return { id, error: { code: 'AGENT_RESOURCE_UNAVAILABLE' } };
+          const mime = text(payload.mime);
+          if (mime) result.mime = mime;
+          for (const key of ['width', 'height']) {
+            const value = Number(payload[key]);
+            if (Number.isSafeInteger(value) && value > 0 && value <= 100000) result[key] = value;
+          }
+          return result;
+        } catch (error) {
+          if (isAbortLike(error, context.signal)) throw error;
+          console.warn('[agent] resource load failed', id, error?.message || error);
+          return { id, error: { code: 'AGENT_RESOURCE_UNAVAILABLE' } };
+        }
+      });
+      for (const batch of chunkResourceDeliveries(deliveries)) {
+        try {
+          await submit({
+            jobId: context.jobId,
+            requestId: request.id,
+            resources: batch,
+            signal: context.signal,
+            fetchImpl: context.fetchImpl,
+            parseResponseJson: deps.parseResponseJson,
+            normalizeError: deps.normalizeError,
+          });
+        } catch (error) {
+          if (isAbortLike(error, context.signal)) throw error;
+          if (Number(error?.statusCode || error?.status) === 409) return;
+          throw error;
+        }
+      }
+    }
+
+    function handleResourceRequest(job, context) {
+      const request = normalizeJobResourceRequest(job?.resourceRequest);
+      if (!request || !context) return;
+      context.resourceResponders ||= new Map();
+      const key = `${request.id}:${request.resourceIds.join(',')}`;
+      if (context.resourceResponders.has(key)) return;
+      const task = respondToResourceRequest(request, context)
+        .catch(error => {
+          if (!isAbortLike(error, context.signal)) {
+            console.warn('[agent] resource response failed', error?.message || error);
+          }
+        })
+        .finally(() => {
+          if (context.resourceResponders.get(key) === task) context.resourceResponders.delete(key);
+        });
+      context.resourceResponders.set(key, task);
+    }
     function createSnapshot(context, jobId) {
       return {
         id: jobId,
@@ -2541,6 +3143,8 @@
         startedAt: Number(context.startedAt) || Date.now(),
         displayItemId: context.liveItem?.id || '',
         responseIndex: context.responseIndex ?? null,
+        currentUserMessageIndex: parseIndex(context.currentUserMessageIndex),
+        replacementIndex: parseIndex(context.replacementIndex),
         submissionId: String(context.submissionId || ''),
         userMessageId: String(context.userMessageId || ''),
         turnId: String(context.turnId || ''),
@@ -2548,6 +3152,7 @@
         agentTrace: normalizeTrace(context.lastTrace || createInitialTrace()),
         images: snapshotImages(context),
         artifacts: snapshotArtifacts(context),
+        resourceHints: normalizeResourceHints(context.resourceHints),
       };
     }
 
@@ -2620,6 +3225,9 @@
         const prepared = await buildAgentRequest(context, deps);
         if (signal?.aborted) throw abortError();
         context.prepared = prepared;
+        context.resourceLoaders = prepared.resourceLoaders;
+        context.resourceHints = normalizeResourceHints(prepared.resourceHints);
+        saveAgentSnapshot(context);
         const start = deps.startAgentJob || agentService.startAgentJob;
         if (typeof start !== 'function') throw new Error('Agent 服务未加载，请刷新页面后重试');
         const initial = await start({
@@ -2804,6 +3412,9 @@
           lastTextRevision: Math.max(0, Number(snapshot.agentTextRevision) || 0),
           lastReasoning: preservedReasoning ? String(liveItem.reasoningText || '') : '',
           lastTrace: restoredTrace,
+          currentUserMessageIndex: parseIndex(snapshot.currentUserMessageIndex),
+          replacementIndex: parseIndex(snapshot.replacementIndex),
+          resourceHints: normalizeResourceHints(snapshot.resourceHints),
           userMessageId: snapshot.userMessageId || '',
           turnId: snapshot.turnId || '',
           resumed: true,

@@ -222,4 +222,145 @@ async function testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt() {
   }
 }
 
-module.exports = [testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt];
+
+async function testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate() {
+  const originalFetch = global.fetch;
+  const originalAllowPrivate = process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
+  process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM = '1';
+  let responseTurn = 0;
+  let firstPayload = null;
+  let secondPayload = null;
+  global.fetch = async (url, options = {}) => {
+    const target = String(url);
+    if (!target.endsWith('/responses')) throw new Error(`unexpected upstream request: ${target}`);
+    const payload = JSON.parse(String(options.body || '{}'));
+    responseTurn += 1;
+    if (responseTurn === 1) {
+      firstPayload = payload;
+      return sseResponse([
+        sseEvent({ type: 'response.output_item.added', item: { id: 'fc_resource', type: 'function_call', call_id: 'call_resource_1', name: 'resource_read', arguments: '' } }),
+        sseEvent({ type: 'response.function_call_arguments.done', item_id: 'fc_resource', arguments: '{"resource_ids":["img_current_1"]}' }),
+        sseEvent({ type: 'response.completed', response: { status: 'completed', output: [{ id: 'fc_resource', type: 'function_call', call_id: 'call_resource_1', name: 'resource_read', arguments: '{"resource_ids":["img_current_1"]}' }] } }),
+      ].join(''));
+    }
+    secondPayload = payload;
+    return sseResponse([
+      sseEvent({ type: 'response.output_text.delta', delta: '图片里是一只猫。' }),
+      sseEvent({ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '图片里是一只猫。' }] }] } }),
+    ].join(''));
+  };
+
+  const app = createApp();
+  const port = await listen(app.server);
+  try {
+    const version = await request(port, '/api/version');
+    const cookie = String(version.headers['set-cookie']?.[0] || '').split(';')[0];
+    const jobId = 'agentjob-httpresources01';
+    const created = await jsonRequest(port, '/api/agent-jobs', {
+      jobId,
+      baseUrl: 'http://127.0.0.1:65534/v1',
+      apiKey: 'sk-resource-secret',
+      request: {
+        schema_version: 'agent_run.v1',
+        model: { chat: 'gpt-test' },
+        messages: [{ role: 'user', content: '描述这张图片' }],
+        resources: [{
+          id: 'img_current_1',
+          type: 'image',
+          name: 'current.png',
+          mime: 'image/png',
+          source: 'current',
+          deferred: true,
+          bytes: PNG_BYTES.length,
+          width: 1,
+          height: 1,
+        }],
+        mode: 'auto',
+        capabilities: { webSearch: false, images: false, mcp: { enabled: false } },
+        options: { reasoningEnabled: false },
+      },
+    }, cookie);
+    assert.strictEqual(created.status, 202, created.body.toString('utf8'));
+
+    let waitingJob = null;
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      const current = app.stores.agentJobs.get(jobId);
+      if (current?.resourceRequest?.resourceIds?.length) {
+        waitingJob = current;
+        break;
+      }
+      if (current && (current.status === 'done' || current.status === 'error')) {
+        throw new Error('job became terminal before requesting deferred attachment content');
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(waitingJob, 'the tool must publish a resource request while waiting for browser content');
+    const resourceRequest = waitingJob.resourceRequest;
+    assert.deepStrictEqual(resourceRequest.resourceIds, ['img_current_1']);
+    assert.ok(firstPayload, 'the first model round must have completed');
+    assert.ok(Array.isArray(firstPayload.tools));
+    assert.ok(firstPayload.tools.some(tool => tool.name === 'resource_read'),
+      'deferred resources must expose the explicit on-demand read tool');
+    assert.ok(!JSON.stringify(firstPayload).includes(PNG_BASE64),
+      'the intent round must not upload or forward raw attachment bytes');
+    assert.ok(String(firstPayload.input.find(item => item.role === 'system')?.content || '').includes('"deferred":true'),
+      'the intent round must receive metadata flagged as deferred');
+
+    const publicResponse = await request(port, `/api/agent-jobs/${jobId}`, { headers: { Cookie: cookie } });
+    assert.strictEqual(publicResponse.status, 200);
+    const publicText = publicResponse.body.toString('utf8');
+    const publicJson = JSON.parse(publicText);
+    assert.deepStrictEqual(publicJson.resourceRequest, resourceRequest);
+    assert.strictEqual(Object.hasOwn(publicJson, 'resources'), false);
+    assert.ok(!publicText.includes(PNG_BASE64), 'public job snapshots must never expose private attachment content');
+
+    const foreignVersion = await request(port, '/api/version');
+    const foreignCookie = String(foreignVersion.headers['set-cookie']?.[0] || '').split(';')[0];
+    assert.ok(foreignCookie && foreignCookie !== cookie);
+    const foreignDelivery = await jsonRequest(port, `/api/agent-jobs/${jobId}/resources`, {
+      requestId: resourceRequest.id,
+      resources: [{ id: 'img_current_1', data: `data:image/png;base64,${PNG_BASE64}`, mime: 'image/png' }],
+    }, foreignCookie);
+    assert.strictEqual(foreignDelivery.status, 404, 'non-owners must not submit attachment bytes');
+    assert.deepStrictEqual(app.stores.agentJobs.get(jobId).resourceRequest, resourceRequest,
+      'a rejected foreign delivery must not consume the pending request');
+
+    const delivered = await jsonRequest(port, `/api/agent-jobs/${jobId}/resources`, {
+      requestId: resourceRequest.id,
+      resources: [{ id: 'img_current_1', data: `data:image/png;base64,${PNG_BASE64}`, mime: 'image/png', width: 1, height: 1 }],
+    }, cookie);
+    assert.strictEqual(delivered.status, 200, delivered.body.toString('utf8'));
+    assert.deepStrictEqual(JSON.parse(delivered.body.toString('utf8')), {
+      accepted: true,
+      requestId: resourceRequest.id,
+      remainingCount: 0,
+    });
+
+    const job = await waitForTerminal(app.stores.agentJobs, jobId);
+    assert.strictEqual(job.status, 'done', job.error);
+    assert.strictEqual(job.data.choices[0].message.content, '图片里是一只猫。');
+    assert.strictEqual(responseTurn, 2);
+    assert.ok(secondPayload, 'the model must continue in the same job after on-demand loading');
+    const secondInput = JSON.stringify(secondPayload.input);
+    assert.ok(secondInput.includes('input_image') && secondInput.includes(PNG_BASE64),
+      'the next model round must receive the requested image as evidence');
+    assert.ok(!Array.isArray(secondPayload.tools) || !secondPayload.tools.some(tool => tool.name === 'resource_read'),
+      'the read tool must disappear once no deferred resources remain');
+    assert.strictEqual(job.request, null);
+    assert.deepStrictEqual(job.resources, []);
+
+    const finalResponse = await request(port, `/api/agent-jobs/${jobId}`, { headers: { Cookie: cookie } });
+    assert.strictEqual(finalResponse.status, 200);
+    assert.ok(!finalResponse.body.toString('utf8').includes(PNG_BASE64));
+  } finally {
+    await close(app.server);
+    global.fetch = originalFetch;
+    if (originalAllowPrivate === undefined) delete process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
+    else process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM = originalAllowPrivate;
+  }
+}
+
+module.exports = [
+  testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt,
+  testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate,
+];

@@ -99,8 +99,58 @@ async function testAgentServiceNormalizesRejectedRequests() {
   );
 }
 
+
+async function testSubmitAgentResourcesPostsScopedPayload() {
+  let captured = null;
+  const resources = [{ id: 'img_current_1', data: 'data:image/png;base64,AAAA', mime: 'image/png' }];
+  const result = await agentService.submitAgentResources({
+    jobId: 'agentjob-test-resource',
+    requestId: 'resource-req-1',
+    resources,
+    fetchImpl: async (url, init) => {
+      captured = { url, init };
+      return jsonResponse(200, { accepted: true, requestId: 'resource-req-1', remainingCount: 0 });
+    },
+    parseResponseJson: response => response.json(),
+  });
+  assert.deepStrictEqual(result, { accepted: true, requestId: 'resource-req-1', remainingCount: 0 });
+  assert.strictEqual(captured.url, '/api/agent-jobs/agentjob-test-resource/resources');
+  assert.strictEqual(captured.init.method, 'POST');
+  assert.strictEqual(captured.init.headers['Content-Type'], 'application/json');
+  assert.deepStrictEqual(JSON.parse(captured.init.body), {
+    requestId: 'resource-req-1',
+    resources,
+  });
+
+  await assert.rejects(
+    agentService.submitAgentResources({
+      jobId: 'agentjob-test-resource',
+      requestId: 'resource-req-expired',
+      resources,
+      fetchImpl: async () => jsonResponse(409, {
+        error: { code: 'AGENT_RESOURCE_REQUEST_EXPIRED', message: '附件请求已过期' },
+      }),
+      parseResponseJson: response => response.json(),
+      normalizeError: (_error, payload) => payload?.error?.message || '失败',
+    }),
+    error => {
+      assert.strictEqual(error.message, '附件请求已过期');
+      assert.strictEqual(error.code, 'AGENT_RESOURCE_REQUEST_EXPIRED');
+      assert.strictEqual(error.statusCode, 409);
+      assert.strictEqual(error.status, 409);
+      assert.strictEqual(error.retryable, false);
+      return true;
+    },
+  );
+  await assert.rejects(
+    agentService.submitAgentResources({ jobId: 'agentjob-test-resource', requestId: '', resources }),
+    /requestId is required/,
+  );
+}
+
 module.exports = [
   testStartAgentJobPostsProtocolBody,
   testAgentServiceEndpointsAndArtifactConversion,
   testAgentServiceNormalizesRejectedRequests,
+  testSubmitAgentResourcesPostsScopedPayload,
 ];

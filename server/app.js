@@ -149,6 +149,7 @@ function createApp({ principalSecretFile = '' } = {}) {
     startAgentJob,
     getAgentJob,
     getAgentArtifact,
+    submitAgentResources,
   } = jobHandlers;
   jobEviction.notify = notifyJob;
   const imageBatchHandlers = createImageBatchJobHandlers({
@@ -229,6 +230,7 @@ function createApp({ principalSecretFile = '' } = {}) {
     startAgentJob,
     getAgentJob,
     getAgentArtifact,
+    submitAgentResources,
     imageBatchJobs,
     startImageBatchJob,
     getImageBatchJob,

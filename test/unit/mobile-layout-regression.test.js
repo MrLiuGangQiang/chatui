@@ -118,11 +118,9 @@ function testMobileMainReservesTopbarBandAndRemovesHeaderOverlay() {
   );
 
   const calm = read('styles/calm-theme.css');
-  const mobileOverlay = mediaBlocks(calm, '(max-width:840px)')
-    .flatMap(block => ruleBodies(block, '.main::after'));
   assert.ok(
-    mobileOverlay.some(body => /content:none!important/.test(body) || /display:none!important/.test(body)),
-    'phone layouts must not paint the desktop header gradient band over scenic or skin backgrounds',
+    !calm.includes('.main::after'),
+    'all viewports and skins must not paint a header gradient overlay over the page background',
   );
 }
 

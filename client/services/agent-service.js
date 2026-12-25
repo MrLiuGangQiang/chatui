@@ -140,6 +140,31 @@
     return new Blob([buffer], type ? { type } : undefined);
   }
 
+  async function submitAgentResources({
+    jobId,
+    requestId,
+    resources = [],
+    signal,
+    fetchImpl,
+    parseResponseJson,
+    normalizeError,
+  } = {}) {
+    if (!jobId) throw new TypeError('jobId is required');
+    if (!requestId) throw new TypeError('requestId is required');
+    if (!Array.isArray(resources) || !resources.length) throw new TypeError('resources are required');
+    const fetchRequest = resolveFetch(fetchImpl);
+    const normalize = normalizeFailure(normalizeError);
+    const response = await fetchRequest(`/api/agent-jobs/${encodeURIComponent(jobId)}/resources`, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId, resources }),
+    });
+    const payload = await readJson(response, parseResponseJson);
+    if (!response.ok) throw responseError(response, payload, normalize);
+    return payload;
+  }
+
   function bytesToBase64(bytes) {
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
     let binary = '';
@@ -177,6 +202,7 @@
     abortAgentJob,
     disposeAgentJob,
     getAgentArtifact,
+    submitAgentResources,
     blobToDataUrl,
     artifactBlobToDataUrl: blobToDataUrl,
   });

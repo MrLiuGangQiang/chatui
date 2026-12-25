@@ -1041,7 +1041,7 @@
         } finally {
           if (screenshotButton && resetBusy) resetBusy(screenshotButton);
         }
-      }, role === 'user' || role === 'assistant');
+      }, role === 'assistant');
       // Generated-image messages own their download through the image action clone
       // (data-download-all-images); the text-answer download would be a duplicate.
       const hasGeneratedImages = role === 'assistant' && !!node.querySelector?.('img.generated-thumb');

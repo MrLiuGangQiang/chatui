@@ -145,7 +145,8 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.match(index, /class="screenshot-btn[^"]*"[^>]*title="截图"[^>]*aria-label="截图"/,
     'the message action must be named simply 截图');
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
-  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.2-screenshot-line-color'));
+  assert.ok(index.includes('styles/message-actions-text.css?v=0.1.3-neutral-screenshot-action'));
+  assert.ok(index.includes('client/app/message-workflow.js?v=1.3.52-assistant-screenshot-action'));
   assert.ok(index.includes('styles/message-screenshot.css?v=1.2.9-no-scroll-clipping'));
   assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.7-cleanup-unused-hooks'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
@@ -183,25 +184,11 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(!css.includes('border-top: 1px solid #e8eef6'), 'the exported footer must not add a divider border');
 }
 
-function testScreenshotButtonUsesColorOnlyWithoutSurfaceChrome() {
+function testScreenshotButtonUsesSharedNeutralActionStyle() {
   const root = path.join(__dirname, '..', '..');
   const css = fs.readFileSync(path.join(root, 'styles/message-actions-text.css'), 'utf8');
-  const selector = '.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn)';
-  const start = css.indexOf(selector);
-  assert.ok(start >= 0, '截图按钮需要独立的彩色文字样式');
-  const end = css.indexOf('\n}', start);
-  assert.ok(end > start, '截图按钮彩色样式规则必须完整');
-  const baseRule = css.slice(start, end + 2);
-  assert.match(baseRule, /color:\s*#2563eb\s*!important;/, '截图按钮文字与图标应使用蓝色强调色');
-  assert.doesNotMatch(baseRule, /(?:background|border|box-shadow|padding)(?:-[a-z-]+)?\s*:/,
-    '截图按钮只能着色，不能增加背景、边框、阴影或改变按钮布局');
-  const hoverStart = css.indexOf(selector + ':hover', start);
-  assert.ok(hoverStart > start, '截图按钮需要独立的悬停文字颜色');
-  const hoverEnd = css.indexOf('\n}', hoverStart);
-  const hoverRule = css.slice(hoverStart, hoverEnd + 2);
-  assert.match(hoverRule, /color:\s*#1d4ed8\s*!important;/, '截图按钮悬停时保持彩色强调');
-  assert.doesNotMatch(hoverRule, /(?:background|border|box-shadow|padding)(?:-[a-z-]+)?\s*:/,
-    '截图按钮悬停不能增加与其他消息操作不同的表面或边框');
+  assert.strictEqual(css.includes('.screenshot-btn'), false,
+    '截图按钮不能有单独的颜色、背景、边框或布局覆盖，必须沿用所有消息操作的统一中性样式');
 }
 
 function testScreenshotIconUsesSameLineStyleAsOtherMessageActions() {
@@ -722,7 +709,7 @@ async function testCaptureMessageScreenshotMasksUntilMinimumProgressAndCleansUpO
   }
 }
 
-async function testMessageWorkflowBindsScreenshotForReadyMessagesAndRemovesItFromErrors() {
+async function testMessageWorkflowOnlyExposesScreenshotForReadyAssistantMessages() {
   const dom = new JSDOM(`
     <template id="messageTemplate">
       <article class="message">
@@ -742,6 +729,12 @@ async function testMessageWorkflowBindsScreenshotForReadyMessagesAndRemovesItFro
         </div>
       </article>
     </template>
+    <article class="message user" data-actions-state="ready">
+      <div class="bubble-wrap">
+        <div class="bubble"><div class="content markdown-body"><p>我发送的消息</p></div></div>
+        <div class="msg-actions"><button class="screenshot-btn icon-action-btn" type="button"></button></div>
+      </div>
+    </article>
     <article class="message assistant" data-actions-state="pending" data-streaming="1">
       <div class="bubble-wrap">
         <div class="bubble"><div class="content markdown-body"><p>正在回答</p><img class="generated-thumb" data-persisted-src="indexeddb://image-1" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" /></div></div>
@@ -789,7 +782,12 @@ async function testMessageWorkflowBindsScreenshotForReadyMessagesAndRemovesItFro
       resetActionButtonState: button => { busyResets += 1; button.disabled = false; },
     });
 
-    const [pendingNode, readyNode, errorNode] = document.querySelectorAll('.message');
+    const [userNode, pendingNode, readyNode, errorNode] = document.querySelectorAll('.message');
+    workflow.reconcileMessageActions(userNode, { state: 'ready', force: true });
+    assert.strictEqual(userNode.querySelector('.screenshot-btn'), null,
+      '用户发送的消息不应显示截图按钮');
+    assert.ok(userNode.querySelector('.copy-btn'), '用户消息的其他操作仍应保留');
+
     workflow.reconcileMessageActions(pendingNode, { state: 'pending', force: true });
     const pendingButton = pendingNode.querySelector('.screenshot-btn');
     assert.ok(pendingButton);
@@ -822,7 +820,7 @@ module.exports = [
   testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature,
   testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControls,
   testScreenshotActionUsesSimpleLabelAndPreviewStylesExist,
-  testScreenshotButtonUsesColorOnlyWithoutSurfaceChrome,
+  testScreenshotButtonUsesSharedNeutralActionStyle,
   testScreenshotIconUsesSameLineStyleAsOtherMessageActions,
   testLongScreenshotContentNeverBecomesScrollContainer,
   testRenderMessageScreenshotPreparesContentAndReturnsSignedPng,
@@ -836,5 +834,5 @@ module.exports = [
   testScreenshotPreviewStaysOpenWhenClipboardIsUnavailable,
   testCaptureMessageScreenshotOpensPreviewAfterRender,
   testCaptureMessageScreenshotMasksUntilMinimumProgressAndCleansUpOnFailure,
-  testMessageWorkflowBindsScreenshotForReadyMessagesAndRemovesItFromErrors,
+  testMessageWorkflowOnlyExposesScreenshotForReadyAssistantMessages,
 ];

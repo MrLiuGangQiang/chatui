@@ -200,15 +200,3 @@
     content:"已复制";
   }
 }
-
-/* Color the screenshot action without changing its button surface or layout. */
-.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn),
-html[data-skin] .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn){
-  color:#2563eb!important;
-}
-.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):hover,
-.message .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):focus-visible,
-html[data-skin] .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):hover,
-html[data-skin] .msg-actions .screenshot-btn.icon-action-btn:not(.mobile-more-btn):focus-visible{
-  color:#1d4ed8!important;
-}

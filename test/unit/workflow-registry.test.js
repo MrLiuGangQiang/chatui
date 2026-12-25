@@ -4,15 +4,23 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const staticHttp = require('../../server/http/static');
+// Sharded suites share a module cache across files. Re-evaluate feature modules
+// after app-context so their registration matches the browser load order.
+function requireFresh(relativePath) {
+  const resolved = require.resolve(relativePath);
+  delete require.cache[resolved];
+  return require(resolved);
+}
+
 const appContext = require('../../client/app/app-context');
-const historyAnchorNav = require('../../client/features/history-anchor-nav');
-const webPreview = require('../../client/ui/web-preview');
-const messageModel = require('../../client/features/messages/message-model');
-const messageDomain = require('../../client/features/messages/message-domain');
-const quotePreview = require('../../client/features/messages/quote-preview');
-const markdownLiveStream = require('../../client/features/messages/markdown-live-stream');
-const markdownPreview = require('../../client/features/messages/markdown-preview');
-const markdownFinalRenderer = require('../../client/features/messages/markdown-final-renderer');
+const historyAnchorNav = requireFresh('../../client/features/history-anchor-nav');
+const webPreview = requireFresh('../../client/ui/web-preview');
+const messageModel = requireFresh('../../client/features/messages/message-model');
+const messageDomain = requireFresh('../../client/features/messages/message-domain');
+const quotePreview = requireFresh('../../client/features/messages/quote-preview');
+const markdownLiveStream = requireFresh('../../client/features/messages/markdown-live-stream');
+const markdownPreview = requireFresh('../../client/features/messages/markdown-preview');
+const markdownFinalRenderer = requireFresh('../../client/features/messages/markdown-final-renderer');
 
 function testWorkflowRegistryLazilyCreatesOneExplicitDependency() {
   let calls = 0;

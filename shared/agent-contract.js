@@ -47,6 +47,7 @@
   const HISTORY_RESOURCE_MARKER_PREFIX = '[[chatui-history-resource:';
   const HISTORY_RESOURCE_MARKER_SUFFIX = ']]';
   const HISTORY_RESOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+  const AGENT_INTERRUPTED_TURN_NOTICE = '[上一用户请求已中断或已被后续用户消息取代，尚未完成。该请求只属于历史记录，不是当前任务；不得继续执行旧请求、把它合并到当前任务，或仅因旧请求及其历史附件调用工具。只有当前最新用户消息明确要求继续、重试、补充、纠正或指代该历史请求时，才可按本轮要求承接。]';
 
   const AGENT_MODES = Object.freeze(['auto', 'chat', 'image', 'edit_image']);
   const AGENT_MESSAGE_ROLES = Object.freeze(['system', 'user', 'assistant']);
@@ -138,6 +139,14 @@
       && HISTORY_RESOURCE_ID_PATTERN.test(marker.slice(HISTORY_RESOURCE_MARKER_PREFIX.length, -HISTORY_RESOURCE_MARKER_SUFFIX.length))
       ? marker.slice(HISTORY_RESOURCE_MARKER_PREFIX.length, -HISTORY_RESOURCE_MARKER_SUFFIX.length)
       : '';
+  }
+
+  function isInterruptedTurnStatus(value = '') {
+    const status = String(value ?? '').trim();
+    if (!status) return false;
+    return status === '用户停止'
+      || status === '任务已停止，请重新发送或继续新任务'
+      || /^任务已停止(?:…)?(?:\s*已等待\s*\d+\s*秒…?)?$/u.test(status);
   }
 
   function normalizeMcpClientToken(value = '') {
@@ -775,6 +784,8 @@
     AGENT_MAX_EVENT_DELTA,
     HISTORY_RESOURCE_MARKER_PREFIX,
     HISTORY_RESOURCE_MARKER_SUFFIX,
+    AGENT_INTERRUPTED_TURN_NOTICE,
+    isInterruptedTurnStatus,
     AGENT_MODES,
     AGENT_MESSAGE_ROLES,
     AGENT_REASONING_EFFORTS,

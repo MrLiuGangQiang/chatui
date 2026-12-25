@@ -614,6 +614,7 @@
         role: message.role,
         content: sanitizeHistoryText(messageText(message)),
         order: index,
+        interrupted: message.interrupted === true,
       }))
       .filter(entry => entry.content);
     if (!entries.length) return '';
@@ -624,10 +625,18 @@
     const decisions = [];
     const pending = [];
     const constraints = [];
+    const interruptedRequests = [];
 
     entries.forEach((entry, messageIndex) => {
       const lines = extractSummaryLines(entry.content);
       if (!lines.length) return;
+      if (entry.role === 'user' && entry.interrupted) {
+        interruptedRequests.push({
+          order: `${messageIndex}:0:interrupted`,
+          text: compactExcerpt(lines.join('；'), 220),
+        });
+        return;
+      }
       if (entry.role === 'user') {
         goals.push({ order: `${messageIndex}:0:goal`, text: compactExcerpt(lines.join('；'), 220) });
       }
@@ -649,10 +658,14 @@
       });
     });
 
-    const overview = entries.slice(-4).map(entry => {
-      const excerpt = compactExcerpt(entry.content, 180);
-      return excerpt ? `${entry.role === 'assistant' ? '助手' : '用户'}：${excerpt}` : '';
-    }).filter(Boolean);
+    const overview = entries
+      .filter(entry => !(entry.role === 'user' && entry.interrupted))
+      .slice(-4)
+      .map(entry => {
+        const excerpt = compactExcerpt(entry.content, 180);
+        return excerpt ? `${entry.role === 'assistant' ? '助手' : '用户'}：${excerpt}` : '';
+      })
+      .filter(Boolean);
 
     const header = [
       '[较早历史结构化摘要]',
@@ -662,6 +675,7 @@
 
     const sections = [
       ['较早目标/要求', takeLatestUnique(goals, 4).map(item => `用户：${item}`)],
+      ['此前已中断/被取代的用户请求（仅历史记录，不是当前任务，不得执行）', takeLatestUnique(interruptedRequests, 4).map(item => `用户：${item}`)],
       ['备选方案/编号项', takeLatestUnique(optionsList, 8)],
       ['已确认决定/结论', takeLatestUnique(decisions, 4).map(item => `助手：${item}`)],
       ['待办/未完成', takeLatestUnique(pending, 4)],

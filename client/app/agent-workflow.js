@@ -29,6 +29,8 @@
   const MAX_HISTORY_IMAGE_LOOKBACK = 12;
   const MAX_HISTORY_FILE_LOOKBACK = 16;
   const MAX_HISTORY_FILE_RESOURCES = 4;
+  const INTERRUPTED_TURN_NOTICE = contract.AGENT_INTERRUPTED_TURN_NOTICE
+    || '[上一用户请求已中断或已被后续用户消息取代，尚未完成。该请求只属于历史记录，不是当前任务；不得继续执行旧请求、把它合并到当前任务，或仅因旧请求及其历史附件调用工具。只有当前最新用户消息明确要求继续、重试、补充、纠正或指代该历史请求时，才可按本轮要求承接。]';
   const SUPPORTED_IMAGE_MIMES = new Set([
     'image/png',
     'image/jpeg',
@@ -887,6 +889,14 @@
       .trim();
   }
 
+  function isInterruptedAssistantStatus(value = '') {
+    if (typeof contract.isInterruptedTurnStatus === 'function' && contract.isInterruptedTurnStatus(value)) return true;
+    const status = text(value);
+    return status === '用户停止'
+      || status === '任务已停止，请重新发送或继续新任务'
+      || /^任务已停止(?:…)?(?:\s*已等待\s*\d+\s*秒…?)?$/.test(status);
+  }
+
   function buildAgentMessages(options = {}, deps = {}) {
     const session = options.session || {};
     const sourceMessages = Array.isArray(session.messages) && session.messages.length
@@ -910,11 +920,21 @@
       if (!message || !['user', 'assistant'].includes(message.role)) continue;
       if (message.pending === '1' || message.pending === true) continue;
       let content = cleanAgentText(extractMessageText(message));
-      if (message.role === 'assistant' && (!content || isStatusText(content))) continue;
+      if (message.role === 'assistant' && (!content || isStatusText(content) || isInterruptedAssistantStatus(content))) continue;
       if (message.role === 'user' && !content) content = '已发送附件';
       if (!content) continue;
       content = content.slice(0, MAX_MESSAGE_CHARS);
       mapped.push({ role: message.role, content, sourceIndex: index });
+    }
+
+    // A later user message supersedes any earlier user turn that never received a
+    // completed assistant reply. Keep it for explicit continuations, but close the
+    // turn so it cannot remain an active instruction in the model context.
+    for (let index = 0; index < mapped.length; index += 1) {
+      if (mapped[index].role === 'user'
+        && (!mapped[index + 1] || mapped[index + 1].role === 'user')) {
+        mapped[index].interrupted = true;
+      }
     }
 
     const kept = [];
@@ -951,18 +971,21 @@
       const resourceIds = message.role === 'user' ? (anchorsByMessage.get(message.sourceIndex) || []) : [];
       if (!resourceIds.length) {
         messages.push({ role: message.role, content: message.content });
-        continue;
+      } else {
+        const markers = resourceIds.map(resourceId => {
+          const marker = typeof contract.createHistoryResourceMarker === 'function'
+            ? contract.createHistoryResourceMarker(resourceId)
+            : `[[chatui-history-resource:${resourceId}]]`;
+          return marker ? { type: 'input_text', text: marker } : null;
+        }).filter(Boolean);
+        messages.push({
+          role: message.role,
+          content: [{ type: 'input_text', text: message.content }, ...markers],
+        });
       }
-      const markers = resourceIds.map(resourceId => {
-        const marker = typeof contract.createHistoryResourceMarker === 'function'
-          ? contract.createHistoryResourceMarker(resourceId)
-          : `[[chatui-history-resource:${resourceId}]]`;
-        return marker ? { type: 'input_text', text: marker } : null;
-      }).filter(Boolean);
-      messages.push({
-        role: message.role,
-        content: [{ type: 'input_text', text: message.content }, ...markers],
-      });
+      if (message.role === 'user' && message.interrupted) {
+        messages.push({ role: 'assistant', content: INTERRUPTED_TURN_NOTICE });
+      }
     }
 
     let current = cleanAgentText(options.promptText ?? options.rawPromptText ?? '');

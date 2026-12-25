@@ -179,6 +179,21 @@ function testStructuredHistorySummaryIsEmptyWithoutHistory() {
   assert.strictEqual(contextRecall.buildStructuredHistorySummary(null), '');
 }
 
+function testStructuredHistorySummaryDemotesInterruptedUserRequest() {
+  const summary = contextRecall.buildStructuredHistorySummary([
+    { role: 'user', content: '多做几版各种风格的', interrupted: true },
+    { role: 'assistant', content: '上一任务已中断，没有完成任何图片。' },
+    { role: 'user', content: '整理一下本周的发布计划' },
+    { role: 'assistant', content: '已整理发布计划。' },
+  ], { maxChars: 2400 });
+
+  assert.match(summary, /已中断|被取代/);
+  assert.match(summary, /不是当前任务/);
+  assert.match(summary, /多做几版各种风格的/);
+  assert.doesNotMatch(summary, /较早目标\/要求：\n- 用户：多做几版各种风格的/,
+    'an interrupted request must not enter the active-goal section of the history summary');
+}
+
 module.exports = [
   testResolveHistoricalReferenceFindsSecondPlanInFullHistory,
   testResolveHistoricalReferenceUsesTopicToDisambiguateSameOrdinal,
@@ -190,4 +205,5 @@ module.exports = [
   testStructuredHistorySummaryKeepsDecisionsOptionsAndPendingItems,
   testStructuredHistorySummaryRespectsBudget,
   testStructuredHistorySummaryIsEmptyWithoutHistory,
+  testStructuredHistorySummaryDemotesInterruptedUserRequest,
 ];

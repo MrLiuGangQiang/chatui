@@ -624,6 +624,54 @@ function testBuildAgentMessagesRecallRespectsReplacementCutoff() {
   assert.ok(!serialized.includes('需要重答的回答'), 'the replaced answer must not enter recall context');
   assert.ok(!serialized.includes('FUTURE_SECOND_PLAN'), 'future turns must not enter recall context');
 }
+
+function testBuildAgentMessagesClosesSupersededUserRequestBeforeNewQuestion() {
+  const histories = [
+    [
+      { role: 'user', content: '做一张宝宝周岁邀请函', rawText: '做一张宝宝周岁邀请函' },
+      { role: 'assistant', content: '已生成宝宝周岁邀请函，采用暖色插画风格。', rawText: '已生成宝宝周岁邀请函，采用暖色插画风格。' },
+      { role: 'user', content: '多做几版各种风格的', rawText: '多做几版各种风格的' },
+      { role: 'assistant', content: '用户停止', rawText: '用户停止' },
+    ],
+    [
+      { role: 'user', content: '做一张宝宝周岁邀请函', rawText: '做一张宝宝周岁邀请函' },
+      { role: 'assistant', content: '已生成宝宝周岁邀请函，采用暖色插画风格。', rawText: '已生成宝宝周岁邀请函，采用暖色插画风格。' },
+      { role: 'user', content: '多做几版各种风格的', rawText: '多做几版各种风格的' },
+    ],
+  ];
+  for (const history of histories) {
+    const current = { role: 'user', content: '最近油价变化', rawText: '最近油价变化' };
+    const messages = agentWorkflow.buildAgentMessages({
+      session: { messages: [...history, current] },
+      promptText: current.content,
+      rawPromptText: current.content,
+      currentUserMessageIndex: history.length,
+      config: {},
+    }, { isChatStatusText: formatting.isChatStatusText });
+
+    assert.ok(!messages.some(message => message.role === 'assistant' && message.content === '用户停止'),
+      'stop placeholders must not be sent to the model as normal assistant replies');
+    const oldRequestIndex = messages.findIndex(message => message.content === '多做几版各种风格的');
+    assert.ok(oldRequestIndex >= 0);
+    assert.strictEqual(messages[oldRequestIndex + 1]?.role, 'assistant');
+    assert.match(String(messages[oldRequestIndex + 1]?.content || ''), /中断|取代/,
+      'a superseded user request must be closed by an explicit interruption turn');
+    assert.ok(!messages.some((message, index) => message.role === 'user' && messages[index + 1]?.role === 'user'),
+      'outbound history must not leave two user instructions open in a row');
+
+    const input = buildAgentInput({ messages, resources: [] });
+    assert.ok(!input.some((message, index) => message.role === 'user' && input[index + 1]?.role === 'user'),
+      'the final model input must keep a strict boundary between superseded and current user requests');
+    const currentInput = input.at(-1);
+    const currentText = typeof currentInput.content === 'string'
+      ? currentInput.content
+      : currentInput.content.filter(part => part.type === 'input_text').map(part => part.text).join('\n');
+    assert.match(currentText, /最近油价变化/);
+    assert.match(currentText, /中断|取代/,
+      'the current user turn must state that the previous unfinished request is not part of this task');
+  }
+}
+
 async function testRunAgentStreamsTraceAndCommitsFinalText() {
   const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble-wrap"><div class="bubble"><div class="content markdown-body"></div></div></div></article></div>');
   const node = dom.window.document.querySelector('.message');
@@ -3537,6 +3585,7 @@ module.exports = [
   testLongAgentHistorySummaryCoversMessagesThatServerMayTrim,
   testBuildAgentMessagesSkipsRecentReferenceAndManualQuoteAutoRecall,
   testBuildAgentMessagesRecallRespectsReplacementCutoff,
+  testBuildAgentMessagesClosesSupersededUserRequestBeforeNewQuestion,
   testRunAgentStreamsTraceAndCommitsFinalText,
   testAgentTraceKeepsPrepareRowWhenUnderstandingStarts,
   testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer,

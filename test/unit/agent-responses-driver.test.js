@@ -368,6 +368,72 @@ function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
   assert.ok(explicitUser.content.some(part => part.type === 'input_text' && part.text.includes('quoted content')), 'quoted attachments remain inline evidence');
 }
 
+function testBuildAgentInputClosesSupersededUserRequestBeforeCurrentTask() {
+  const request = makeRequest({
+    messages: [
+      { role: 'user', content: '多做几版各种风格的' },
+      { role: 'user', content: '最近油价变化' },
+    ],
+  });
+  const input = buildAgentInput(request);
+  const boundaryIndex = input.findIndex(message => message.role === 'assistant'
+    && typeof message.content === 'string'
+    && /中断|取代/.test(message.content));
+  assert.ok(boundaryIndex > 0, 'consecutive user requests must gain an explicit interruption boundary');
+  assert.strictEqual(input[boundaryIndex - 1].role, 'user');
+  assert.ok(String(input[boundaryIndex - 1].content).includes('多做几版各种风格的'));
+  assert.strictEqual(input[boundaryIndex + 1].role, 'user');
+  assert.ok(!input.some((message, index) => message.role === 'user' && input[index + 1]?.role === 'user'),
+    'the model must never receive two actionable user requests without a closed turn between them');
+
+  const current = input.at(-1);
+  const currentText = typeof current.content === 'string'
+    ? current.content
+    : current.content.filter(part => part.type === 'input_text').map(part => part.text).join('\n');
+  assert.match(currentText, /最近油价变化/);
+  assert.match(currentText, /中断|取代/,
+    'the current user turn must explicitly exclude the superseded request from the active task');
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('已明确标记为“已中断/被取代”的历史用户请求不是当前任务'),
+    'the Agent system prompt must define interrupted history as non-actionable');
+
+  const historyImage = {
+    id: 'history_invite_1',
+    type: 'image',
+    name: 'invite.png',
+    mime: 'image/png',
+    source: 'history',
+    data: 'data:image/png;base64,HISTORY_INVITE_IMAGE',
+  };
+  const withImage = buildAgentInput(makeRequest({
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: '做一张宝宝周岁邀请函' },
+          { type: 'input_text', text: contract.createHistoryResourceMarker(historyImage.id) },
+        ],
+      },
+      { role: 'assistant', content: '已生成宝宝周岁邀请函。' },
+      { role: 'user', content: '多做几版各种风格的' },
+      { role: 'user', content: '最近油价变化' },
+    ],
+    resources: [historyImage],
+  }));
+  const imageCurrent = withImage.at(-1);
+  assert.ok(!Array.isArray(imageCurrent.content)
+    || imageCurrent.content.every(part => part.type !== 'input_image'),
+  'a history image from the old task must not be promoted into the new text-only question');
+  const historyUser = withImage.find(message => message.role === 'user');
+  assert.ok(Array.isArray(historyUser.content)
+    && historyUser.content.some(part => part.type === 'input_image'),
+  'the old image must stay anchored to its original historical turn for explicit continuations');
+  const imageCurrentText = typeof imageCurrent.content === 'string'
+    ? imageCurrent.content
+    : imageCurrent.content.filter(part => part.type === 'input_text').map(part => part.text).join('\n');
+  assert.match(imageCurrentText, /最近油价变化/);
+  assert.match(imageCurrentText, /中断|取代/);
+}
+
 function testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs() {
   const calls = [];
   const firstStream = [
@@ -2301,6 +2367,7 @@ module.exports = [
   testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter,
   testAgentKernelWithResponsesDriverResetsProvisionalToolNarration,
   testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
+  testBuildAgentInputClosesSupersededUserRequestBeforeCurrentTask,
   testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,
   testResponsesDriverAppliesContextBudgetToHistoryBeforeSending,
   testResponsesDriverReservesContextForToolDefinitions,

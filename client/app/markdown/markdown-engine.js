@@ -1,7 +1,7 @@
 'use strict';
 
 const { sanitizeHtml } = require('./sanitizer');
-const { escapeHtml, applyMathPlugin } = require('./math-renderer');
+const { applyMathPlugin } = require('./math-renderer');
 const {
   normalizeEscapedUrlSlashes,
   normalizeMultilineMarkdownImageDataUris,
@@ -12,12 +12,14 @@ const { isSafeMarkdownLink } = require('./link-policy');
 const {
   MERMAID_LANGS,
   applyTaskListFallback,
-  normalizeTableAlignToken,
   normalizeBlockquoteFencedCodeContent,
   registerCompactEmphasisFix,
   decodeHtmlEntities,
   highlightedTextMatchesSource,
-  shouldHighlightCode,
+  escapeHtml,
+  markdownPluginExport,
+  createMarkdownHighlight,
+  installMarkdownEngineRules,
 } = require('./engine-primitives');
 
 const PLUGINS = Object.freeze([
@@ -41,10 +43,9 @@ function readGlobal(name) {
   return null;
 }
 function loadOptional(packageName, globalName) { try { if (typeof require === 'function') return require(packageName); } catch {} return readGlobal(globalName || packageName); }
-function pluginExport(mod) { return mod && (mod.default || mod.full || mod); }
 function slugify(value = '') { return String(value).trim().toLowerCase().replace(/[`~!@#$%^&*()+=[\]{};:'",.<>/?\\|]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, ''); }
 function applyPlugin(md, descriptor) {
-  const plugin = pluginExport(loadOptional(descriptor.packageName, descriptor.globalName));
+  const plugin = markdownPluginExport(loadOptional(descriptor.packageName, descriptor.globalName));
   if (!plugin) { console.warn(`[markdown] plugin unavailable: ${descriptor.packageName}`); return false; }
   try { md.use(plugin, descriptor.options); return true; } catch (err) { console.warn(`[markdown] plugin failed: ${descriptor.packageName}`, err); return false; }
 }
@@ -60,24 +61,7 @@ function createMarkdownEngine(options = {}) {
     breaks: true,
     linkify: true,
     typographer: false,
-    highlight(code, lang) {
-      const language = String(lang || '').trim().split(/\s+/)[0];
-      const raw = String(code || '');
-      const rawHtml = escapeHtml(raw);
-      try {
-        if (hljs && language && hljs.getLanguage?.(language) && shouldHighlightCode(raw)) {
-          const highlighted = hljs.highlight(raw, { language, ignoreIllegals: true }).value;
-          const body = highlightedTextMatchesSource(highlighted, raw) ? highlighted : rawHtml;
-          return `<pre><code class="hljs language-${escapeHtml(language)}">${body}</code></pre>`;
-        }
-        if (hljs && shouldHighlightCode(raw, { auto: true })) {
-          const highlighted = hljs.highlightAuto(raw).value;
-          const body = highlightedTextMatchesSource(highlighted, raw) ? highlighted : rawHtml;
-          return `<pre><code class="hljs">${body}</code></pre>`;
-        }
-      } catch (err) { console.warn('[markdown] highlight failed:', err); }
-      return `<pre><code${language ? ` class="language-${escapeHtml(language)}"` : ''}>${rawHtml}</code></pre>`;
-    },
+    highlight: createMarkdownHighlight(hljs),
   }).enable(['table', 'strikethrough']);
   md.validateLink = isSafeMarkdownLink;
   const loadedPlugins = [];
@@ -88,27 +72,7 @@ function createMarkdownEngine(options = {}) {
   }
   registerCompactEmphasisFix(md);
 
-  const defaultFence = md.renderer.rules.fence;
-  md.renderer.rules.fence = (tokens, idx, opts, env, slf) => {
-    const token = tokens[idx];
-    const lang = (token.info || '').trim().split(/\s+/)[0].toLowerCase();
-    token.content = normalizeBlockquoteFencedCodeContent(token.content);
-    if (MERMAID_LANGS.has(lang)) return `<div class="mermaid-block markdown-mermaid-pending" data-mermaid-rendered="0"><pre><code class="language-mermaid">${escapeHtml(token.content)}</code></pre></div>`;
-    return defaultFence(tokens, idx, opts, env, slf);
-  };
-  const defaultLinkOpen = md.renderer.rules.link_open || ((tokens, idx, opts, env, slf) => slf.renderToken(tokens, idx, opts));
-  md.renderer.rules.link_open = (tokens, idx, opts, env, slf) => {
-    const href = tokens[idx].attrGet('href') || '';
-    if (/^https?:/i.test(href)) { tokens[idx].attrSet('target', '_blank'); tokens[idx].attrSet('rel', 'noopener noreferrer'); }
-    return defaultLinkOpen(tokens, idx, opts, env, slf);
-  };
-  ['th_open', 'td_open'].forEach(rule => {
-    const defaultRule = md.renderer.rules[rule] || ((tokens, idx, opts, env, slf) => slf.renderToken(tokens, idx, opts));
-    md.renderer.rules[rule] = (tokens, idx, opts, env, slf) => {
-      normalizeTableAlignToken(tokens[idx]);
-      return defaultRule(tokens, idx, opts, env, slf);
-    };
-  });
+  installMarkdownEngineRules(md);
 
   function render(markdown = '') {
     const source = normalizeMarkdownSource(markdown);

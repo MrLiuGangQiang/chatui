@@ -150,8 +150,10 @@ function testBrowserMarkdownEngineEscapesWebDocumentsBeforeMarkdownParsing() {
   const parseIndex = source.indexOf('md.render(source)');
   assert.ok(escapeIndex >= 0, 'the browser markdown engine must use the web-document isolation helper');
   assert.ok(parseIndex > escapeIndex, 'web documents must be escaped before the Markdown parser runs');
-  assert.match(source, /shouldHighlightCode\(raw\)/, 'explicit highlighting must honor the code-size policy');
-  assert.match(source, /shouldHighlightCode\(raw, \{ auto: true \}\)/, 'auto highlighting must honor its smaller size policy');
+  const primitivesSource = fs.readFileSync(path.join(__dirname, '../../client/app/markdown/engine-primitives.js'), 'utf8');
+  assert.match(source, /createMarkdownHighlight\(global\.hljs\)/, 'the browser engine must reuse the shared highlight policy');
+  assert.match(primitivesSource, /shouldHighlightCode\(raw\)/, 'explicit highlighting must honor the code-size policy');
+  assert.match(primitivesSource, /shouldHighlightCode\(raw, \{ auto: true \}\)/, 'auto highlighting must honor its smaller size policy');
 }
 
 function testBrowserStreamingRendererUsesTheSameHighlightSizePolicy() {
@@ -162,8 +164,8 @@ function testBrowserStreamingRendererUsesTheSameHighlightSizePolicy() {
 
 function testBrowserMarkdownEngineUsesTheSameBreakPolicy() {
   const source = fs.readFileSync(path.join(__dirname, '../../client/app/markdown/browser-engine.js'), 'utf8');
-  assert.match(source, /MarkdownIt\(\{ html: true, breaks: true,/);
-  assert.doesNotMatch(source, /MarkdownIt\(\{ html: true, breaks: false,/);
+  assert.match(source, /MarkdownIt\(\{\s*html:\s*true,\s*breaks:\s*true,/);
+  assert.doesNotMatch(source, /MarkdownIt\(\{\s*html:\s*true,\s*breaks:\s*false,/);
 }
 
 module.exports = [

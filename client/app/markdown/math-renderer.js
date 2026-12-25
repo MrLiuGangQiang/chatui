@@ -1,8 +1,6 @@
 'use strict';
 
-function escapeHtml(value = '') {
-  return String(value).replace(/[&<>"'`]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[ch]));
-}
+const { escapeHtml } = require('./engine-primitives');
 
 function renderMath(raw = '', displayMode = false, katexInstance = null) {
   const source = String(raw || '');

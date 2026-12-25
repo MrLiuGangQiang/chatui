@@ -228,6 +228,68 @@
     });
   }
 
+  function escapeHtml(value = '') {
+    return String(value).replace(/[&<>"'`]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[ch]));
+  }
+
+  function markdownPluginExport(mod) {
+    return mod && (mod.default || mod.full || mod);
+  }
+
+  function createMarkdownHighlight(hljs) {
+    return function highlight(code, lang) {
+      const language = String(lang || '').trim().split(/\s+/)[0];
+      const raw = String(code || '');
+      const rawHtml = escapeHtml(raw);
+      try {
+        if (hljs && language && hljs.getLanguage?.(language) && shouldHighlightCode(raw)) {
+          const highlighted = hljs.highlight(raw, { language, ignoreIllegals: true }).value;
+          const body = highlightedTextMatchesSource(highlighted, raw) ? highlighted : rawHtml;
+          return `<pre><code class="hljs language-${escapeHtml(language)}">${body}</code></pre>`;
+        }
+        if (hljs && typeof hljs.highlightAuto === 'function' && shouldHighlightCode(raw, { auto: true })) {
+          const highlighted = hljs.highlightAuto(raw).value;
+          const body = highlightedTextMatchesSource(highlighted, raw) ? highlighted : rawHtml;
+          return `<pre><code class="hljs">${body}</code></pre>`;
+        }
+      } catch (err) {
+        console.warn('[markdown] highlight failed:', err);
+      }
+      return `<pre><code${language ? ` class="language-${escapeHtml(language)}"` : ''}>${rawHtml}</code></pre>`;
+    };
+  }
+
+  function installMarkdownEngineRules(md, { renderMermaidFence = null } = {}) {
+    if (!md?.renderer?.rules) throw new TypeError('markdown-it renderer rules are required');
+    const defaultFence = md.renderer.rules.fence;
+    md.renderer.rules.fence = (tokens, idx, opts, env, slf) => {
+      const token = tokens[idx];
+      const lang = (token.info || '').trim().split(/\s+/)[0].toLowerCase();
+      token.content = normalizeBlockquoteFencedCodeContent(token.content);
+      if (MERMAID_LANGS.has(lang)) {
+        const custom = typeof renderMermaidFence === 'function' ? renderMermaidFence(token.content, lang) : '';
+        if (custom) return custom;
+        return `<div class="mermaid-block markdown-mermaid-pending" data-mermaid-rendered="0"><pre><code class="language-mermaid">${escapeHtml(token.content)}</code></pre></div>`;
+      }
+      return defaultFence(tokens, idx, opts, env, slf);
+    };
+    const defaultLinkOpen = md.renderer.rules.link_open || ((tokens, idx, opts, env, slf) => slf.renderToken(tokens, idx, opts));
+    md.renderer.rules.link_open = (tokens, idx, opts, env, slf) => {
+      const href = tokens[idx].attrGet('href') || '';
+      if (/^https?:/i.test(href)) {
+        tokens[idx].attrSet('target', '_blank');
+        tokens[idx].attrSet('rel', 'noopener noreferrer');
+      }
+      return defaultLinkOpen(tokens, idx, opts, env, slf);
+    };
+    ['th_open', 'td_open'].forEach(rule => {
+      const defaultRule = md.renderer.rules[rule] || ((tokens, idx, opts, env, slf) => slf.renderToken(tokens, idx, opts));
+      md.renderer.rules[rule] = (tokens, idx, opts, env, slf) => {
+        normalizeTableAlignToken(tokens[idx]);
+        return defaultRule(tokens, idx, opts, env, slf);
+      };
+    });
+  }
   const api = Object.freeze({
     MERMAID_LANGS,
     MAX_EXPLICIT_HIGHLIGHT_LENGTH,
@@ -242,6 +304,10 @@
     normalizeBlockquoteFencedCodeContent,
     decodeHtmlEntities,
     highlightedTextMatchesSource,
+    escapeHtml,
+    markdownPluginExport,
+    createMarkdownHighlight,
+    installMarkdownEngineRules,
   });
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

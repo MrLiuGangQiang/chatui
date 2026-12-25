@@ -68,10 +68,106 @@ function testHighlightValidationDecodesOnlyRenderedTextEntities() {
   assert.strictEqual(primitives.highlightedTextMatchesSource('<span>changed</span>', '<a>'), false);
 }
 
+function testSharedMarkdownEngineHelpersKeepBrowserAndNodeRulesAligned() {
+  assert.strictEqual(primitives.escapeHtml('<a "x">'), '&lt;a &quot;x&quot;&gt;');
+  assert.strictEqual(primitives.markdownPluginExport({ default: { name: 'plugin' } }).name, 'plugin');
+
+  const hljs = {
+    getLanguage(language) { return language === 'js'; },
+    highlight() { return { value: '<span class="hljs-keyword">const</span>' }; },
+    highlightAuto() { return { value: '<span class="hljs-string">auto</span>' }; },
+  };
+  const highlight = primitives.createMarkdownHighlight(hljs);
+  assert.strictEqual(
+    highlight('const', 'js'),
+    '<pre><code class="hljs language-js"><span class="hljs-keyword">const</span></code></pre>',
+  );
+  assert.strictEqual(
+    highlight('<tag>', ''),
+    '<pre><code class="hljs">&lt;tag&gt;</code></pre>',
+    'unmatched highlighted output must fall back to escaped source',
+  );
+  assert.strictEqual(
+    primitives.createMarkdownHighlight(null)('<tag>', ''),
+    '<pre><code>&lt;tag&gt;</code></pre>',
+  );
+
+  const md = {
+    renderer: {
+      rules: {
+        fence: () => 'default-fence',
+        link_open: () => 'default-link',
+        th_open: () => 'default-th',
+        td_open: () => 'default-td',
+      },
+    },
+  };
+  primitives.installMarkdownEngineRules(md);
+  const mermaidToken = { info: 'mermaid', content: 'graph TD\nA-->B' };
+  const mermaid = md.renderer.rules.fence([mermaidToken], 0, {}, {}, { renderToken: () => 'fallback' });
+  assert.ok(mermaid.includes('mermaid-block markdown-mermaid-pending'));
+  assert.ok(mermaid.includes('graph TD'));
+  const link = createToken({ href: 'https://example.com/path' });
+  md.renderer.rules.link_open([link], 0, {}, {}, { renderToken: () => 'link' });
+  assert.strictEqual(link.attrGet('target'), '_blank');
+  assert.strictEqual(link.attrGet('rel'), 'noopener noreferrer');
+  const cell = createToken({ style: 'text-align: center;' });
+  md.renderer.rules.th_open([cell], 0, {}, {}, { renderToken: () => 'th' });
+  assert.strictEqual(cell.attrGet('class'), 'md-align-center');
+}
+
+function testBrowserMarkdownEngineUsesSharedHighlightAndMermaidRules() {
+  const browserEnginePath = require.resolve('../../client/app/markdown/browser-engine');
+  const keys = [
+    'markdownit', 'hljs', 'katex', 'markdownItTexmath', 'markdownitMultimdTable',
+    'markdownItTaskLists', 'markdownitEmoji', 'markdownitFootnote', 'markdownitDeflist',
+    'markdownitAbbr', 'markdownitMark', 'markdownitSub', 'markdownitSup',
+    'ChatUIMarkdownSanitizer', 'ChatUIMarkdownSourceNormalizer', 'ChatUIMarkdownLinkPolicy',
+    'ChatUICoreWebPreview', 'ChatUIMarkdownBrowserEngine',
+  ];
+  const previous = new Map(keys.map(key => [key, globalThis[key]]));
+  try {
+    globalThis.markdownit = require('markdown-it');
+    globalThis.hljs = {
+      getLanguage(language) { return language === 'js'; },
+      highlight() { return { value: '<span class="hljs-keyword">const</span> x = 1;\n' }; },
+      highlightAuto() { return { value: '' }; },
+    };
+    globalThis.katex = { renderToString() { return ''; } };
+    const noopPlugin = md => md;
+    for (const key of [
+      'markdownItTexmath', 'markdownitMultimdTable', 'markdownItTaskLists', 'markdownitEmoji',
+      'markdownitFootnote', 'markdownitDeflist', 'markdownitAbbr', 'markdownitMark',
+      'markdownitSub', 'markdownitSup',
+    ]) globalThis[key] = noopPlugin;
+    globalThis.ChatUIMarkdownSanitizer = { sanitizeHtml: html => html };
+    globalThis.ChatUIMarkdownSourceNormalizer = require('../../client/app/markdown/source-normalizer');
+    globalThis.ChatUIMarkdownLinkPolicy = require('../../client/app/markdown/link-policy');
+    globalThis.ChatUICoreWebPreview = {};
+    delete require.cache[browserEnginePath];
+    const browserEngine = require(browserEnginePath);
+    const engine = browserEngine.createMarkdownEngine();
+    assert.ok(engine, 'the browser engine must construct from browser globals');
+    const highlighted = engine.render(['```js', 'const x = 1;', '```'].join('\n'));
+    assert.ok(highlighted.includes('<code class="hljs language-js"><span class="hljs-keyword">const</span> x = 1;\n</code>'));
+    const mermaid = engine.render(['```mermaid', 'graph TD', 'A-->B', '```'].join('\n'));
+    assert.ok(mermaid.includes('data-mermaid-reserved-height='), 'browser Mermaid blocks must keep their reserved height');
+    assert.ok(mermaid.includes('graph TD'));
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    delete require.cache[browserEnginePath];
+  }
+}
+
 module.exports = [
   testSharedMarkdownEnginePrimitivesAreImmutableAndReusedByNodeEngine,
   testTaskListFallbackAddsSemanticClassesWithoutChangingExistingMarkup,
   testTableAlignmentMovesAllowedAlignmentToClassAndPreservesOtherStyle,
   testBlockquoteFenceNormalizationPreservesMixedAndReplContent,
   testHighlightValidationDecodesOnlyRenderedTextEntities,
+  testSharedMarkdownEngineHelpersKeepBrowserAndNodeRulesAligned,
+  testBrowserMarkdownEngineUsesSharedHighlightAndMermaidRules,
 ];

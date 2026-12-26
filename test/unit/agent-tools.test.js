@@ -560,6 +560,84 @@ async function testMcpFailsClosedWhenSelectedToolsCannotAllLoad() {
   assert.ok(error.cause instanceof Error, 'refresh failure must be preserved as internal cause');
 }
 
+async function testMcpReconcilesRemovedToolsAfterReadyCatalogRefresh() {
+  const schema = { type: 'object', properties: {}, additionalProperties: false };
+  const service = createPluginService({
+    initialConfig: {
+      mcpServers: {
+        authinex: { type: 'http', url: 'https://mcp.example.com/authinex', authMode: 'none' },
+      },
+    },
+    discoveryTtlMs: 0,
+    assertUrl: async () => true,
+    async fetchImpl(url, { body }) {
+      const { id, method } = JSON.parse(body);
+      if (method === 'notifications/initialized') return new Response('', { status: 202 });
+      const result = method === 'tools/list'
+        ? { tools: [{ name: 'search_kb', description: 'Search', inputSchema: schema, annotations: { readOnlyHint: true } }] }
+        : { capabilities: {} };
+      return Response.json({ jsonrpc: '2.0', id, result }, { headers: { 'Mcp-Session-Id': 'authinex-session' } });
+    },
+  });
+  const request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: ['authinex:search_kb', 'authinex:nexus_publish_trigger'],
+        clientTokens: {},
+      },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.deepStrictEqual(
+    descriptors.map(item => item.toolName),
+    ['search_kb'],
+    'removed tools in a refreshed ready catalog must not block valid explicit selections',
+  );
+}
+
+async function testMcpFailsClosedWhenAllSelectedToolsWereRemoved() {
+  const orders = plugin('orders', { tools: [tool('query')] });
+  const service = makePluginService([orders]);
+  service.publicPlugins = () => [orders];
+  const request = makeRequest({
+    capabilities: { mcp: { enabled: true, allowedToolIds: ['orders:removed'], clientTokens: {} } },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  await expectReject(
+    adapter.listTools(),
+    caught => caught?.code === 'PLUGINS_UNAVAILABLE' && caught?.fatal === true,
+    'a selection whose tools were all removed must fail closed instead of silently disabling MCP',
+  );
+}
+
+async function testMcpFailsClosedWhenSelectedServerRemainsUnavailable() {
+  const service = createPluginService({
+    initialConfig: {
+      mcpServers: {
+        authinex: { type: 'http', url: 'https://mcp.example.com/authinex', authMode: 'none' },
+      },
+    },
+    discoveryTtlMs: 0,
+    assertUrl: async () => true,
+    async fetchImpl() {
+      throw new Error('network unavailable');
+    },
+  });
+  const request = makeRequest({
+    capabilities: {
+      mcp: { enabled: true, allowedToolIds: ['authinex:search_kb'], clientTokens: {} },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  await expectReject(
+    adapter.listTools(),
+    caught => caught?.code === 'PLUGINS_UNAVAILABLE' && caught?.fatal === true,
+    'an unavailable selected MCP server must still fail closed',
+  );
+}
+
 async function testMcpRejectsUnselectedUnauthorizedAndInvalidSelection() {
   const { adapter } = makeLargeMultiServerFixture();
   await adapter.listTools();
@@ -1943,6 +2021,9 @@ module.exports = [
   testMcpToolsDefaultEnabledDoesNotRestrictExplicitSelection,
   testMcpRejectsNonMcpSelectionAndKeepsNamesSafeAndStable,
   testMcpFailsClosedWhenSelectedToolsCannotAllLoad,
+  testMcpReconcilesRemovedToolsAfterReadyCatalogRefresh,
+  testMcpFailsClosedWhenSelectedServerRemainsUnavailable,
+  testMcpFailsClosedWhenAllSelectedToolsWereRemoved,
   testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls,
   testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCredentials,
   testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem,

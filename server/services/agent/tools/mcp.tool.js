@@ -506,13 +506,45 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
     let unresolved = unresolvedToolIds(selected);
     if (unresolved.length) {
       let refreshError = null;
+      let refreshed = false;
       if (typeof pluginService?.ensureTools === 'function') {
-        try { await pluginService.ensureTools(); }
-        catch (error) { refreshError = error; }
+        try {
+          await pluginService.ensureTools();
+          refreshed = true;
+        } catch (error) {
+          refreshError = error;
+        }
         selected = resolveSelected();
         unresolved = unresolvedToolIds(selected);
       }
-      if (unresolved.length) throw selectedToolsUnavailableError(refreshError);
+      if (unresolved.length) {
+        if (!refreshed || refreshError || selectionMode !== 'explicit') {
+          throw selectedToolsUnavailableError(refreshError);
+        }
+        let publishedPlugins = null;
+        try {
+          publishedPlugins = typeof pluginService?.publicPlugins === 'function'
+            ? pluginService.publicPlugins()
+            : null;
+        } catch {
+          publishedPlugins = null;
+        }
+        if (!Array.isArray(publishedPlugins)) throw selectedToolsUnavailableError();
+        const readyServerIds = new Set(publishedPlugins
+          .filter(plugin => plugin?.type === 'mcp' && plugin.enabled !== false && plugin.availability === 'ready')
+          .map(plugin => stringValue(plugin.id))
+          .filter(Boolean));
+        // A refreshed ready catalog is authoritative for removed tool IDs. Keep the
+        // remaining explicit selection working, but never mask an unavailable server.
+        const staleToolIds = unresolved.filter(toolId => {
+          const separator = toolId.lastIndexOf(':');
+          return separator > 0 && readyServerIds.has(toolId.slice(0, separator));
+        });
+        if (staleToolIds.length !== unresolved.length) throw selectedToolsUnavailableError();
+        const staleSet = new Set(staleToolIds);
+        selectedToolIds = selectedToolIds.filter(toolId => !staleSet.has(toolId));
+        if (!selectedToolIds.length) throw selectedToolsUnavailableError();
+      }
     }
     if (!selected.length) {
       catalog = { servers: [], toolByModelName: new Map(), revision: '' };

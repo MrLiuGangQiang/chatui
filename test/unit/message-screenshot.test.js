@@ -26,6 +26,36 @@ function createMessageDom(role, contentHtml) {
   return { dom, message: dom.window.document.querySelector('.message') };
 }
 
+function setElementRect(element, { x = 0, y = 0, width = 0, height = 0 } = {}) {
+  element.getBoundingClientRect = () => ({
+    x,
+    y,
+    left: x,
+    top: y,
+    right: x + width,
+    bottom: y + height,
+    width,
+    height,
+    toJSON() { return this; },
+  });
+}
+
+function setMessageGeometry(message, {
+  messageWidth,
+  bubbleWidth = messageWidth,
+  messageLeft = 0,
+  bubbleLeft = 0,
+  height = 0,
+} = {}) {
+  const wrap = message.querySelector('.bubble-wrap');
+  const bubble = message.querySelector('.bubble');
+  const content = message.querySelector('.content');
+  setElementRect(message, { x: messageLeft, width: messageWidth, height });
+  setElementRect(wrap, { x: bubbleLeft, width: bubbleWidth, height });
+  setElementRect(bubble, { x: bubbleLeft, width: bubbleWidth, height });
+  setElementRect(content, { x: bubbleLeft, width: bubbleWidth, height });
+}
+
 function createAssistantScreenshotWorkflowDom() {
   const dom = new JSDOM(`
     <template id="messageTemplate">
@@ -69,7 +99,7 @@ async function settleScreenshotWorkflow() {
   }
 }
 
-function testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature() {
+function testScreenshotCardPreservesRenderedMessageAndAddsOnlyChatUiSignature() {
   require('../../client/features/messages/message-model');
   require('../../client/features/messages/message-domain');
   const { dom, message } = createMessageDom('assistant', `
@@ -100,33 +130,49 @@ function testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature() 
   try {
     assert.strictEqual(appContext.getWorkflowModule('messageScreenshot'), messageScreenshot,
       'the screenshot module must register with the browser workflow registry');
+    message.dataset.rawText = '**raw transcript must not enter the clone**';
+    message.dataset.imageContext = 'data:image/png;base64,RAW_CONTEXT_SHOULD_NOT_CLONE';
     const now = new Date(2026, 11, 24, 9, 8, 7);
     const card = messageScreenshot.createScreenshotCard(message, { now });
 
-    assert.strictEqual(card.querySelector('.chatui-screenshot-brand strong').textContent, 'ChatUI');
-    assert.strictEqual(card.querySelector('.chatui-screenshot-signature-copy span').textContent, '由 ChatUI 生成 · 对话截图');
-    assert.strictEqual(card.querySelector('.chatui-screenshot-role').textContent, 'AI 回答');
-    assert.strictEqual(card.querySelector('.chatui-screenshot-date').textContent, '2026.12.24');
-    assert.strictEqual(card.querySelector('.chatui-screenshot-brand-logo').getAttribute('src'), 'https://chatui.example/favicon.svg');
+    assert.strictEqual(card.querySelector('.chatui-screenshot-header,.chatui-screenshot-brand,.chatui-screenshot-role'), null,
+      'the screenshot must not add an independent role/header card around the live message');
+    const stage = card.querySelector('.chatui-screenshot-stage');
+    const clonedMessage = card.querySelector('.chatui-screenshot-stage > .chatui-screenshot-message');
+    assert.ok(stage && clonedMessage, 'the cloned live message must stay inside the capture stage');
+    assert.strictEqual(clonedMessage.classList.contains('message'), true);
+    assert.strictEqual(clonedMessage.classList.contains('assistant'), true);
+    assert.strictEqual(clonedMessage.classList.contains('has-meta'), false,
+      'floating timestamp chrome must not reserve screenshot layout');
+    assert.strictEqual(clonedMessage.hasAttribute('data-raw-text'), false,
+      'large runtime transcript metadata must not be cloned into the screenshot DOM');
+    assert.strictEqual(clonedMessage.hasAttribute('data-image-context'), false,
+      'large runtime attachment context must not be cloned into the screenshot DOM');
 
-    const capturedContent = card.querySelector('.chatui-screenshot-content');
-    assert.ok(capturedContent, 'the card must contain the cloned message body');
+    assert.strictEqual(card.querySelector('.chatui-screenshot-signature-copy strong').textContent, 'ChatUI');
+    assert.strictEqual(card.querySelector('.chatui-screenshot-signature-copy span').textContent, '由 ChatUI 生成 · 对话截图');
+    assert.strictEqual(card.querySelector('.chatui-screenshot-date').textContent, '2026.12.24');
+    assert.strictEqual(card.querySelector('.chatui-screenshot-signature-logo').getAttribute('src'), 'https://chatui.example/favicon.svg');
+
+    const capturedContent = card.querySelector('.chatui-screenshot-message .content.markdown-body.chatui-screenshot-content');
+    assert.ok(capturedContent, 'the clone must keep the live message content classes so page styles still match');
     assert.match(capturedContent.textContent, /结论/);
     assert.match(capturedContent.textContent, /折叠内容/);
     assert.strictEqual(capturedContent.querySelectorAll('.reasoning-panel,.agent-live-trace,.intent-reasoning-trace,.pending-feedback,.route-execution-preview').length, 0,
       'reasoning, agent traces, waiting states, and internal route previews must not enter the screenshot');
     assert.strictEqual(capturedContent.querySelectorAll('.code-copy-icon,.code-expand-toggle,.image-edit-entry,[data-image-edit-entry]').length, 0,
       'interactive code and image action chrome must be removed');
-    assert.strictEqual(capturedContent.querySelector('.code-block').classList.contains('code-block-expanded'), true);
-    assert.strictEqual(capturedContent.querySelector('.code-block').classList.contains('code-block-collapsed'), false);
-    assert.strictEqual(capturedContent.querySelector('.code-block').classList.contains('chatui-screenshot-code-has-lang'), true);
-    assert.strictEqual(capturedContent.querySelector('details').open, true);
-    assert.strictEqual(capturedContent.querySelector('img.generated-thumb').style.getPropertyValue('--chatui-screenshot-img-ratio'), '2048 / 1024');
+    assert.strictEqual(capturedContent.querySelector('.code-block').classList.contains('code-block-collapsed'), true,
+      'collapsed code blocks must keep the current visible state in a WYSIWYG screenshot');
+    assert.strictEqual(capturedContent.querySelector('.code-block').classList.contains('code-block-expanded'), false);
+    assert.strictEqual(capturedContent.querySelector('details').open, false,
+      'closed details must stay closed when capturing what is currently rendered');
     assert.ok(capturedContent.querySelector('.table-wrap table'));
     assert.ok(capturedContent.querySelector('.katex'));
 
     assert.ok(message.querySelector('.reasoning-panel'), 'the live message must not be mutated');
     assert.ok(message.querySelector('.code-block-collapsed'), 'code collapse state in the transcript must stay intact');
+    assert.strictEqual(message.querySelector('details').open, false);
   } finally {
     dom.window.close();
   }
@@ -151,7 +197,10 @@ function testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControl
   try {
     const card = messageScreenshot.createScreenshotCard(message, { now: new Date(2026, 11, 24) });
     assert.strictEqual(card.classList.contains('chatui-screenshot-card--user'), true);
-    assert.strictEqual(card.querySelector('.chatui-screenshot-role').textContent, '我的消息');
+    assert.strictEqual(card.querySelector('.chatui-screenshot-role'), null,
+      'the user screenshot must not add an extra role badge');
+    const clonedMessage = card.querySelector('.chatui-screenshot-message.message.user');
+    assert.ok(clonedMessage, 'the user screenshot must preserve the live user message classes');
 
     const quote = card.querySelector('.sent-quote-preview');
     assert.strictEqual(quote.tagName, 'DIV', 'the quote preview must become non-interactive in the screenshot');
@@ -165,10 +214,12 @@ function testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControl
     assert.strictEqual(fileChip.hasAttribute('onclick'), false);
 
     const capturedContent = card.querySelector('.chatui-screenshot-content');
+    assert.ok(capturedContent.classList.contains('content') && capturedContent.classList.contains('markdown-body'),
+      'page-facing content classes must remain on the clone');
     assert.strictEqual(capturedContent.querySelectorAll('script,iframe,input[type="text"]').length, 0);
     assert.match(capturedContent.textContent, /这是我的问题/);
     assert.doesNotMatch(capturedContent.textContent, /__screenshotLeak|secret|internal comment/);
-    assert.strictEqual(capturedContent.querySelector('img.user-attachment-image').style.getPropertyValue('--chatui-screenshot-img-ratio'), '1200 / 800');
+    assert.ok(capturedContent.querySelector('img.user-attachment-image'));
 
     const checkbox = capturedContent.querySelector('input.task-list-item-checkbox');
     assert.ok(checkbox, 'task list checkboxes are message content and must remain visible');
@@ -176,6 +227,126 @@ function testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControl
 
     const walker = dom.window.document.createTreeWalker(capturedContent, 128);
     assert.strictEqual(walker.nextNode(), null, 'HTML comments must not be carried into the screenshot DOM');
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testScreenshotCardUsesMeasuredBubbleWidthAndCropsAlignedMessages() {
+  const assistant = createMessageDom('assistant', '<p>桌面回答</p>');
+  const mobile = createMessageDom('assistant', '<p>手机回答</p>');
+  const image = createMessageDom('assistant', '<div class="generated-image-grid"><img src="data:image/png;base64,AAAA" alt="图片" /></div>');
+  const user = createMessageDom('user', '<div class="plain-text">用户消息</div>');
+  try {
+    setMessageGeometry(assistant.message, { messageWidth: 1040, bubbleWidth: 1040, height: 320 });
+    setMessageGeometry(mobile.message, { messageWidth: 370, bubbleWidth: 370, height: 240 });
+    setMessageGeometry(image.message, { messageWidth: 1040, bubbleWidth: 360, messageLeft: 200, bubbleLeft: 200, height: 160 });
+    setMessageGeometry(user.message, { messageWidth: 1040, bubbleWidth: 117, messageLeft: 200, bubbleLeft: 1123, height: 80 });
+
+    const desktopCard = messageScreenshot.createScreenshotCard(assistant.message);
+    const mobileCard = messageScreenshot.createScreenshotCard(mobile.message);
+    const imageCard = messageScreenshot.createScreenshotCard(image.message);
+    const userCard = messageScreenshot.createScreenshotCard(user.message);
+
+    assert.strictEqual(desktopCard.style.width, '1040px', 'desktop capture width must follow the rendered bubble');
+    assert.strictEqual(mobileCard.style.width, '370px', 'mobile capture width must follow the rendered bubble');
+    assert.strictEqual(imageCard.style.width, '360px', 'shrink-wrapped image bubbles must not capture the whole empty row');
+    assert.strictEqual(imageCard.style.getPropertyValue('--chatui-screenshot-message-width'), '1040px',
+      'the cloned message keeps its original layout width while the card crops to the bubble');
+    assert.strictEqual(userCard.style.width, '117px');
+    assert.strictEqual(userCard.style.getPropertyValue('--chatui-screenshot-offset-x'), '-923px',
+      'right-aligned user bubbles must be shifted to the capture origin');
+  } finally {
+    assistant.dom.window.close();
+    mobile.dom.window.close();
+    image.dom.window.close();
+    user.dom.window.close();
+  }
+}
+
+function testScreenshotCardPreservesResolvedPageBubbleAndMarkdownStyles() {
+  const dom = new JSDOM(`<!doctype html><html><head><style>
+    body { background-color: rgb(12, 34, 56); }
+    .messages { background-color: rgb(22, 44, 66); }
+    .message.assistant .bubble {
+      background-color: rgb(11, 22, 33);
+      color: rgb(44, 55, 66);
+      padding: 29px 31px;
+      border-radius: 23px;
+    }
+    .message.assistant .content.markdown-body {
+      color: rgb(77, 88, 99);
+      font-family: "ChatUI Test Serif";
+      font-size: 23px;
+      line-height: 2.1;
+    }
+    .message.assistant .markdown-body p { margin: 17px 0; }
+  </style></head><body><main class="messages">
+    <article class="message assistant has-meta">
+      <div class="bubble-wrap">
+        <div class="message-meta">刚刚</div>
+        <div class="bubble"><div class="content markdown-body"><p>保真样式</p></div></div>
+        <div class="msg-actions"><button class="screenshot-btn" type="button">截图</button></div>
+      </div>
+    </article>
+  </main></body></html>`, { url: 'https://chatui.example/' });
+  const document = dom.window.document;
+  const message = document.querySelector('.message');
+  setMessageGeometry(message, { messageWidth: 800, bubbleWidth: 800, height: 300 });
+  try {
+    const card = messageScreenshot.createScreenshotCard(message);
+    document.body.appendChild(card);
+    const sourceBubble = message.querySelector('.bubble');
+    const targetBubble = card.querySelector('.chatui-screenshot-message .bubble');
+    const sourceContent = message.querySelector('.content');
+    const targetContent = card.querySelector('.chatui-screenshot-content');
+    const sourceParagraph = message.querySelector('.markdown-body p');
+    const targetParagraph = card.querySelector('.markdown-body p');
+    const sourceBubbleStyle = dom.window.getComputedStyle(sourceBubble);
+    const targetBubbleStyle = dom.window.getComputedStyle(targetBubble);
+    const sourceContentStyle = dom.window.getComputedStyle(sourceContent);
+    const targetContentStyle = dom.window.getComputedStyle(targetContent);
+
+    assert.strictEqual(card.style.width, '800px');
+    assert.strictEqual(targetBubbleStyle.backgroundColor, sourceBubbleStyle.backgroundColor,
+      'the screenshot must keep the current bubble background instead of a fixed white card');
+    assert.strictEqual(targetBubbleStyle.color, sourceBubbleStyle.color);
+    assert.strictEqual(targetBubbleStyle.padding, sourceBubbleStyle.padding);
+    assert.strictEqual(targetBubbleStyle.borderRadius, sourceBubbleStyle.borderRadius);
+    assert.strictEqual(targetContentStyle.color, sourceContentStyle.color);
+    assert.strictEqual(targetContentStyle.fontFamily, sourceContentStyle.fontFamily);
+    assert.strictEqual(targetContentStyle.fontSize, sourceContentStyle.fontSize);
+    assert.strictEqual(targetContentStyle.lineHeight, sourceContentStyle.lineHeight);
+    assert.strictEqual(dom.window.getComputedStyle(targetParagraph).margin, dom.window.getComputedStyle(sourceParagraph).margin);
+    assert.strictEqual(dom.window.getComputedStyle(card).backgroundColor, 'rgb(12, 34, 56)',
+      'the capture card must carry the live page backdrop');
+    assert.strictEqual(dom.window.getComputedStyle(card.querySelector('.chatui-screenshot-stage')).backgroundColor, 'rgb(22, 44, 66)',
+      'the capture stage must carry the live messages background layer');
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testScreenshotCardMaterializesOrderedListMarkersWithoutMutatingMessage() {
+  const { dom, message } = createMessageDom('assistant', `
+    <ol>
+      <li>第一项</li>
+      <li>第二项<ol><li>子项甲</li><li>子项乙</li></ol></li>
+      <li>第三项</li>
+    </ol>
+    <ol><li>另一组一</li><li>另一组二</li></ol>
+  `);
+  try {
+    const card = messageScreenshot.createScreenshotCard(message, { now: new Date(2026, 11, 24) });
+    const lists = [...card.querySelectorAll('.chatui-screenshot-content ol')];
+    const labels = list => [...list.children]
+      .filter(child => child.tagName === 'LI')
+      .map(child => child.style.getPropertyValue('--chatui-screenshot-ol-marker'));
+    assert.deepStrictEqual(labels(lists[0]), ['"1."', '"2."', '"3."']);
+    assert.deepStrictEqual(labels(lists[0].querySelector('ol')), ['"1."', '"2."']);
+    assert.deepStrictEqual(labels(lists[1]), ['"1."', '"2."']);
+    assert.strictEqual(message.querySelector('li').style.getPropertyValue('--chatui-screenshot-ol-marker'), '',
+      'marker materialization must only touch the screenshot clone');
   } finally {
     dom.window.close();
   }
@@ -190,10 +361,22 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
   assert.ok(index.includes('styles/message-actions-text.css?v=0.4.0-canonical-toolbar'));
   assert.ok(index.includes('client/app/message-workflow.js?v=1.3.55-canonical-action-order'));
-  assert.ok(index.includes('styles/message-screenshot.css?v=1.2.10-screenshot-progress-spinner'));
-  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.2.9-consistent-camera-icon'));
+  assert.ok(index.includes('styles/message-screenshot.css?v=1.3.0-wysiwyg-message'));
+  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.3.0-wysiwyg-message'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
   assert.ok(!css.includes('.chatui-screenshot-kaleidoscope'), 'the decorative kaleidoscope effect must stay removed');
+  assert.ok(!css.includes('.chatui-screenshot-header'), 'the screenshot must not add an independent header card');
+  assert.ok(!css.includes('.chatui-screenshot-role'), 'the screenshot must not add a separate role badge');
+  const captureRuleStart = css.indexOf('.chatui-screenshot-card[data-chatui-screenshot-card] {');
+  const captureRuleEnd = css.indexOf('.chatui-screenshot-card[data-chatui-screenshot-card] *', captureRuleStart);
+  const captureRule = css.slice(captureRuleStart, captureRuleEnd);
+  assert.ok(captureRuleStart >= 0 && captureRuleEnd > captureRuleStart);
+  assert.ok(!captureRule.includes('width: 760px !important;'), 'capture width must follow the live message instead of a fixed card');
+  assert.ok(captureRule.includes('width: var(--chatui-screenshot-width'), 'the capture card must use the measured live width');
+  assert.ok(!css.includes('font-size: 15.5px !important;'), 'the screenshot must not override the live Markdown font size');
+  assert.ok(css.includes('.chatui-screenshot-stage'), 'the capture must keep a stage for the live messages background');
+  assert.ok(css.includes('width: var(--chatui-screenshot-message-width'), 'the cloned message must retain its live layout width');
+  assert.ok(css.includes('content: var(--chatui-screenshot-ol-marker'), 'ordered-list markers must be materialized for the rasterizer');
   assert.ok(css.includes('.chatui-screenshot-preview-copy'), 'the preview must provide a one-click copy action');
   assert.ok(css.includes('.chatui-screenshot-preview-secondary svg'), 'preview close actions must expose icon styling');
   assert.ok(!css.includes('.chatui-screenshot-preview-close {'), 'the preview must not style a duplicate header close button');
@@ -301,6 +484,7 @@ async function testRenderMessageScreenshotPreparesContentAndReturnsSignedPng() {
     <p>可复制的回答</p>
     <img data-persisted-src="indexeddb://image-1" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="生成图片" />
   `);
+  setMessageGeometry(message, { messageWidth: 1040, bubbleWidth: 1040, height: 400 });
   try {
     const fakeBlob = { size: 4096, type: 'image/png' };
     const events = [];
@@ -312,10 +496,12 @@ async function testRenderMessageScreenshotPreparesContentAndReturnsSignedPng() {
         events.push('prepare');
         message.querySelector('img').setAttribute('src', 'data:image/png;base64,AAAA');
       },
-      domToBlob: async card => {
+      domToBlob: async (card, renderOptions) => {
         events.push('render');
         assert.strictEqual(card.isConnected, true, 'the card must be attached while rasterizing');
-        assert.strictEqual(card.querySelector('.chatui-screenshot-content img').getAttribute('src'), 'data:image/png;base64,AAAA',
+        assert.strictEqual(renderOptions.backgroundColor, null,
+          'capture must not force a white background over the current skin');
+        assert.strictEqual(card.querySelector('.chatui-screenshot-message .content img').getAttribute('src'), 'data:image/png;base64,AAAA',
           'persisted images must be hydrated before the screenshot card is cloned');
         assert.match(card.querySelector('.chatui-screenshot-signature-copy span').textContent, /由 ChatUI 生成/);
         return fakeBlob;
@@ -328,7 +514,7 @@ async function testRenderMessageScreenshotPreparesContentAndReturnsSignedPng() {
     assert.deepStrictEqual(events, ['prepare', 'layout', 'render']);
     assert.strictEqual(result.status, 'rendered');
     assert.strictEqual(result.blob, fakeBlob);
-    assert.strictEqual(result.width, 760);
+    assert.strictEqual(result.width, 1040, 'render metadata must report the measured live message width');
     assert.strictEqual(result.height, 900);
     assert.strictEqual(result.scale, 2);
     assert.strictEqual(dom.window.document.querySelector('[data-chatui-screenshot-card]'), null,
@@ -633,6 +819,7 @@ async function testCaptureMessageScreenshotOpensPreviewAfterRender() {
     </article>
   `);
   const message = document.querySelector('.message.assistant');
+  setMessageGeometry(message, { messageWidth: 880, bubbleWidth: 880, height: 360 });
   try {
     let releaseRender;
     const renderGate = new Promise(resolve => { releaseRender = resolve; });
@@ -692,7 +879,7 @@ async function testCaptureMessageScreenshotOpensPreviewAfterRender() {
     releaseRender();
     const result = await pending;
     assert.strictEqual(result.status, 'preview');
-    assert.strictEqual(result.width, 760);
+    assert.strictEqual(result.width, 880);
     assert.strictEqual(result.height, 700);
     assert.strictEqual(result.scale, 2);
     assert.strictEqual(document.querySelector('[data-chatui-screenshot-progress]'), null,
@@ -1111,8 +1298,11 @@ async function testScreenshotFinalizesActiveStreamingMarkdownBeforeCapture() {
 }
 
 module.exports = [
-  testScreenshotCardSanitizesRenderedMessageAndIncludesChatUiSignature,
+  testScreenshotCardPreservesRenderedMessageAndAddsOnlyChatUiSignature,
   testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControls,
+  testScreenshotCardUsesMeasuredBubbleWidthAndCropsAlignedMessages,
+  testScreenshotCardPreservesResolvedPageBubbleAndMarkdownStyles,
+  testScreenshotCardMaterializesOrderedListMarkersWithoutMutatingMessage,
   testScreenshotActionUsesSimpleLabelAndPreviewStylesExist,
   testScreenshotButtonUsesSharedActionPaletteWithoutPostSkinOverride,
   testScreenshotIconUsesSameLineStyleAsOtherMessageActions,

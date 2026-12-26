@@ -99,7 +99,7 @@ async function settleScreenshotWorkflow() {
   }
 }
 
-function testScreenshotCardPreservesRenderedMessageAndAddsOnlyChatUiSignature() {
+function testScreenshotCardPreservesRenderedMessageAndAddsSignedFrame() {
   require('../../client/features/messages/message-model');
   require('../../client/features/messages/message-domain');
   const { dom, message } = createMessageDom('assistant', `
@@ -138,8 +138,17 @@ function testScreenshotCardPreservesRenderedMessageAndAddsOnlyChatUiSignature() 
     assert.strictEqual(card.querySelector('.chatui-screenshot-header,.chatui-screenshot-brand,.chatui-screenshot-role'), null,
       'the screenshot must not add an independent role/header card around the live message');
     const stage = card.querySelector('.chatui-screenshot-stage');
-    const clonedMessage = card.querySelector('.chatui-screenshot-stage > .chatui-screenshot-message');
-    assert.ok(stage && clonedMessage, 'the cloned live message must stay inside the capture stage');
+    const signatureBars = [...card.querySelectorAll('.chatui-screenshot-signature-bar')];
+    const messageViewport = card.querySelector('.chatui-screenshot-message-viewport');
+    const clonedMessage = messageViewport?.querySelector('.chatui-screenshot-message');
+    assert.ok(stage && messageViewport && clonedMessage, 'the cloned live message must stay inside the capture viewport');
+    assert.strictEqual(signatureBars.length, 2, 'the screenshot must carry a ChatUI signature at the top and bottom');
+    assert.strictEqual(signatureBars[0].classList.contains('chatui-screenshot-signature-bar--top'), true);
+    assert.strictEqual(signatureBars[1].classList.contains('chatui-screenshot-signature-bar--bottom'), true);
+    assert.strictEqual(signatureBars[0].nextElementSibling, messageViewport,
+      'the top signature must sit before the message viewport');
+    assert.strictEqual(signatureBars[1].previousElementSibling, messageViewport,
+      'the bottom signature must sit after the message viewport');
     assert.strictEqual(clonedMessage.classList.contains('message'), true);
     assert.strictEqual(clonedMessage.classList.contains('assistant'), true);
     assert.strictEqual(clonedMessage.classList.contains('has-meta'), false,
@@ -149,10 +158,14 @@ function testScreenshotCardPreservesRenderedMessageAndAddsOnlyChatUiSignature() 
     assert.strictEqual(clonedMessage.hasAttribute('data-image-context'), false,
       'large runtime attachment context must not be cloned into the screenshot DOM');
 
-    assert.strictEqual(card.querySelector('.chatui-screenshot-signature-copy strong').textContent, 'ChatUI');
-    assert.strictEqual(card.querySelector('.chatui-screenshot-signature-copy span').textContent, '由 ChatUI 生成 · 对话截图');
-    assert.strictEqual(card.querySelector('.chatui-screenshot-date').textContent, '2026.12.24');
-    assert.strictEqual(card.querySelector('.chatui-screenshot-signature-logo').getAttribute('src'), 'https://chatui.example/favicon.svg');
+    assert.strictEqual(messageScreenshot.formatScreenshotDateTime(now), '2026.12.24 09:08:07');
+    for (const bar of signatureBars) {
+      assert.strictEqual(bar.querySelector('.chatui-screenshot-signature-copy strong').textContent, 'ChatUI');
+      assert.strictEqual(bar.querySelector('.chatui-screenshot-signature-copy span').textContent, '由 ChatUI 生成 · 对话截图');
+      assert.strictEqual(bar.querySelector('.chatui-screenshot-date').textContent, '2026.12.24 09:08:07',
+        'both signatures must include the capture date and time');
+      assert.strictEqual(bar.querySelector('.chatui-screenshot-signature-logo').getAttribute('src'), 'https://chatui.example/favicon.svg');
+    }
 
     const capturedContent = card.querySelector('.chatui-screenshot-message .content.markdown-body.chatui-screenshot-content');
     assert.ok(capturedContent, 'the clone must keep the live message content classes so page styles still match');
@@ -248,14 +261,26 @@ function testScreenshotCardUsesMeasuredBubbleWidthAndCropsAlignedMessages() {
     const imageCard = messageScreenshot.createScreenshotCard(image.message);
     const userCard = messageScreenshot.createScreenshotCard(user.message);
 
-    assert.strictEqual(desktopCard.style.width, '1040px', 'desktop capture width must follow the rendered bubble');
-    assert.strictEqual(mobileCard.style.width, '370px', 'mobile capture width must follow the rendered bubble');
-    assert.strictEqual(imageCard.style.width, '360px', 'shrink-wrapped image bubbles must not capture the whole empty row');
+    const padding = messageScreenshot.SCREENSHOT_PADDING;
+    const minContentWidth = messageScreenshot.MIN_SCREENSHOT_CONTENT_WIDTH;
+    assert.strictEqual(padding, 20);
+    assert.strictEqual(minContentWidth, 320);
+    for (const card of [desktopCard, mobileCard, imageCard, userCard]) {
+      assert.strictEqual(card.style.getPropertyValue('--chatui-screenshot-padding'), '20px',
+        'the card must reserve a visible frame gutter around the content and signatures');
+    }
+    assert.strictEqual(desktopCard.style.width, '1080px', 'desktop capture width must include the frame gutter around the rendered bubble');
+    assert.strictEqual(mobileCard.style.width, '410px', 'mobile capture width must include the frame gutter around the rendered bubble');
+    assert.strictEqual(imageCard.style.width, '400px', 'shrink-wrapped image bubbles must keep their gutter without capturing the whole empty row');
     assert.strictEqual(imageCard.style.getPropertyValue('--chatui-screenshot-message-width'), '1040px',
-      'the cloned message keeps its original layout width while the card crops to the bubble');
-    assert.strictEqual(userCard.style.width, '117px');
-    assert.strictEqual(userCard.style.getPropertyValue('--chatui-screenshot-offset-x'), '-923px',
-      'right-aligned user bubbles must be shifted to the capture origin');
+      'the cloned message keeps its original layout width while the viewport crops to the bubble');
+    assert.strictEqual(userCard.style.width, String(minContentWidth + padding * 2) + 'px',
+      'short user bubbles must still keep enough frame width for the top and bottom signatures');
+    assert.strictEqual(
+      userCard.style.getPropertyValue('--chatui-screenshot-offset-x'),
+      String(-923 + (minContentWidth - 117)) + 'px',
+      'right-aligned user bubbles stay right-aligned inside the wider signature frame',
+    );
   } finally {
     assistant.dom.window.close();
     mobile.dom.window.close();
@@ -307,7 +332,7 @@ function testScreenshotCardPreservesResolvedPageBubbleAndMarkdownStyles() {
     const sourceContentStyle = dom.window.getComputedStyle(sourceContent);
     const targetContentStyle = dom.window.getComputedStyle(targetContent);
 
-    assert.strictEqual(card.style.width, '800px');
+    assert.strictEqual(card.style.width, '840px');
     assert.strictEqual(targetBubbleStyle.backgroundColor, sourceBubbleStyle.backgroundColor,
       'the screenshot must keep the current bubble background instead of a fixed white card');
     assert.strictEqual(targetBubbleStyle.color, sourceBubbleStyle.color);
@@ -361,8 +386,8 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
   assert.ok(index.includes('styles/message-actions-text.css?v=0.4.0-canonical-toolbar'));
   assert.ok(index.includes('client/app/message-workflow.js?v=1.3.55-canonical-action-order'));
-  assert.ok(index.includes('styles/message-screenshot.css?v=1.3.0-wysiwyg-message'));
-  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.3.0-wysiwyg-message'));
+  assert.ok(index.includes('styles/message-screenshot.css?v=1.4.0-signature-frame'));
+  assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.4.0-signature-frame'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');
   assert.ok(!css.includes('.chatui-screenshot-kaleidoscope'), 'the decorative kaleidoscope effect must stay removed');
   assert.ok(!css.includes('.chatui-screenshot-header'), 'the screenshot must not add an independent header card');
@@ -375,6 +400,10 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
   assert.ok(captureRule.includes('width: var(--chatui-screenshot-width'), 'the capture card must use the measured live width');
   assert.ok(!css.includes('font-size: 15.5px !important;'), 'the screenshot must not override the live Markdown font size');
   assert.ok(css.includes('.chatui-screenshot-stage'), 'the capture must keep a stage for the live messages background');
+  assert.ok(css.includes('padding: var(--chatui-screenshot-padding'), 'the capture must reserve visible space around the content');
+  assert.ok(css.includes('.chatui-screenshot-message-viewport'), 'the capture needs a clipping viewport inside the padded stage');
+  assert.ok(css.includes('.chatui-screenshot-signature-bar--top'), 'the capture must render a top ChatUI signature');
+  assert.ok(css.includes('.chatui-screenshot-signature-bar--bottom'), 'the capture must render a bottom ChatUI signature');
   assert.ok(css.includes('width: var(--chatui-screenshot-message-width'), 'the cloned message must retain its live layout width');
   assert.ok(css.includes('content: var(--chatui-screenshot-ol-marker'), 'ordered-list markers must be materialized for the rasterizer');
   assert.ok(css.includes('.chatui-screenshot-preview-copy'), 'the preview must provide a one-click copy action');
@@ -514,7 +543,7 @@ async function testRenderMessageScreenshotPreparesContentAndReturnsSignedPng() {
     assert.deepStrictEqual(events, ['prepare', 'layout', 'render']);
     assert.strictEqual(result.status, 'rendered');
     assert.strictEqual(result.blob, fakeBlob);
-    assert.strictEqual(result.width, 1040, 'render metadata must report the measured live message width');
+    assert.strictEqual(result.width, 1080, 'render metadata must report the framed card width including the gutter');
     assert.strictEqual(result.height, 900);
     assert.strictEqual(result.scale, 2);
     assert.strictEqual(dom.window.document.querySelector('[data-chatui-screenshot-card]'), null,
@@ -879,7 +908,7 @@ async function testCaptureMessageScreenshotOpensPreviewAfterRender() {
     releaseRender();
     const result = await pending;
     assert.strictEqual(result.status, 'preview');
-    assert.strictEqual(result.width, 880);
+    assert.strictEqual(result.width, 920);
     assert.strictEqual(result.height, 700);
     assert.strictEqual(result.scale, 2);
     assert.strictEqual(document.querySelector('[data-chatui-screenshot-progress]'), null,
@@ -1298,7 +1327,7 @@ async function testScreenshotFinalizesActiveStreamingMarkdownBeforeCapture() {
 }
 
 module.exports = [
-  testScreenshotCardPreservesRenderedMessageAndAddsOnlyChatUiSignature,
+  testScreenshotCardPreservesRenderedMessageAndAddsSignedFrame,
   testUserScreenshotCardKeepsQuoteAndAttachmentsWithoutInteractiveControls,
   testScreenshotCardUsesMeasuredBubbleWidthAndCropsAlignedMessages,
   testScreenshotCardPreservesResolvedPageBubbleAndMarkdownStyles,

@@ -6,6 +6,8 @@
   })();
 
   const DEFAULT_SCREENSHOT_WIDTH = 760;
+  const SCREENSHOT_PADDING = 20;
+  const MIN_SCREENSHOT_CONTENT_WIDTH = 320;
   const MAX_SCREENSHOT_HEIGHT = 14000;
   const HIGH_RESOLUTION_MAX_HEIGHT = 3600;
   const FONT_WAIT_TIMEOUT_MS = 1500;
@@ -95,6 +97,11 @@
   function formatScreenshotDate(now = new Date()) {
     const date = resolveDate(now);
     return `${date.getFullYear()}.${pad2(date.getMonth() + 1)}.${pad2(date.getDate())}`;
+  }
+
+  function formatScreenshotDateTime(now = new Date()) {
+    const date = resolveDate(now);
+    return `${formatScreenshotDate(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
   }
 
   function resolveLogoHref(documentRef) {
@@ -251,54 +258,9 @@
     return message;
   }
 
-  function createScreenshotCard(messageNode, options = {}) {
-    if (!messageNode?.querySelector) throw screenshotError('当前消息暂不支持截图');
-    const role = messageNode.classList?.contains('user')
-      ? 'user'
-      : messageNode.classList?.contains('assistant')
-        ? 'assistant'
-        : '';
-    if (!role) throw screenshotError('当前消息暂不支持截图');
-
-    const sourceContent = messageNode.querySelector('.content');
-    if (!sourceContent) throw screenshotError('当前消息暂无可截图内容');
-
-    const documentRef = options.document || messageNode.ownerDocument;
-    if (!documentRef?.createElement) throw screenshotError('当前页面暂不支持消息截图');
-
-    const geometry = resolveScreenshotGeometry(messageNode, options);
-    const message = sanitizeScreenshotMessage(messageNode.cloneNode(true), documentRef);
-    const content = message.querySelector('.content.markdown-body');
-    if (!content) throw screenshotError('当前消息暂无可截图内容');
-    const hasContent = String(content.textContent || '').trim().length > 0
-      || !!content.querySelector('img,svg,canvas,video,table,.katex,.mermaid,.generated-image-item,.user-attachment-image');
-    if (!hasContent) throw screenshotError('当前消息暂无可截图内容');
-
-    const now = resolveDate(options.now);
-    const logoHref = options.logoHref || resolveLogoHref(documentRef);
-
-    const card = documentRef.createElement('section');
-    card.className = `chatui-screenshot-card chatui-screenshot-card--${role}`;
-    card.setAttribute('data-chatui-screenshot-card', '1');
-    card.setAttribute('aria-hidden', 'true');
-    card.style.width = `${geometry.width}px`;
-    card.style.setProperty('--chatui-screenshot-width', `${geometry.width}px`);
-    card.style.setProperty('--chatui-screenshot-message-width', `${geometry.messageWidth}px`);
-    card.style.setProperty('--chatui-screenshot-offset-x', `${geometry.offsetX}px`);
-    copyComputedBackground(card, documentRef.body || documentRef.documentElement);
-
-    const stage = documentRef.createElement('div');
-    stage.className = 'chatui-screenshot-stage';
-    const messagesContainer = messageNode.closest?.('.messages') || null;
-    if (messagesContainer && messagesContainer !== documentRef.body) {
-      copyComputedBackground(stage, messagesContainer);
-    }
-
-    message.classList.add('chatui-screenshot-message');
-    stage.appendChild(message);
-
-    const footer = documentRef.createElement('footer');
-    footer.className = 'chatui-screenshot-footer';
+  function createScreenshotSignatureBar(documentRef, { logoHref = '', timestamp = '', position = 'top' } = {}) {
+    const bar = documentRef.createElement('div');
+    bar.className = `chatui-screenshot-signature-bar chatui-screenshot-signature-bar--${position}`;
     const signature = documentRef.createElement('div');
     signature.className = 'chatui-screenshot-signature';
     const signatureLogo = documentRef.createElement('img');
@@ -317,12 +279,69 @@
     signatureNote.textContent = '由 ChatUI 生成 · 对话截图';
     signatureCopy.append(signatureName, signatureNote);
     signature.append(signatureLogo, signatureCopy);
-
     const date = documentRef.createElement('span');
     date.className = 'chatui-screenshot-date';
-    date.textContent = formatScreenshotDate(now);
-    footer.append(signature, date);
-    stage.appendChild(footer);
+    date.textContent = timestamp;
+    bar.append(signature, date);
+    return bar;
+  }
+
+  function createScreenshotCard(messageNode, options = {}) {
+    if (!messageNode?.querySelector) throw screenshotError('当前消息暂不支持截图');
+    const role = messageNode.classList?.contains('user')
+      ? 'user'
+      : messageNode.classList?.contains('assistant')
+        ? 'assistant'
+        : '';
+    if (!role) throw screenshotError('当前消息暂不支持截图');
+
+    const sourceContent = messageNode.querySelector('.content');
+    if (!sourceContent) throw screenshotError('当前消息暂无可截图内容');
+
+    const documentRef = options.document || messageNode.ownerDocument;
+    if (!documentRef?.createElement) throw screenshotError('当前页面暂不支持消息截图');
+
+    const geometry = resolveScreenshotGeometry(messageNode, options);
+    const contentWidth = Math.max(geometry.width, MIN_SCREENSHOT_CONTENT_WIDTH);
+    const horizontalOffset = geometry.offsetX + (role === 'user' ? contentWidth - geometry.width : 0);
+    const message = sanitizeScreenshotMessage(messageNode.cloneNode(true), documentRef);
+    const content = message.querySelector('.content.markdown-body');
+    if (!content) throw screenshotError('当前消息暂无可截图内容');
+    const hasContent = String(content.textContent || '').trim().length > 0
+      || !!content.querySelector('img,svg,canvas,video,table,.katex,.mermaid,.generated-image-item,.user-attachment-image');
+    if (!hasContent) throw screenshotError('当前消息暂无可截图内容');
+
+    const now = resolveDate(options.now);
+    const logoHref = options.logoHref || resolveLogoHref(documentRef);
+
+    const card = documentRef.createElement('section');
+    card.className = `chatui-screenshot-card chatui-screenshot-card--${role}`;
+    card.setAttribute('data-chatui-screenshot-card', '1');
+    card.setAttribute('aria-hidden', 'true');
+    const screenshotWidth = contentWidth + SCREENSHOT_PADDING * 2;
+    card.style.width = `${screenshotWidth}px`;
+    card.style.setProperty('--chatui-screenshot-width', `${screenshotWidth}px`);
+    card.style.setProperty('--chatui-screenshot-padding', `${SCREENSHOT_PADDING}px`);
+    card.style.setProperty('--chatui-screenshot-message-width', `${geometry.messageWidth}px`);
+    card.style.setProperty('--chatui-screenshot-offset-x', `${horizontalOffset}px`);
+    copyComputedBackground(card, documentRef.body || documentRef.documentElement);
+
+    const stage = documentRef.createElement('div');
+    stage.className = 'chatui-screenshot-stage';
+    const messagesContainer = messageNode.closest?.('.messages') || null;
+    if (messagesContainer && messagesContainer !== documentRef.body) {
+      copyComputedBackground(stage, messagesContainer);
+    }
+
+    const timestamp = formatScreenshotDateTime(now);
+    stage.appendChild(createScreenshotSignatureBar(documentRef, { logoHref, timestamp, position: 'top' }));
+
+    const messageViewport = documentRef.createElement('div');
+    messageViewport.className = 'chatui-screenshot-message-viewport';
+    message.classList.add('chatui-screenshot-message');
+    messageViewport.appendChild(message);
+    stage.appendChild(messageViewport);
+    stage.appendChild(createScreenshotSignatureBar(documentRef, { logoHref, timestamp, position: 'bottom' }));
     card.appendChild(stage);
     return card;
   }
@@ -816,9 +835,12 @@
   const api = Object.freeze({
     DEFAULT_SCREENSHOT_WIDTH,
     MAX_SCREENSHOT_HEIGHT,
+    SCREENSHOT_PADDING,
+    MIN_SCREENSHOT_CONTENT_WIDTH,
     sanitizeScreenshotContent,
     createScreenshotCard,
     formatScreenshotDate,
+    formatScreenshotDateTime,
     renderMessageScreenshot,
     openScreenshotPreview,
     copyScreenshotBlob,

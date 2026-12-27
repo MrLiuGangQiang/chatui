@@ -152,6 +152,14 @@
     return Math.min(100000, numeric);
   }
 
+  function normalizeTraceTiming(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value === 'string' && !value.trim()) return null;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric) || numeric < 0) return null;
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(numeric));
+  }
+
   function createHistoryResourceMarker(resourceId = '') {
     const id = stringValue(resourceId);
     return id && HISTORY_RESOURCE_ID_PATTERN.test(id)
@@ -717,6 +725,8 @@
     const requestedTotal = normalizeTraceCount(step.requestedTotal);
     const generatedCount = normalizeTraceCount(step.generatedCount, { allowZero: true });
     const taskLimit = normalizeTraceCount(step.taskLimit);
+    const startedAt = normalizeTraceTiming(step.startedAt);
+    const durationMs = status === 'running' ? null : normalizeTraceTiming(step.durationMs);
     const serverName = stringValue(step.serverName, 120);
     const toolName = stringValue(step.toolName, 120);
     const decision = stringValue(step.decision, AGENT_MAX_EVENT_TEXT);
@@ -747,6 +757,8 @@
       ...(liveText ? { liveText } : {}),
       ...(liveReasoning ? { liveReasoning } : {}),
       ...(liveSourceCount ? { liveSourceCount } : {}),
+      ...(startedAt !== null ? { startedAt } : {}),
+      ...(durationMs !== null ? { durationMs } : {}),
     };
   }
 
@@ -773,8 +785,13 @@
     const progressText = traceProgressText(current.progressText);
     const list = Array.isArray(current.steps) ? [...current.steps] : [];
     const index = normalized.id ? list.findIndex(item => item && item.id === normalized.id) : -1;
-    if (index >= 0) list[index] = { ...list[index], ...normalized };
-    else list.push(normalized);
+    if (index >= 0) {
+      const merged = { ...list[index], ...normalized };
+      if (normalized.status === 'running') delete merged.durationMs;
+      list[index] = merged;
+    } else {
+      list.push(normalized);
+    }
     return {
       schema_version: AGENT_TRACE_VERSION,
       status: ['ready', 'failed', 'cancelled'].includes(current.status) ? current.status : 'running',

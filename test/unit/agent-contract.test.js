@@ -424,8 +424,72 @@ function testAgentContractSeparatesReadableAndEditableImageMimes() {
   }), 'vision-only image formats must remain valid readable resources');
 }
 
+function testAgentContractPreservesTraceStepTiming() {
+  const step = contract.normalizeTraceStep({
+    id: 'step-timed',
+    stage: 'execute_capability',
+    status: 'completed',
+    summary: '完成',
+    startedAt: 1200.9,
+    durationMs: 3456.7,
+  });
+  assert.strictEqual(step.startedAt, 1200);
+  assert.strictEqual(step.durationMs, 3456);
+  const trace = contract.normalizeTrace({
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '处理中',
+    updatedAt: 9000,
+    steps: [step],
+  });
+  assert.strictEqual(trace.steps[0].startedAt, 1200);
+  assert.strictEqual(trace.steps[0].durationMs, 3456);
+
+  const running = contract.normalizeTraceStep({
+    id: 'step-running',
+    stage: 'understand',
+    status: 'running',
+    summary: '理解需求',
+    startedAt: 2000,
+    durationMs: 500,
+  });
+  assert.strictEqual(running.startedAt, 2000);
+  assert.strictEqual(Object.hasOwn(running, 'durationMs'), false,
+    'running steps must derive live elapsed time from startedAt instead of exposing a stale duration');
+
+  const carried = contract.upsertAgentTraceStep(
+    { schema_version: 'agent_trace.v1', status: 'running', title: '处理中', steps: [step] },
+    { id: 'step-timed', stage: 'execute_capability', status: 'completed', summary: '完成', liveText: 'still streaming' },
+  );
+  assert.strictEqual(carried.steps[0].startedAt, 1200, 'partial upserts must retain step start time');
+  assert.strictEqual(carried.steps[0].durationMs, 3456, 'partial upserts must retain completed step duration');
+  const restarted = contract.upsertAgentTraceStep(carried, {
+    id: 'step-timed',
+    stage: 'execute_capability',
+    status: 'running',
+    summary: '重新执行',
+  });
+  assert.strictEqual(restarted.steps[0].startedAt, 1200);
+  assert.strictEqual(Object.hasOwn(restarted.steps[0], 'durationMs'), false,
+    'a step that returns to running must not keep an old completed duration');
+
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, '', '   ', null]) {
+    const normalized = contract.normalizeTraceStep({
+      id: 'step-invalid',
+      stage: 'understand',
+      status: 'completed',
+      summary: '无效耗时',
+      startedAt: invalid,
+      durationMs: invalid,
+    });
+    assert.strictEqual(Object.hasOwn(normalized, 'startedAt'), false, 'invalid startedAt must be omitted');
+    assert.strictEqual(Object.hasOwn(normalized, 'durationMs'), false, 'invalid durationMs must be omitted');
+  }
+}
+
 module.exports = [
   testAgentContractPreservesImageTraceCounts,
+  testAgentContractPreservesTraceStepTiming,
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
   testAgentContractSupportsBackendDefaultMcpSelection,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,

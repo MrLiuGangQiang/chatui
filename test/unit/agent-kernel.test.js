@@ -2088,8 +2088,89 @@ async function testAgentKernelStreamsBuiltinSearchOutputIntoItsTraceStep() {
   assert.strictEqual(result.text, '最终回答');
 }
 
+async function testAgentKernelRecordsPerStepDurations() {
+  let clock = 1000;
+  const traces = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    now: () => clock,
+    driver: fakeDriver(async ({ round }) => {
+      if (round === 1) {
+        clock = 1450;
+        return { text: '', functionCalls: [toolCall('lookup_1', 'lookup', { id: 1 })] };
+      }
+      clock = 3100;
+      return { text: '已查询完成', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      async execute() {
+        clock = 2450;
+        return { content: 'found' };
+      },
+    },
+    onTrace: trace => traces.push(trace),
+  });
+
+  assert.strictEqual(result.status, 'done');
+  const understanding = result.trace.steps.find(step => step.id === 'stage-understand');
+  const toolStep = result.trace.steps.find(step => step.id === 'tool-lookup_1');
+  const compose = result.trace.steps.find(step => step.id === 'stage-compose');
+  assert.deepStrictEqual(
+    understanding && { startedAt: understanding.startedAt, durationMs: understanding.durationMs },
+    { startedAt: 1000, durationMs: 450 },
+    'understanding must be timed until the first tool decision',
+  );
+  assert.deepStrictEqual(
+    toolStep && { startedAt: toolStep.startedAt, durationMs: toolStep.durationMs },
+    { startedAt: 1450, durationMs: 1000 },
+    'each tool step must measure its own execution window',
+  );
+  assert.deepStrictEqual(
+    compose && { startedAt: compose.startedAt, durationMs: compose.durationMs },
+    { startedAt: 2450, durationMs: 650 },
+    'compose must be timed from the last tool completion through the final model turn',
+  );
+
+  const runningUnderstanding = traces
+    .filter(trace => trace.steps.some(step => step.id === 'stage-understand' && step.status === 'running'))
+    .at(0)?.steps.find(step => step.id === 'stage-understand');
+  assert.ok(runningUnderstanding, 'the kernel must publish the running step before it finishes');
+  assert.strictEqual(runningUnderstanding.startedAt, 1000);
+  assert.strictEqual(Object.hasOwn(runningUnderstanding, 'durationMs'), false,
+    'running trace snapshots must not publish a fixed duration');
+  const runningTool = traces
+    .filter(trace => trace.steps.some(step => step.id === 'tool-lookup_1' && step.status === 'running'))
+    .at(0)?.steps.find(step => step.id === 'tool-lookup_1');
+  assert.ok(runningTool);
+  assert.strictEqual(runningTool.startedAt, 1450);
+  assert.strictEqual(Object.hasOwn(runningTool, 'durationMs'), false);
+
+  let failingClock = 2000;
+  const failedTraces = [];
+  await assert.rejects(runAgentKernel({
+    request: makeRequest(),
+    now: () => failingClock,
+    driver: fakeDriver(async () => {
+      failingClock = 2800;
+      throw new Error('upstream failed');
+    }),
+    toolRuntime: {
+      listTools: () => [],
+      execute: () => assert.fail('no tools should execute'),
+    },
+    onTrace: trace => failedTraces.push(trace),
+  }), error => error?.message === 'upstream failed');
+  const failedStep = failedTraces.at(-1)?.steps.find(step => step.id === 'stage-understand');
+  assert.strictEqual(failedStep?.status, 'failed');
+  assert.strictEqual(failedStep?.startedAt, 2000);
+  assert.strictEqual(failedStep?.durationMs, 800,
+    'failure and cancellation paths must close the running step duration');
+}
+
 module.exports = [
   testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff,
+  testAgentKernelRecordsPerStepDurations,
   testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate,
   testAgentKernelTimeoutStopsDependentWriteInTheSameBatch,
   testAgentKernelTimesOutPollingOnceWithoutWaitingAgainOrBlockingOtherTasks,

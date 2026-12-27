@@ -78,6 +78,20 @@
     return '';
   }
 
+  function traceStepDurationMs(step = {}, now = Date.now()) {
+    const status = String(step?.status || '');
+    if (status === 'running') {
+      const startedAt = Number(step?.startedAt);
+      if (!Number.isFinite(startedAt) || startedAt < 0) return null;
+      const timestamp = Number(now);
+      const renderedAt = Number.isFinite(timestamp) ? timestamp : Date.now();
+      return Math.max(0, renderedAt - startedAt);
+    }
+    if (status !== 'completed' && status !== 'failed') return null;
+    const durationMs = Number(step?.durationMs);
+    return Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : null;
+  }
+
   const IMAGE_COMPLETION_PREFIX = /^\s*\[(?:\u56fe\u7247\u751f\u6210\u5b8c\u6210|\u56fe\u7247\u7f16\u8f91\u5b8c\u6210|\u56fe\u7247\u4fee\u6539\u5b8c\u6210)\]\s*/;
   const IMAGE_COMPLETION_STATUS_PREFIX = /^\s*(?:\u56fe\u7247\u751f\u6210\u5b8c\u6210|\u56fe\u7247\u7f16\u8f91\u5b8c\u6210|\u56fe\u7247\u4fee\u6539\u5b8c\u6210)(?=\s|$)\s*/;
 
@@ -327,8 +341,10 @@
       + `</div>`;
   }
 
-  function intentReasoningHtml(trace = {}, { collapsed = false, currentStatus = '', headerTitle = '', variant = '' } = {}) {
+  function intentReasoningHtml(trace = {}, { collapsed = false, currentStatus = '', headerTitle = '', variant = '', now } = {}) {
     const steps = Array.isArray(trace?.steps) ? trace.steps : [];
+    const parsedNow = now === undefined || now === null ? Date.now() : Number(now);
+    const renderedAt = Number.isFinite(parsedNow) ? parsedNow : Date.now();
     const hasLiveOutput = steps.some(hasLiveToolOutput);
     const humanize = executionStatus.humanizeStatusText || (value => String(value || ''));
     const terminal = ['ready', 'failed', 'cancelled'].includes(String(trace?.status || ''));
@@ -363,6 +379,12 @@
       const liveOutput = liveToolOutputHtml(step);
       const marker = isRunning ? intentReasoningRunningMarker() : intentReasoningMarker(status);
       const statusText = stepStatusLabel(status);
+      const durationValue = traceStepDurationMs(step, renderedAt);
+      const durationText = durationValue === null ? '' : formatElapsed(durationValue);
+      const rawStartedAt = Number(step?.startedAt);
+      const startedAt = isRunning && Number.isFinite(rawStartedAt) && rawStartedAt >= 0
+        ? Math.floor(rawStartedAt)
+        : null;
       const classes = [
         'intent-reasoning-step',
         hasProgress ? 'has-progress' : '',
@@ -373,17 +395,25 @@
         status === 'pending' ? 'is-pending' : '',
       ].filter(Boolean).join(' ');
       const capabilityAttr = step?.capability ? ` data-capability="${escapeAttr(String(step.capability))}"` : '';
-      const ariaLabel = `${statusText}：${stepTitle}${stepDetail ? `，${stepDetail}` : ''}`;
+      const ariaDuration = !isRunning && durationText ? `，耗时 ${durationText}` : '';
+      const ariaLabel = `${statusText}：${stepTitle}${stepDetail ? `，${stepDetail}` : ''}${ariaDuration}`;
       stepSummaries.push(stepDetail ? `${stepTitle} · ${stepDetail}` : stepTitle);
       const statusBadge = statusText
         ? `<span class="intent-reasoning-step-status is-${escapeAttr(status)}" aria-hidden="true">${escapeHtml(statusText)}</span>`
+        : '';
+      const durationHtml = durationText
+        ? `<span class="intent-reasoning-step-duration" data-step-duration="true" aria-hidden="true">${escapeHtml(durationText)}</span>`
+        : '';
+      const meta = statusBadge || durationHtml
+        ? `<span class="intent-reasoning-step-meta">${statusBadge}${durationHtml}</span>`
         : '';
       const titleAttr = ` title="${escapeAttr(stepTitle)}"`;
       const detail = stepDetail
         ? `<span class="intent-reasoning-step-detail" title="${escapeAttr(stepDetail)}">${escapeHtml(stepDetail)}</span>`
         : '';
       const stepIdAttr = step?.id ? ` data-step-id="${escapeAttr(String(step.id))}"` : '';
-      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${stepIdAttr}${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${statusBadge}${hasProgress ? stepProgressHtml : ''}${liveOutput}</span></div>`;
+      const startedAtAttr = startedAt !== null ? ` data-step-started-at="${startedAt}"` : '';
+      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${stepIdAttr}${startedAtAttr}${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${meta}${hasProgress ? stepProgressHtml : ''}${liveOutput}</span></div>`;
     }).join('');
     const scrollable = steps.length > 5;
     const stepsClass = [
@@ -415,6 +445,26 @@
       text: [progressText, ...stepSummaries].filter(Boolean).join('\n'),
     };
   }
+  function updateIntentReasoningDurations(root, now = Date.now()) {
+    if (!root || typeof root.querySelectorAll !== 'function') return false;
+    const timestamp = Number(now);
+    const renderedAt = Number.isFinite(timestamp) ? timestamp : Date.now();
+    const rows = root.querySelectorAll('.intent-reasoning-step[data-status="running"][data-step-started-at]') || [];
+    let changed = false;
+    for (const row of rows) {
+      const startedAt = Number(row?.dataset?.stepStartedAt);
+      if (!Number.isFinite(startedAt) || startedAt < 0) continue;
+      const target = row.querySelector?.('[data-step-duration]');
+      if (!target) continue;
+      const durationText = formatElapsed(Math.max(0, renderedAt - startedAt));
+      if (target.textContent !== durationText) {
+        target.textContent = durationText;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   function scrollIntentReasoningToCurrent(node) {
     const steps = node?.classList?.contains?.('intent-reasoning-steps')
       ? node
@@ -600,7 +650,9 @@
     capabilityLabel,
     traceStatusTitle,
     currentTraceStep,
+    traceStepDurationMs,
     intentReasoningHtml,
+    updateIntentReasoningDurations,
     hasLiveToolOutput,
     liveToolOutputHtml,
     scrollIntentReasoningToCurrent,

@@ -549,6 +549,7 @@ async function runAgentKernel({
   let session = null;
   let understandingCompleted = false;
   let hasToolActivity = false;
+  let lastToolFinishedAt = null;
   let forceFinalAnswer = false;
   let roundEmittedText = '';
   let roundHasExplicitFinalText = false;
@@ -653,8 +654,37 @@ async function runAgentKernel({
     roundCommentaryText = '';
     publishProcessProgress();
   };
+  const traceStepNow = () => {
+    const value = Number(now());
+    return Number.isFinite(value) && value >= 0 ? Math.floor(value) : Math.floor(Date.now());
+  };
   const upsertStep = step => {
-    trace = contract.upsertAgentTraceStep(trace, step);
+    if (!isPlainObject(step)) return null;
+    const timestamp = traceStepNow();
+    const stepId = typeof step.id === 'string' ? step.id.trim().slice(0, 64) : '';
+    const existing = stepId ? trace.steps.find(item => item?.id === stepId) : null;
+    const rawStatus = String(step.status || '').trim();
+    const status = ['running', 'completed', 'failed'].includes(rawStatus) ? rawStatus : 'completed';
+    const providedStartedAt = Number(step.startedAt);
+    const existingStartedAt = Number(existing?.startedAt);
+    const startedAt = Number.isFinite(providedStartedAt) && providedStartedAt >= 0
+      ? Math.floor(providedStartedAt)
+      : (Number.isFinite(existingStartedAt) && existingStartedAt >= 0
+        ? Math.floor(existingStartedAt)
+        : timestamp);
+    const providedDuration = Number(step.durationMs);
+    const durationMs = status === 'running'
+      ? null
+      : (Number.isFinite(providedDuration) && providedDuration >= 0
+        ? Math.floor(providedDuration)
+        : Math.max(0, timestamp - startedAt));
+    trace = contract.upsertAgentTraceStep(trace, {
+      ...step,
+      status,
+      startedAt,
+      ...(durationMs !== null ? { durationMs } : {}),
+    });
+    return stepId ? trace.steps.find(item => item?.id === stepId) || null : null;
   };
   const completeUnderstanding = () => {
     if (understandingCompleted) return;
@@ -734,7 +764,14 @@ async function runAgentKernel({
       ...(generatedCount !== null ? { generatedCount } : {}),
       ...(taskLimit ? { taskLimit } : {}),
     };
-    upsertStep({ id: stepId, stage: descriptor.stage, ...fields });
+    const tracedStep = upsertStep({ id: stepId, stage: descriptor.stage, ...fields });
+    if (status !== 'running' && tracedStep) {
+      const startedAt = Number(tracedStep.startedAt);
+      const durationMs = Number(tracedStep.durationMs);
+      if (Number.isFinite(startedAt) && Number.isFinite(durationMs)) {
+        lastToolFinishedAt = Math.max(lastToolFinishedAt ?? 0, Math.floor(startedAt + durationMs));
+      }
+    }
     publishTrace();
     const type = status === 'running' ? 'tool_started' : status === 'completed' ? 'tool_finished' : 'tool_failed';
     emit({ type, callId, ...fields });
@@ -930,6 +967,7 @@ async function runAgentKernel({
         stage: 'compose',
         status: 'completed',
         summary: '已完成整理',
+        ...(Number.isFinite(lastToolFinishedAt) ? { startedAt: lastToolFinishedAt } : {}),
       });
     }
     trace = contract.normalizeTrace({ ...trace, status: 'ready', updatedAt: now() });
@@ -1284,7 +1322,21 @@ async function runAgentKernel({
         ? abortError('任务已停止')
         : (error instanceof Error ? error : kernelError('任务失败，请稍后重试。', 'AGENT_FAILED', 502));
     const summary = cancelled ? '任务已停止' : kernelFailureSummary(failure);
-    const steps = trace.steps.map(step => step.status === 'running' ? { ...step, status: 'failed', summary } : step);
+    const failedAt = traceStepNow();
+    const steps = trace.steps.map(step => {
+      if (step.status !== 'running') return step;
+      const startedAt = Number(step.startedAt);
+      const hasStartedAt = Number.isFinite(startedAt) && startedAt >= 0;
+      return {
+        ...step,
+        status: 'failed',
+        summary,
+        ...(hasStartedAt ? {
+          startedAt: Math.floor(startedAt),
+          durationMs: Math.max(0, failedAt - Math.floor(startedAt)),
+        } : {}),
+      };
+    });
     trace = contract.normalizeTrace({ ...trace, steps, status: cancelled ? 'cancelled' : 'failed' });
     publishTrace();
     emit({ type: cancelled ? 'cancelled' : 'failed', summary, status: 'failed' });

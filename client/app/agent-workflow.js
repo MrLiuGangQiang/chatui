@@ -16,6 +16,7 @@
     || (typeof require === 'function' ? require('../core/context-recall') : {});
 
   const WAITING_TEXT = '正在处理你的请求';
+  const TRACE_DURATION_TICK_MS = 250;
   const MAX_HISTORY_MESSAGES = 96;
   const MAX_MESSAGE_CHARS = 24000;
   const MAX_QUOTE_CHARS = 2000;
@@ -124,6 +125,14 @@
     return terminalJobError(`已生成 ${generated} / ${MAX_AGENT_IMAGE_TASK} 张，已达到单任务上限，请新建一条消息继续生成`);
   }
 
+  function normalizeTraceTiming(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value === 'string' && !value.trim()) return null;
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric) || numeric < 0) return null;
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(numeric));
+  }
+
   function normalizeTrace(trace = {}) {
     if (typeof contract.normalizeTrace === 'function') return contract.normalizeTrace(trace);
     const source = isPlainObject(trace) ? trace : {};
@@ -141,10 +150,13 @@
       const hasGeneratedCount = step.generatedCount !== undefined && step.generatedCount !== null && step.generatedCount !== '';
       const generatedRaw = hasGeneratedCount ? Number(step.generatedCount) : NaN;
       const generatedCount = Number.isSafeInteger(generatedRaw) && generatedRaw >= 0 ? Math.min(100000, generatedRaw) : null;
+      const status = ['running', 'completed', 'failed'].includes(step.status) ? step.status : 'completed';
+      const startedAt = normalizeTraceTiming(step.startedAt);
+      const durationMs = status === 'running' ? null : normalizeTraceTiming(step.durationMs);
       return {
         id: text(step.id) || `step-${index + 1}`,
         stage: text(step.stage),
-        status: ['running', 'completed', 'failed'].includes(step.status) ? step.status : 'completed',
+        status,
         summary,
         ...(step.capability ? { capability: text(step.capability) } : {}),
         ...(step.label ? { label: text(step.label) } : {}),
@@ -159,6 +171,8 @@
         ...(typeof step.liveText === 'string' && step.liveText ? { liveText: step.liveText } : {}),
         ...(typeof step.liveReasoning === 'string' && step.liveReasoning ? { liveReasoning: step.liveReasoning } : {}),
         ...(Number(step.liveSourceCount) > 0 ? { liveSourceCount: Math.floor(Number(step.liveSourceCount)) } : {}),
+        ...(startedAt !== null ? { startedAt } : {}),
+        ...(durationMs !== null ? { durationMs } : {}),
       };
     }).filter(Boolean);
     return {
@@ -172,6 +186,7 @@
   }
 
   function createInitialTrace() {
+    const startedAt = Date.now();
     const base = typeof contract.createAgentTrace === 'function'
       ? contract.createAgentTrace({ title: WAITING_TEXT })
       : { schema_version: 'agent_trace.v1', status: 'running', title: WAITING_TEXT, steps: [] };
@@ -184,6 +199,7 @@
         stage: 'prepare',
         status: 'running',
         summary: '准备上下文',
+        startedAt,
       }],
     });
   }
@@ -244,6 +260,7 @@
           currentStatus: title,
           headerTitle: title,
           variant: options.variant || '',
+          now: options.now,
         });
         if (rendered?.html) return String(rendered.html);
       } catch {}
@@ -276,16 +293,27 @@
     const next = normalizeTrace(nextTrace);
     const nextIds = new Set(next.steps.map(step => String(step.id || '')));
     const nextStages = new Set(next.steps.map(step => String(step.stage || '')));
+    const nextHasProcessStep = next.steps.some(item => item.stage !== 'prepare');
     const carried = current.steps
       .filter(step => step.id === 'stage-prepare')
       .filter(step => !nextIds.has(String(step.id || '')) && !nextStages.has(String(step.stage || '')))
-      .map(step => ({
-        ...step,
-        status: next.status === 'running' && !next.steps.some(item => item.stage !== 'prepare')
-          ? step.status
-          : 'completed',
-        summary: '准备上下文',
-      }));
+      .map(step => {
+        const status = next.status === 'running' && !nextHasProcessStep ? step.status : 'completed';
+        const recordedDuration = Number(step.durationMs);
+        let durationMs = Number.isFinite(recordedDuration) && recordedDuration >= 0
+          ? Math.floor(recordedDuration)
+          : null;
+        const startedAt = Number(step.startedAt);
+        if (status !== 'running' && durationMs === null && Number.isFinite(startedAt) && startedAt >= 0) {
+          durationMs = Math.max(0, Math.floor(Number(next.updatedAt) - startedAt));
+        }
+        return {
+          ...step,
+          status,
+          summary: '准备上下文',
+          ...(status !== 'running' && durationMs !== null ? { durationMs } : {}),
+        };
+      });
     if (!carried.length) return next;
     return normalizeTrace({ ...next, steps: [...carried, ...next.steps] });
   }
@@ -313,6 +341,8 @@
       Number(step.liveSourceCount) || 0,
       Number(step.requestedCount) || 0,
       step.generatedCount === undefined || step.generatedCount === null ? '' : Number(step.generatedCount) || 0,
+      Number(step.startedAt) || 0,
+      Number(step.durationMs) || 0,
     ];
   }
 
@@ -2021,7 +2051,52 @@
       return typeof pin === 'function' ? pin(node, { margin: 72 }) === true : false;
     }
 
+    function stopTraceDurationTicker(context) {
+      if (!context || context.traceDurationTimer === null || context.traceDurationTimer === undefined) return;
+      try { clearTimeoutRef(context.traceDurationTimer); } catch {}
+      context.traceDurationTimer = null;
+    }
+
+    function hasRunningTraceDuration(context) {
+      const trace = context?.lastTrace;
+      if (!trace || trace.status !== 'running') return false;
+      return (Array.isArray(trace.steps) ? trace.steps : []).some(step => {
+        if (step?.status !== 'running') return false;
+        const startedAt = Number(step?.startedAt);
+        return Number.isFinite(startedAt) && startedAt >= 0;
+      });
+    }
+
+    function updateRenderedTraceDurations(context) {
+      const node = resolveNode(context);
+      if (!node) return false;
+      const updater = typeof deps.updateIntentReasoningDurations === 'function'
+        ? deps.updateIntentReasoningDurations
+        : formattingFallback.updateIntentReasoningDurations;
+      if (typeof updater !== 'function') return false;
+      try { return updater(node, Date.now()) === true; } catch { return false; }
+    }
+
+    function syncTraceDurationTicker(context) {
+      if (!context) return;
+      if (!hasRunningTraceDuration(context)) {
+        stopTraceDurationTicker(context);
+        return;
+      }
+      updateRenderedTraceDurations(context);
+      if (context.traceDurationTimer !== null && context.traceDurationTimer !== undefined) return;
+      const tick = () => {
+        context.traceDurationTimer = null;
+        if (!hasRunningTraceDuration(context)) return;
+        updateRenderedTraceDurations(context);
+        if (!hasRunningTraceDuration(context)) return;
+        context.traceDurationTimer = setTimeoutRef(tick, TRACE_DURATION_TICK_MS);
+      };
+      context.traceDurationTimer = setTimeoutRef(tick, TRACE_DURATION_TICK_MS);
+    }
+
     function removeLiveAgentTrace(context) {
+      stopTraceDurationTicker(context);
       const node = resolveNode(context);
       if (!node) return false;
       const host = findLiveAgentTraceHost(node);
@@ -2349,6 +2424,7 @@
           if (context.liveImageHtml) updateLiveMediaHost(current, context.liveImageHtml);
         }
         if (renderLiveToolTrace(normalized, context)) pinLiveAgentOutput(current || resolveNode(context), context);
+        syncTraceDurationTicker(context);
         return;
       }
       removeLiveAgentTrace(context);
@@ -2372,6 +2448,7 @@
         const waitingSignature = waitingTraceRenderSignature(normalized);
         const existingWaitingTrace = node?.querySelector?.('.content .intent-reasoning-trace:not(.agent-tool-progress)');
         if (existingWaitingTrace && context.waitingTraceSignature === waitingSignature) {
+          syncTraceDurationTicker(context);
           publishAcceptedAgentJobId(context, node);
           return;
         }
@@ -2403,6 +2480,7 @@
         }
         context.waitingTraceSignature = waitingSignature;
       }
+      syncTraceDurationTicker(context);
       const current = resolveNode(context);
       publishAcceptedAgentJobId(context, current);
       const scrollTrace = typeof deps.scrollIntentReasoningToCurrent === 'function'
@@ -3401,6 +3479,7 @@
         const limitError = missing && !recovered ? agentImageLimitError(context) : null;
         throw limitError || error;
       } finally {
+        stopTraceDurationTicker(context);
         state.followingAgentJobs?.delete?.(jobId);
       }
     }
@@ -3649,6 +3728,7 @@
           return false;
         } finally {
           context.textScheduler?.cancel?.();
+          stopTraceDurationTicker(context);
           const options = {
             run,
             resumeKey,

@@ -4373,8 +4373,113 @@ async function testResumeAgentJobAdoptsPreHandoffSnapshotWhenServerHasJob() {
     'the recovered snapshot must clear after the completed answer commits');
 }
 
+async function testAgentWaitingTraceMeasuresStepDurations() {
+  const initial = agentWorkflow.createInitialTrace();
+  const initialPrepare = initial.steps.find(step => step.id === 'stage-prepare');
+  assert.ok(Number.isFinite(initialPrepare?.startedAt) && initialPrepare.startedAt > 0,
+    'the client prepare step must record when waiting begins');
+  assert.strictEqual(Object.hasOwn(initialPrepare, 'durationMs'), false);
+
+  const fixture = makeFixture();
+  const scheduledTimers = [];
+  const clearedTimers = [];
+  fixture.deps.setTimeout = (callback, delay) => {
+    const id = scheduledTimers.length + 1;
+    scheduledTimers.push({ id, callback, delay });
+    return id;
+  };
+  fixture.deps.clearTimeout = id => {
+    clearedTimers.push(id);
+  };
+  let understandStartedAt = 0;
+  fixture.deps.startAgentJob = async options => {
+    const savedTrace = fixture.calls.savedSnapshots.at(-1)?.agentTrace;
+    const prepare = savedTrace?.steps?.find(step => step.id === 'stage-prepare');
+    assert.ok(prepare?.startedAt, 'the initial prepare timing must be persisted into the recovery snapshot');
+    understandStartedAt = prepare.startedAt + 800;
+    return {
+      id: options.jobId,
+      status: 'running',
+      agentTrace: {
+        schema_version: 'agent_trace.v1',
+        status: 'running',
+        title: '正在处理你的请求',
+        updatedAt: understandStartedAt,
+        steps: [{
+          id: 'stage-understand',
+          stage: 'understand',
+          status: 'running',
+          summary: '理解需求',
+          startedAt: understandStartedAt,
+        }],
+      },
+      data: { choices: [{ message: { content: '' } }] },
+    };
+  };
+  fixture.deps.waitJobEvent = async options => {
+    const finalJob = {
+      id: options.url.split('/').filter(Boolean).at(-2),
+      status: 'done',
+      agentTrace: {
+        schema_version: 'agent_trace.v1',
+        status: 'ready',
+        title: '正在处理你的请求',
+        updatedAt: understandStartedAt + 450,
+        steps: [{
+          id: 'stage-understand',
+          stage: 'understand',
+          status: 'completed',
+          summary: '已完成理解',
+          startedAt: understandStartedAt,
+          durationMs: 450,
+        }],
+      },
+      data: { choices: [{ message: { content: '完成' } }] },
+      metrics: { durationMs: 1250 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-step-duration',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  assert.ok(scheduledTimers.some(timer => timer.delay === 250),
+    'a running waiting trace must schedule live duration refreshes');
+  assert.ok(clearedTimers.length > 0,
+    'finishing the job must clear the live duration timer');
+  const mergedHtml = fixture.calls.traceHtml.find(html => html.includes('准备上下文') && html.includes('理解需求'));
+  assert.ok(mergedHtml, 'the waiting trace must render both the carried prepare step and the active understanding step');
+  const traceDom = new JSDOM(mergedHtml);
+  try {
+    const rows = [...traceDom.window.document.querySelectorAll('.intent-reasoning-step')];
+    assert.strictEqual(rows.length, 2);
+    const prepare = rows[0];
+    assert.strictEqual(prepare.dataset.status, 'completed');
+    assert.strictEqual(prepare.querySelector('.intent-reasoning-step-duration')?.textContent, '800ms',
+      'the prepare step must close its duration when the first server step arrives');
+    assert.match(prepare.getAttribute('aria-label') || '', /耗时 800ms/);
+    const understanding = rows[1];
+    assert.strictEqual(understanding.dataset.status, 'running');
+    assert.strictEqual(understanding.dataset.stepStartedAt, String(understandStartedAt));
+    assert.ok(understanding.querySelector('.intent-reasoning-step-duration'),
+      'the running server step must render a live duration label');
+  } finally {
+    traceDom.window.close();
+  }
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
+  testAgentWaitingTraceMeasuresStepDurations,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
   testAgentRequestDefersMcpDirectoryLoadingToBackend,
   testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride,

@@ -196,12 +196,16 @@ function testAgentWaitingPanelRendersOneLineTimelineRows() {
     assert.strictEqual(completedMarker.querySelector('.intent-reasoning-marker-label')?.textContent, '✓');
     const understandingContent = understanding.querySelector('.intent-reasoning-step-content');
     assert.strictEqual(understandingContent.children.length, 2,
-      'a stage without capability detail keeps one main line plus its status label');
+      'a stage without capability detail keeps one main line plus its aligned status/time column');
     const understandingMain = understandingContent.children[0];
-    const understandingStatus = understandingContent.children[1];
+    const understandingMeta = understandingContent.children[1];
     assert.ok(understandingMain.classList.contains('intent-reasoning-step-main'));
+    assert.ok(understandingMeta.classList.contains('intent-reasoning-step-meta'));
+    const understandingStatus = understandingMeta.querySelector('.intent-reasoning-step-status');
     assert.strictEqual(understandingMain.querySelector('.intent-reasoning-step-title').textContent, '理解需求');
     assert.strictEqual(understandingStatus.textContent, '已完成');
+    assert.strictEqual(understandingMeta.querySelector('.intent-reasoning-step-duration'), null,
+      'steps without timing must not fabricate a duration');
     assert.ok(understandingStatus.classList.contains('intent-reasoning-step-status'));
     assert.ok(understandingStatus.classList.contains('is-completed'));
     assert.strictEqual(understanding.querySelector('.intent-reasoning-step-detail'), null,
@@ -585,7 +589,7 @@ function testWaitingNarrationNestsUnderUnderstandStep() {
     assert.strictEqual(progressText.parentElement, understandRow.querySelector('.intent-reasoning-step-content'),
       'narration must sit inside the understand step content column');
     assert.ok(progressText.classList.contains('intent-reasoning-step-progress'));
-    assert.ok(progressText.previousElementSibling?.classList.contains('intent-reasoning-step-status'),
+    assert.ok(progressText.previousElementSibling?.classList.contains('intent-reasoning-step-meta'),
       'narration must render below the understand step header row');
     assert.strictEqual(
       [...trace.children].some(child => child.classList.contains('intent-reasoning-progress-text')),
@@ -738,8 +742,95 @@ function testWaitingImageLimitPromptStaysInUnderstandStep() {
   }
 }
 
+function testWaitingTraceDisplaysPerStepDuration() {
+  const trace = {
+    status: 'running',
+    steps: [
+      {
+        id: 'stage-prepare',
+        stage: 'prepare',
+        status: 'completed',
+        summary: '准备上下文',
+        startedAt: 1000,
+        durationMs: 1200,
+      },
+      {
+        id: 'stage-understand',
+        stage: 'understand',
+        status: 'running',
+        summary: '理解需求',
+        startedAt: 9000,
+      },
+      {
+        id: 'stage-failed',
+        stage: 'compose',
+        status: 'failed',
+        summary: '能力调用失败',
+        startedAt: 9500,
+        durationMs: 250,
+      },
+      {
+        id: 'stage-legacy',
+        stage: 'compose',
+        status: 'completed',
+        summary: '旧步骤',
+      },
+    ],
+  };
+  const rendered = formatting.intentReasoningHtml(trace, { now: 10500 });
+  const dom = new JSDOM('<body>' + rendered.html + '</body>');
+  try {
+    const document = dom.window.document;
+    const rows = [...document.querySelectorAll('.intent-reasoning-step')];
+    assert.strictEqual(rows.length, 4);
+    assert.deepStrictEqual(
+      rows.map(row => row.querySelector('.intent-reasoning-step-duration')?.textContent || ''),
+      ['1.2s', '1.5s', '250ms', ''],
+      'each measured step must show its elapsed time without adding duration to legacy steps',
+    );
+    const prepare = rows[0];
+    const prepareMeta = prepare.querySelector('.intent-reasoning-step-meta');
+    const prepareStatus = prepareMeta.querySelector('.intent-reasoning-step-status');
+    const prepareDuration = prepareMeta.querySelector('.intent-reasoning-step-duration');
+    assert.strictEqual(prepareStatus.textContent, '已完成',
+      'elapsed time must live outside the status pill');
+    assert.strictEqual(prepareDuration.textContent, '1.2s');
+    assert.strictEqual(prepareDuration.dataset.stepDuration, 'true');
+    assert.strictEqual(prepareStatus.contains(prepareDuration), false);
+    assert.strictEqual(prepare.getAttribute('aria-label'), '已完成：准备上下文，耗时 1.2s');
+    const running = rows[1];
+    assert.strictEqual(running.dataset.stepStartedAt, '9000');
+    const runningMeta = running.querySelector('.intent-reasoning-step-meta');
+    const runningStatus = runningMeta.querySelector('.intent-reasoning-step-status');
+    assert.strictEqual(runningStatus.classList.contains('is-running'), true);
+    assert.strictEqual(runningMeta.querySelector('.intent-reasoning-step-duration').textContent, '1.5s');
+    assert.strictEqual(rows[2].querySelector('.intent-reasoning-step-status').textContent, '未完成');
+    assert.ok(rows[3].querySelector('.intent-reasoning-step-meta'),
+      'steps without timing must keep the same status/time columns for alignment');
+    assert.strictEqual(rows[3].querySelector('.intent-reasoning-step-duration'), null);
+
+    assert.strictEqual(formatting.updateIntentReasoningDurations(document, 12000), true);
+    assert.strictEqual(running.querySelector('.intent-reasoning-step-duration').textContent, '3.0s',
+      'the running step duration must refresh from its startedAt timestamp');
+    assert.strictEqual(prepare.querySelector('.intent-reasoning-step-duration').textContent, '1.2s',
+      'completed step durations must remain fixed while another step runs');
+    assert.strictEqual(formatting.updateIntentReasoningDurations(document, 12000), false,
+      'unchanged elapsed labels must not be rewritten');
+  } finally {
+    dom.window.close();
+  }
+
+  const css = fs.readFileSync(path.join(root, 'styles/calm-theme.css'), 'utf8')
+    .replace(/\s*:\s*/g, ':')
+    .replace(/\s*\{\s*/g, '{')
+    .replace(/\s*;\s*/g, ';');
+  assert.match(css, /\.intent-reasoning-step-meta\{[^}]*display:grid[^}]*grid-template-columns:52px 46px[^}]*column-gap:8px/);
+  assert.match(css, /\.intent-reasoning-step-duration\{[^}]*color:var\(--intent-reasoning-muted-strong\)[^}]*text-align:right/);
+}
+
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
+  testWaitingTraceDisplaysPerStepDuration,
   testWaitingImageLimitPromptStaysInUnderstandStep,
   testWaitingTraceStartsExpandedWithAllDetailsVisible,
   testWaitingNarrationNestsUnderUnderstandStep,

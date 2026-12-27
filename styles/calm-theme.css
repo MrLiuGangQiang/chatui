@@ -859,8 +859,9 @@ body,
   min-width: 0;
 }
 .intent-reasoning-step-status {
-  justify-self: end;
+  justify-self: stretch;
   display: inline-flex;
+  width: 100%;
   align-items: center;
   justify-content: center;
   min-width: 0;
@@ -891,6 +892,26 @@ body,
 .intent-reasoning-step-status.is-pending {
   background: color-mix(in srgb, var(--intent-reasoning-muted) 8%, transparent);
   color: var(--intent-reasoning-muted-strong);
+}
+.intent-reasoning-step-meta {
+  display: grid;
+  grid-template-columns: 52px 46px;
+  align-items: center;
+  column-gap: 8px;
+  justify-self: end;
+  min-width: 0;
+}
+.intent-reasoning-step-duration {
+  justify-self: end;
+  display: block;
+  width: 100%;
+  color: var(--intent-reasoning-muted-strong);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .intent-reasoning-step-title {
   min-width: 0;
@@ -1054,7 +1075,8 @@ html[data-skin] .pending-feedback {
     flex-basis: 100%;
     font-size: 11px;
   }
-  .intent-reasoning-step-status {
+  .intent-reasoning-step-status,
+  .intent-reasoning-step-duration {
     font-size: 10px;
   }
 }

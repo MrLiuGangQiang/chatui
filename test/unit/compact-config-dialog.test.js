@@ -27,8 +27,8 @@ function testConfigDialogKeepsOnlyOperationalCopy() {
   assert.ok(index.includes('contenteditable="true"'));
   assert.ok(index.includes('data-prompt-fullscreen="systemPrompt"'));
   assert.ok(index.includes('data-prompt-fullscreen="imageStylePrompt"'));
-  assert.ok(index.includes('flat-theme.css?v=2.2.31-tablet-layout'));
-  assert.ok(index.includes('config-workflow.js?v=1.3.3-dialog-focus-select-fix'));
+  assert.ok(index.includes('flat-theme.css?v=2.2.34-compact-session-prompts'));
+  assert.ok(index.includes('config-workflow.js?v=1.3.4-session-rich-prompts'));
 }
 
 function testBackupActionsLiveInsideConnectionCard() {

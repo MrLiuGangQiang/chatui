@@ -10,8 +10,10 @@
       display: [],
       lastGeneratedImage: null,
       systemPrompt: '',
+      systemPromptHtml: '',
       hasSystemPromptOverride: false,
       imageStylePrompt: '',
+      imageStylePromptHtml: '',
       hasImageStylePromptOverride: false,
       chatModel: '',
       promptDraft: '',
@@ -41,7 +43,9 @@
     session.display ||= [];
     session.promptDraft ||= '';
     session.systemPrompt ||= '';
+    session.systemPromptHtml ||= '';
     session.imageStylePrompt ||= '';
+    session.imageStylePromptHtml ||= '';
     session.chatModel ||= '';
     if (session.hasSystemPromptOverride !== true) session.hasSystemPromptOverride = false;
     if (session.hasImageStylePromptOverride !== true) session.hasImageStylePromptOverride = false;

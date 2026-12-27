@@ -3,8 +3,21 @@
 
   const LARGE_PROMPT_LAYOUT_THRESHOLD = 20000;
 
+  function hasSendableComposerContent(promptValue, attachments = []) {
+    return !!String(promptValue ?? '').trim() || (Array.isArray(attachments) && attachments.length > 0);
+  }
+
   function createComposerLayoutWorkflow(deps = {}) {
-    const { getElement, window, document, requestAnimationFrame } = deps;
+    const {
+      getElement,
+      window,
+      document,
+      requestAnimationFrame,
+      getState = () => ({}),
+      getTaskControls = () => null,
+      isSessionBusy = () => false,
+      hasPendingUploads = () => false,
+    } = deps;
     let resizeFrame = 0;
     let resizeSecondFrame = 0;
 
@@ -61,10 +74,39 @@
       });
     }
 
-    return Object.freeze({ updateComposerSafeArea, autoResize, scheduleAutoResize });
+    function updateSendAvailability() {
+      const state = getState() || {};
+      const sessionId = state.activeSessionId;
+      const controls = getTaskControls(sessionId) || null;
+      const busy = controls ? !!controls.isBusy : !!isSessionBusy(sessionId);
+      const pendingUploads = !!hasPendingUploads();
+      const action = controls?.sendAction || (busy ? 'stop' : 'submit');
+      state.busy = busy;
+
+      const sendButton = getElement('sendBtn');
+      if (!sendButton) return;
+      const prompt = getElement('prompt');
+      const hasContent = hasSendableComposerContent(prompt?.value, state.attachments);
+      const label = action === 'wait'
+        ? '正在停止'
+        : pendingUploads && !busy
+          ? '文件处理中，请稍等'
+          : action === 'stop'
+            ? '停止'
+            : '发送';
+      sendButton.disabled = action === 'wait'
+        || (pendingUploads && !busy)
+        || (action === 'submit' && !hasContent);
+      sendButton.classList.toggle('stop-mode', action === 'stop');
+      sendButton.type = 'submit';
+      sendButton.title = label;
+      sendButton.setAttribute('aria-label', label);
+    }
+
+    return Object.freeze({ updateComposerSafeArea, autoResize, scheduleAutoResize, updateSendAvailability });
   }
 
-  const api = Object.freeze({ LARGE_PROMPT_LAYOUT_THRESHOLD, createComposerLayoutWorkflow });
+  const api = Object.freeze({ LARGE_PROMPT_LAYOUT_THRESHOLD, hasSendableComposerContent, createComposerLayoutWorkflow });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.ChatUIAppComposerLayoutWorkflow = api;
   if (root?.window) root.window.ChatUIAppComposerLayoutWorkflow = api;

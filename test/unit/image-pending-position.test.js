@@ -305,11 +305,11 @@ function testImageWorkflowCreatesInitialWaitingNodeWithCanonicalResponseIndex() 
 function testCanonicalWaitingPositionBundleIsCacheBusted() {
   const index = require('fs').readFileSync(require('path').join(__dirname, '../../index.html'), 'utf8');
   for (const asset of [
-    'client/app/session-display.js?v=2.1.16-stream-resume-cursor',
+    'client/app/session-display.js?v=2.1.17-session-rich-prompts',
     'client/app/chat-workflow.js?v=1.6.4-full-context-history',
     'client/app/image-workflow.js?v=1.6.7-stable-turn-identity',
     'client/app/message-workflow.js?v=1.3.55-canonical-action-order',
-    'app.js?v=2.4.4-config-api-key-required',
+    'app.js?v=2.4.5-session-rich-prompts',
   ]) {
     assert.ok(index.includes(asset), `the browser must load the cache-busted ${asset} implementation`);
   }

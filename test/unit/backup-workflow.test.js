@@ -21,9 +21,11 @@ function sampleSession(id = 'session-1') {
     title: '备份测试',
     customTitle: '',
     systemPrompt: '请简洁回答',
+    systemPromptHtml: '<p><strong>请简洁回答</strong></p>',
     hasSystemPromptOverride: true,
-    imageStylePrompt: '',
-    hasImageStylePromptOverride: false,
+    imageStylePrompt: '水彩',
+    imageStylePromptHtml: '<p><em>水彩</em></p>',
+    hasImageStylePromptOverride: true,
     chatModel: 'gpt-test',
     promptDraft: '未发送草稿',
     reasoningMode: true,
@@ -64,6 +66,8 @@ function testArchiveContainsOnlyConversationAndMedia() {
   assert.ok(!serialized.includes('gpt-test'));
   assert.ok(!serialized.includes('baseUrl'));
   assert.ok(!serialized.includes('"X-Session":"abc"'));
+  assert.strictEqual(archive.sessions[0].systemPromptHtml, '<p><strong>请简洁回答</strong></p>');
+  assert.strictEqual(archive.sessions[0].imageStylePromptHtml, '<p><em>水彩</em></p>');
   assert.deepStrictEqual(archive.sessions[0].messages.map(message => message.content), ['你好', '你好，有什么可以帮你？']);
   assert.deepStrictEqual(archive.sessions[0].display, [], 'in-progress display jobs must not be exported as resumable work');
   assert.strictEqual(archive.sessions[0].busy, false);

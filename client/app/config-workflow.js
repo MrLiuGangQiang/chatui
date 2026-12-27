@@ -141,6 +141,16 @@
       return sanitizePromptHtml(plainTextToRichHtml(source?.value || ''));
     }
 
+    function getPromptRichHtml(id) {
+      if (!isPromptFieldId(id)) return '';
+      const editor = getPromptEditor(id);
+      if (editor) return sanitizePromptHtml(editor.innerHTML || '');
+      const stored = readJsonStorage(CONFIG_KEY, {});
+      const storedAsRichHtml = stored.promptFormat === PROMPT_FORMAT;
+      const fallback = getElement?.(id)?.value || stored[id] || defaults[id] || '';
+      return storedPromptToEditorHtml(fallback, storedAsRichHtml);
+    }
+
     function readPromptPlainText(id, stored, storedAsRichHtml) {
       const editor = getPromptEditor(id);
       if (editor) return promptHtmlToPlainText(sanitizePromptHtml(editor.innerHTML || ''));
@@ -363,7 +373,7 @@
 
     function handlePromptKeydownCapture(event) {
       if (event.key !== 'Escape') return;
-      const field = activePromptFullscreen?.field || document?.querySelector?.('.config-prompt-field.is-fullscreen');
+      const field = activePromptFullscreen?.field || document?.querySelector?.('.config-prompt-field[data-prompt-editor].is-fullscreen');
       if (!field) return;
       event.preventDefault?.();
       event.stopImmediatePropagation?.();
@@ -516,7 +526,7 @@
     bindPromptEditors();
     setTimeout?.(bindBackupControls,0);
 
-    return Object.freeze({ readJsonStorage, normalizeModelMeta, setApiKeyVisible, toggleApiKeyVisibility, copyConfigField, readPersistedApiKey, writePersistedApiKey, loadPublicContext, loadConfig, getConfig, cleanupLegacyConfigCache, saveConfig, openConfigModal, closeConfigModal });
+    return Object.freeze({ readJsonStorage, normalizeModelMeta, setApiKeyVisible, toggleApiKeyVisibility, copyConfigField, readPersistedApiKey, writePersistedApiKey, loadPublicContext, loadConfig, getConfig, getPromptRichHtml, cleanupLegacyConfigCache, saveConfig, openConfigModal, closeConfigModal });
   }
 
   const api = Object.freeze({ createConfigWorkflow, defaults, DEFAULT_BASE_URL });

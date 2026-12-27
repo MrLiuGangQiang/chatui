@@ -119,11 +119,8 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.6 12 21a6 6 0 0 1-8.5-8.5L13.6 2.4a4.1 4.1 0 0 1 5.8 5.8L9.2 18.4a2.2 2.2 0 0 1-3.1-3.1l9.2-9.2"/></svg>
               </button>
               <input id="fileInput" type="file" multiple class="visually-hidden-file-input" aria-label="选择附件" />
-              <button id="sessionPromptBtn" class="session-prompt-btn" type="button" title="会话提示词" aria-label="会话提示词">
+              <button id="sessionPromptBtn" class="session-prompt-btn" type="button" title="会话提示词与生图样式" aria-label="会话提示词与生图样式" aria-haspopup="dialog" aria-controls="sessionPromptPanel" aria-expanded="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c-4 0-7 3-7 7 0 2.5 1.5 4.5 3.5 5.5L8 20l4-2 4 2-.5-4.5C17.5 14.5 19 12.5 19 10c0-4-3-7-7-7Zm0 3a1 1 0 0 1 1 1v3a1 1 0 0 1-2 0V7a1 1 0 0 1 1-1Zm0 8a1 1 0 1 1 0 2 1 1 0 0 1 0-2Z"/></svg>
-              </button>
-              <button id="sessionImageStyleBtn" class="session-prompt-btn session-image-style-btn" type="button" title="会话生图样式提示词" aria-label="会话生图样式提示词">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17.5 9.5 12l3.2 3.2L16.5 11 20 14.5"/><path d="M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/><path d="M8.5 9.5h.01"/></svg>
               </button>
               <button id="mcpConfigBtn" class="session-prompt-btn mcp-config-btn" type="button" title="工具" aria-label="工具" aria-haspopup="dialog" aria-controls="pluginPanel" aria-expanded="false">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -131,50 +128,78 @@
                 </svg>
                 <span id="mcpConfigCount" class="mcp-config-count" aria-hidden="true" hidden></span>
               </button>
-              <div id="sessionPromptPanel" class="session-prompt-panel" role="dialog" aria-hidden="true" aria-labelledby="sessionPromptTitle">
+              <div id="sessionPromptPanel" class="session-prompt-panel session-prompt-combined-panel" role="dialog" aria-hidden="true" aria-labelledby="sessionPromptTitle">
                 <div class="session-prompt-panel-head">
                   <div class="session-prompt-title-wrap">
-                    <span id="sessionPromptTitle" class="session-prompt-panel-title">会话提示词</span>
-                    <span class="session-prompt-panel-subtitle">只影响当前会话，保存后立即生效</span>
+                    <span id="sessionPromptTitle" class="session-prompt-panel-title">提示词</span>
+                    <span class="session-prompt-panel-subtitle">仅影响当前会话的对话和生图</span>
                   </div>
-                  <span id="sessionPromptHint" class="session-prompt-hint-value session-prompt-none">无 · 未设置</span>
                 </div>
-                <label class="session-prompt-field">
-                  <span class="session-prompt-field-row">
-                    <span class="session-prompt-field-label">System Prompt</span>
-                    <span class="session-prompt-inline-actions">
-                      <button id="sessionPromptLoadGlobalBtn" class="session-prompt-ghost-btn" type="button">使用全局默认</button>
-                      <button id="sessionPromptClearBtn" class="session-prompt-ghost-btn" type="button">清空</button>
-                    </span>
-                  </span>
-                  <textarea id="sessionPromptInput" class="session-prompt-input" placeholder="留空保存，即表示当前会话不使用 system prompt。" rows="7"></textarea>
-                </label>
+                <div class="session-prompt-grid">
+                  <div class="config-prompt-field session-prompt-rich-field" data-session-prompt-field="systemPrompt">
+                    <div class="session-prompt-field-row">
+                      <span class="session-prompt-field-title">
+                        <span id="sessionPromptLabel" class="session-prompt-field-label">会话提示词</span>
+                        <span id="sessionPromptHint" class="session-prompt-hint-value session-prompt-none">无 · 未设置</span>
+                      </span>
+                      <span class="session-prompt-inline-actions">
+                        <button id="sessionPromptLoadGlobalBtn" class="session-prompt-ghost-btn" type="button" title="载入当前全局默认">使用全局默认</button>
+                        <button id="sessionPromptClearBtn" class="session-prompt-ghost-btn" type="button">清空</button>
+                      </span>
+                    </div>
+                    <div class="config-rich-editor">
+                      <div class="config-rich-toolbar" role="toolbar" aria-label="会话提示词格式">
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="bold" aria-controls="sessionPromptEditor" title="加粗" aria-label="加粗"><strong>B</strong></button>
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="italic" aria-controls="sessionPromptEditor" title="斜体" aria-label="斜体"><em>I</em></button>
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="underline" aria-controls="sessionPromptEditor" title="下划线" aria-label="下划线"><u>U</u></button>
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="strikeThrough" aria-controls="sessionPromptEditor" title="删除线" aria-label="删除线"><s>S</s></button>
+                        <span class="config-rich-toolbar-sep" aria-hidden="true"></span>
+                        <button type="button" class="config-rich-tool config-rich-tool-text" data-session-prompt-command="insertUnorderedList" aria-controls="sessionPromptEditor" title="无序列表" aria-label="无序列表"><span aria-hidden="true">•</span><span class="config-rich-tool-label">列表</span></button>
+                        <button type="button" class="config-rich-tool config-rich-tool-text" data-session-prompt-command="insertOrderedList" aria-controls="sessionPromptEditor" title="有序列表" aria-label="有序列表"><span aria-hidden="true">1.</span><span class="config-rich-tool-label">列表</span></button>
+                        <button type="button" class="config-rich-tool config-rich-tool-text" data-session-prompt-command="removeFormat" aria-controls="sessionPromptEditor" title="清除格式" aria-label="清除格式">清除<span class="config-rich-tool-label-wide">格式</span></button>
+                        <button type="button" class="config-prompt-fullscreen-btn" data-session-prompt-fullscreen="systemPrompt" aria-label="全屏编辑会话提示词" aria-controls="sessionPromptEditor" title="全屏编辑" aria-pressed="false">
+                          <svg class="config-prompt-fullscreen-enter-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 16v5h-5"/></svg>
+                          <svg class="config-prompt-fullscreen-exit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M3 16h5v5"/><path d="M21 16h-5v5"/></svg>
+                        </button>
+                      </div>
+                      <div id="sessionPromptEditor" class="config-rich-content" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="sessionPromptLabel" data-placeholder="留空保存，即表示当前会话不使用 system prompt。"></div>
+                      <textarea id="sessionPromptInput" class="config-prompt-source" hidden aria-hidden="true" tabindex="-1"></textarea>
+                    </div>
+                  </div>
+                  <div class="config-prompt-field session-prompt-rich-field" data-session-prompt-field="imageStylePrompt">
+                    <div class="session-prompt-field-row">
+                      <span class="session-prompt-field-title">
+                        <span id="sessionImageStyleLabel" class="session-prompt-field-label">生图样式提示词</span>
+                        <span id="sessionImageStyleHint" class="session-prompt-hint-value session-prompt-none">无 · 未设置</span>
+                      </span>
+                      <span class="session-prompt-inline-actions">
+                        <button id="sessionImageStyleLoadGlobalBtn" class="session-prompt-ghost-btn" type="button" title="载入当前全局生图样式">使用全局默认</button>
+                        <button id="sessionImageStyleClearBtn" class="session-prompt-ghost-btn" type="button">清空</button>
+                      </span>
+                    </div>
+                    <div class="config-rich-editor">
+                      <div class="config-rich-toolbar" role="toolbar" aria-label="会话生图样式提示词格式">
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="bold" aria-controls="sessionImageStyleEditor" title="加粗" aria-label="加粗"><strong>B</strong></button>
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="italic" aria-controls="sessionImageStyleEditor" title="斜体" aria-label="斜体"><em>I</em></button>
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="underline" aria-controls="sessionImageStyleEditor" title="下划线" aria-label="下划线"><u>U</u></button>
+                        <button type="button" class="config-rich-tool" data-session-prompt-command="strikeThrough" aria-controls="sessionImageStyleEditor" title="删除线" aria-label="删除线"><s>S</s></button>
+                        <span class="config-rich-toolbar-sep" aria-hidden="true"></span>
+                        <button type="button" class="config-rich-tool config-rich-tool-text" data-session-prompt-command="insertUnorderedList" aria-controls="sessionImageStyleEditor" title="无序列表" aria-label="无序列表"><span aria-hidden="true">•</span><span class="config-rich-tool-label">列表</span></button>
+                        <button type="button" class="config-rich-tool config-rich-tool-text" data-session-prompt-command="insertOrderedList" aria-controls="sessionImageStyleEditor" title="有序列表" aria-label="有序列表"><span aria-hidden="true">1.</span><span class="config-rich-tool-label">列表</span></button>
+                        <button type="button" class="config-rich-tool config-rich-tool-text" data-session-prompt-command="removeFormat" aria-controls="sessionImageStyleEditor" title="清除格式" aria-label="清除格式">清除<span class="config-rich-tool-label-wide">格式</span></button>
+                        <button type="button" class="config-prompt-fullscreen-btn" data-session-prompt-fullscreen="imageStylePrompt" aria-label="全屏编辑生图样式提示词" aria-controls="sessionImageStyleEditor" title="全屏编辑" aria-pressed="false">
+                          <svg class="config-prompt-fullscreen-enter-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 16v5h-5"/></svg>
+                          <svg class="config-prompt-fullscreen-exit-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3"/><path d="M21 8h-5V3"/><path d="M3 16h5v5"/><path d="M21 16h-5v5"/></svg>
+                        </button>
+                      </div>
+                      <div id="sessionImageStyleEditor" class="config-rich-content" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="sessionImageStyleLabel" data-placeholder="例如：写实摄影风格，柔和自然光，画面干净，高级质感。"></div>
+                      <textarea id="sessionImageStyleInput" class="config-prompt-source" hidden aria-hidden="true" tabindex="-1"></textarea>
+                    </div>
+                  </div>
+                </div>
                 <div class="session-prompt-footer">
                   <button id="sessionPromptCancelBtn" class="session-prompt-secondary-btn" type="button">取消</button>
                   <button id="sessionPromptSaveBtn" class="session-prompt-primary-btn" type="button">保存</button>
-                </div>
-              </div>
-              <div id="sessionImageStylePanel" class="session-prompt-panel session-image-style-panel" role="dialog" aria-hidden="true" aria-labelledby="sessionImageStyleTitle">
-                <div class="session-prompt-panel-head">
-                  <div class="session-prompt-title-wrap">
-                    <span id="sessionImageStyleTitle" class="session-prompt-panel-title">会话生图样式提示词</span>
-                    <span class="session-prompt-panel-subtitle">只影响当前会话的生图和编辑图片</span>
-                  </div>
-                  <span id="sessionImageStyleHint" class="session-prompt-hint-value session-prompt-none">无 · 未设置</span>
-                </div>
-                <label class="session-prompt-field">
-                  <span class="session-prompt-field-row">
-                    <span class="session-prompt-field-label">Image Style Prompt</span>
-                    <span class="session-prompt-inline-actions">
-                      <button id="sessionImageStyleLoadGlobalBtn" class="session-prompt-ghost-btn" type="button">使用全局默认</button>
-                      <button id="sessionImageStyleClearBtn" class="session-prompt-ghost-btn" type="button">清空</button>
-                    </span>
-                  </span>
-                  <textarea id="sessionImageStyleInput" class="session-prompt-input" placeholder="例如：写实摄影风格，柔和自然光，画面干净，高级质感。" rows="7"></textarea>
-                </label>
-                <div class="session-prompt-footer">
-                  <button id="sessionImageStyleCancelBtn" class="session-prompt-secondary-btn" type="button">取消</button>
-                  <button id="sessionImageStyleSaveBtn" class="session-prompt-primary-btn" type="button">保存</button>
                 </div>
               </div>
             </div>
@@ -210,7 +235,7 @@
                 </div>
               </div>
               <button id="sendBtn" type="submit" aria-label="发送" title="发送">
-                <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-5.2 16-3.1-6.7L4 12Z"/><path d="m11.7 13.3 4.1-4.1"/></svg>
+                <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/></svg>
                 <svg class="stop-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
               </button>
             </div>
@@ -700,13 +725,13 @@
   <link rel="stylesheet" href="./vendor/katex.min.css" />
   <link rel="stylesheet" href="./vendor/highlight-github.min.css" />
   <link rel="stylesheet" href="./styles.css?v=1.3.6-canonical-message-actions" />
-  <link rel="stylesheet" href="./styles/composer.css?v=1.6.4-mobile-file-picker-anchor" />
+  <link rel="stylesheet" href="./styles/composer.css?v=1.6.13-compact-input-radius" />
   <link rel="stylesheet" href="./styles/plugins.css?v=1.0.9-per-mcp-selection-tool-footer" />
   <link rel="stylesheet" href="./styles/messages.css?v=1.3.54-quote-jump-feedback" />
   <link rel="stylesheet" href="./styles/surfaces/usage-stats.css?v=2.0.1-non-modal-panels" />
   <link rel="stylesheet" href="./styles/presence.css?v=1.0.2-polished-card" />
   <link rel="stylesheet" href="./styles/surfaces/announcement.css?v=2.1.1-tablet-layout" />
-  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.31-tablet-layout" />
+  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.34-compact-session-prompts" />
   <link rel="stylesheet" href="./styles/calm-theme.css?v=1.2.17-canonical-message-actions" />
   <link rel="stylesheet" href="./styles/message-screenshot.css?v=1.4.0-signature-frame" />
   <link rel="stylesheet" href="./styles/surfaces/session-sidebar.css?v=1.0.0" />
@@ -797,7 +822,7 @@
   <script src="./client/ui/usage-stats-auth.js?v=1.0.1"></script>
   <script src="./client/features/usage-stats/view-helpers.js?v=1.0.3"></script>
   <script src="./client/services/browser.js?v=1.2.65"></script>
-  <script src="./client/app/state.js?v=1.2.69-reasoning-levels"></script>
+  <script src="./client/app/state.js?v=1.2.70-session-rich-prompts"></script>
   <script src="./client/app/app-context.js?v=1.1.0-workflow-registry"></script>
   <script src="./client/ui/model-recommendation.js?v=1.0.0-runtime-file"></script>
   <script src="./client/app/sessions.js?v=1.2.65"></script>
@@ -817,9 +842,9 @@
   <script src="./client/app/session-store.js?v=2.0.3-import-reset-tombstone"></script>
   <script src="./client/services/stream-checkpoint-store.js?v=1.0.0-bounded-latest-only"></script>
   <script src="./client/services/session-snapshot-recovery.js?v=1.0.1-stable-identity-merge"></script>
-  <script src="./client/app/session-display.js?v=2.1.16-stream-resume-cursor"></script>
-  <script src="./client/app/backup-workflow.js?v=1.5.3-import-media-preserved"></script>
-  <script src="./client/features/history-anchor-nav.js?v=1.0.19"></script>
+  <script src="./client/app/session-display.js?v=2.1.17-session-rich-prompts"></script>
+  <script src="./client/app/backup-workflow.js?v=1.5.4-session-rich-prompts"></script>
+  <script src="./client/features/history-anchor-nav.js?v=1.0.20-session-rich-prompts"></script>
   <script src="./client/features/messages/message-model.js?v=1.0.1"></script>
   <script src="./client/features/messages/message-domain.js?v=1.0.1"></script>
   <script src="./client/features/messages/quote-preview.js?v=1.0.3-compact-quote-preview"></script>
@@ -831,7 +856,7 @@
   <script src="./client/features/image-editor/comment-layer.js?v=1.0.15-comment-mask"></script>
   <script src="./client/features/image-editor/mask-editor.js?v=1.0.26-resize-focus"></script>
   <script src="./client/app/session-ui-workflow.js?v=1.3.18-session-action-icons&edit-quote-preserved=1&agent-model=1"></script>
-  <script src="./client/app/config-workflow.js?v=1.3.3-dialog-focus-select-fix"></script>
+  <script src="./client/app/config-workflow.js?v=1.3.4-session-rich-prompts"></script>
   <script src="./client/app/dialog-workflow.js?v=1.2.65"></script>
   <script src="./client/ui/image-edit-entry.js?v=1.0.0-frosted-circle"></script>
   <script src="./client/app/image-actions-workflow.js?v=1.2.86-canonical-action-order"></script>
@@ -883,11 +908,11 @@
   <script src="./client/ui/version-changelog.js?v=1.1.0-cards"></script>
   <script src="./client/app/media-workflow.js?v=1.2.72-image-blob-lifecycle"></script>
   <script src="./client/app/session-resources.js?v=1.1.1-session-draft-cleanup"></script>
-  <script src="./client/app/session-panel-workflow.js?v=1.2.67"></script>
+  <script src="./client/app/session-panel-workflow.js?v=1.3.0-session-rich-prompts"></script>
   <script src="./client/features/skin-system/skin-switcher.js?v=1.1.0-on-demand-skin-sheet"></script>
-  <script src="./client/app/bootstrap-workflow.js?v=2.1.3-agent-model"></script>
+  <script src="./client/app/bootstrap-workflow.js?v=2.1.4-session-rich-prompts"></script>
   <script src="./client/app/image-result-reconciliation.js?v=1.1.0-durable-canonical-result"></script>
-  <script src="./app.js?v=2.4.4-config-api-key-required"></script>
+  <script src="./app.js?v=2.4.5-session-rich-prompts"></script>
   </template>
 </body>
 </html>

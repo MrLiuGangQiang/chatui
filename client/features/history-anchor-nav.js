@@ -105,7 +105,6 @@
         '#imagePreview.show',
         '#reasoningMenu.show',
         '#sessionPromptPanel.show',
-        '#sessionImageStylePanel.show',
         '#sessionModelPanel.show',
         '.confirm-dialog.show',
         '.custom-select.open',

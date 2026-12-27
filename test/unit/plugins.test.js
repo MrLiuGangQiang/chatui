@@ -1177,11 +1177,12 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
     const toggleButton = document.getElementById('mcpToggleBtn');
     const configButton = document.getElementById('mcpConfigBtn');
     const badge = document.getElementById('mcpConfigCount');
+    const promptButton = document.getElementById('sessionPromptBtn');
     const imageStyleButton = document.getElementById('sessionImageStyleBtn');
     const left = document.querySelector('#composer .composer-action-left');
     const modal = document.getElementById('pluginModal');
     const panel = document.getElementById('pluginPanel');
-    assert.ok(sidebar && sessionList && imageStyleButton && left && modal && panel);
+    assert.ok(sidebar && sessionList && promptButton && left && modal && panel);
     assert.strictEqual(sidebarEntry, null, 'the sidebar plugin entry must be removed');
     assert.strictEqual(pluginButton, null, 'the retired sidebar plugin button must be removed');
     assert.strictEqual(toggleButton, null, 'the global MCP toggle must be removed');
@@ -1191,8 +1192,10 @@ async function testPluginConfigEntryReplacesGlobalToggleAndOpensPanel() {
     assert.strictEqual(badge.textContent, '', 'the empty badge starts without text');
     assert.strictEqual(badge.getAttribute('aria-hidden'), 'true');
     assert.strictEqual(configButton.closest('.composer-action-left'), left);
-    assert.strictEqual(imageStyleButton.nextElementSibling, configButton,
-      'the MCP configuration entry must replace the old toggle in the same composer slot');
+    assert.strictEqual(imageStyleButton, null,
+      'the separate image-style entry must be merged into the prompt entry');
+    assert.strictEqual(promptButton.nextElementSibling, configButton,
+      'the MCP configuration entry must remain directly after the merged prompt entry in the composer slot');
     assert.strictEqual(configButton.type, 'button');
     assert.strictEqual(configButton.classList.contains('session-prompt-btn'), true,
       'the configuration entry must keep the responsive left-toolbar button sizing');

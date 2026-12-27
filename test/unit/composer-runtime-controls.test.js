@@ -8,6 +8,7 @@ const { createSessionUiWorkflow } = require('../../client/app/session-ui-workflo
 const { createReasoningWorkflow } = require('../../client/app/reasoning-workflow');
 const { createConfigWorkflow } = require('../../client/app/config-workflow');
 const sessionConfig = require('../../client/app/session-config');
+const composerLayout = require('../../client/app/composer-layout-workflow');
 
 const root = path.join(__dirname, '..', '..');
 
@@ -197,6 +198,162 @@ function testSavingGlobalModelRefreshesVisibleSessionModel() {
   assert.strictEqual(refreshCount, 1, 'saving the global chat model must refresh the visible session model label');
 }
 
+function compactCss(css) {
+  return String(css)
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([{}:;,])\s*/g, '$1')
+    .trim();
+}
+
+function ruleBodies(css, selector) {
+  const source = compactCss(css);
+  const target = compactCss(selector);
+  const bodies = [];
+  for (const match of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = match[1].split(',').map(part => part.trim());
+    if (selectors.includes(target)) bodies.push(match[2]);
+  }
+  return bodies;
+}
+
+function testSendButtonUsesCircularUpArrowAndMutedDisabledState() {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const sendMarkup = html.match(/<button id="sendBtn"[\s\S]*?<\/button>/)?.[0] || '';
+  assert.ok(sendMarkup, 'the composer send button must remain in index.html');
+  assert.match(sendMarkup, /class="send-icon"[\s\S]*?<path d="M12 19V5"/, 'send icon must use an upward arrow stem');
+  assert.match(sendMarkup, /class="send-icon"[\s\S]*?<path d="m5\.5 11\.5 6\.5-6\.5 6\.5 6\.5"/, 'send icon must use an upward arrow head');
+  assert.ok(!sendMarkup.includes('M4 12 20 4'), 'the old paper-plane send icon must be removed');
+  assert.match(sendMarkup, /class="stop-icon"/, 'streaming must retain the square stop icon');
+
+  const composerCss = fs.readFileSync(path.join(root, 'styles', 'composer.css'), 'utf8');
+  for (const selector of [
+    '.composer-actions .composer-action-right #sendBtn',
+    '.composer-actions .composer-action-right button[type=submit]',
+  ]) {
+    assert.ok(
+      ruleBodies(composerCss, selector).some(body => /border-radius:999px!important/.test(body)),
+      selector + ' must render as a circle at every composer size tier',
+    );
+  }
+  for (const selector of [
+    '.composer-actions .composer-action-right #sendBtn .send-icon path',
+    '.composer-actions .composer-action-right button[type=submit] .send-icon path',
+  ]) {
+    assert.ok(
+      ruleBodies(composerCss, selector).some(body => (
+        /fill:none!important/.test(body)
+        && /stroke:currentColor!important/.test(body)
+        && /stroke-width:2\.2!important/.test(body)
+        && /stroke-linecap:round!important/.test(body)
+        && /stroke-linejoin:round!important/.test(body)
+      )),
+      selector + ' must keep the crisp rounded up-arrow stroke',
+    );
+  }
+  for (const selector of [
+    '.composer-actions .composer-action-right #sendBtn:disabled:not(.stop-mode)',
+    '.composer-actions .composer-action-right button[type=submit]:disabled:not(.stop-mode)',
+  ]) {
+    const disabledBody = ruleBodies(composerCss, selector).find(body => /opacity:1!important/.test(body));
+    assert.ok(disabledBody, selector + ' must define the unavailable send-button appearance');
+    assert.match(disabledBody, /background:color-mix\([^;]*46%[^;]*\)!important/,
+      selector + ' must keep an explicit pale accent tint instead of relying on opacity');
+    assert.match(disabledBody, /color:var\(--skin-accent-contrast,#fff\)!important/,
+      selector + ' must retain a light arrow on the muted circle');
+    assert.match(disabledBody, /border-color:transparent!important/,
+      selector + ' must remove the competing border on the disabled circle');
+    assert.match(disabledBody, /box-shadow:none!important/,
+      selector + ' must stay flat while unavailable');
+  }
+}
+
+function testComposerSendAvailabilityTracksPromptAndAttachments() {
+  assert.strictEqual(composerLayout.hasSendableComposerContent('', []), false);
+  assert.strictEqual(composerLayout.hasSendableComposerContent('   \n', []), false);
+  assert.strictEqual(composerLayout.hasSendableComposerContent('hello', []), true);
+  assert.strictEqual(composerLayout.hasSendableComposerContent('', [{ name: 'a.png' }]), true);
+
+  const state = { activeSessionId: 'session-a', attachments: [], busy: false };
+  const classes = new Set();
+  const sendButton = {
+    disabled: false,
+    type: '',
+    title: '',
+    classList: {
+      toggle(name, force) {
+        if (force) classes.add(name);
+        else classes.delete(name);
+      },
+    },
+    setAttribute(name, value) { this[name] = value; },
+  };
+  const prompt = { value: '' };
+  let controls = null;
+  let pendingUploads = false;
+  const workflow = composerLayout.createComposerLayoutWorkflow({
+    getElement: id => ({ prompt, sendBtn: sendButton }[id]),
+    window: { innerHeight: 800, matchMedia: () => ({ matches: false }) },
+    document: { documentElement: { clientHeight: 800, style: { setProperty() {} } } },
+    requestAnimationFrame: callback => { callback(); return 1; },
+    getState: () => state,
+    getTaskControls: () => controls,
+    isSessionBusy: () => false,
+    hasPendingUploads: () => pendingUploads,
+  });
+
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, true, 'an empty composer must disable send');
+  assert.strictEqual(sendButton.title, '发送');
+
+  prompt.value = '   \n\t ';
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, true, 'whitespace-only input must stay disabled');
+
+  prompt.value = '你好';
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, false, 'text input must enable send');
+
+  prompt.value = '';
+  state.attachments = [{ name: 'image.png' }];
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, false, 'attachment-only content must enable send');
+  state.attachments = [];
+
+  pendingUploads = true;
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, true, 'pending uploads must keep send unavailable');
+  assert.strictEqual(sendButton.title, '文件处理中，请稍等');
+  pendingUploads = false;
+
+  controls = { isBusy: true, sendAction: 'stop' };
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, false, 'a busy session must keep the stop action clickable');
+  assert.strictEqual(classes.has('stop-mode'), true);
+  assert.strictEqual(sendButton.title, '停止');
+  assert.strictEqual(state.busy, true);
+
+  controls = { isBusy: true, sendAction: 'wait' };
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, true, 'the wait-for-stop state must disable the button');
+  assert.strictEqual(sendButton.title, '正在停止');
+
+  controls = null;
+  workflow.updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, true);
+  assert.strictEqual(classes.has('stop-mode'), false);
+
+  const bootstrap = fs.readFileSync(path.join(root, 'client/app/bootstrap-workflow.js'), 'utf8');
+  assert.ok(bootstrap.includes('deps.updateSendAvailability?.();'),
+    'prompt input must refresh the composer send availability');
+  const attachmentsWorkflow = fs.readFileSync(path.join(root, 'client/app/attachments-workflow.js'), 'utf8');
+  assert.match(attachmentsWorkflow, /attachments\.splice\([\s\S]*?updateSendAvailability\(\);/,
+    'removing an attachment must refresh the composer send availability');
+  const appSource = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.ok(appSource.includes('function updateSendAvailability(){return getComposerLayoutWorkflow().updateSendAvailability()}'),
+    'the root entry must delegate send availability to the composer workflow');
+}
+
 module.exports = [
   testComposerShowsRuntimeSwitcherBesideSendButton,
   testRuntimeControlValueDoesNotClipDescenders,
@@ -204,4 +361,6 @@ module.exports = [
   testSessionModelLabelFollowsConfiguredAgentModelUntilSessionOverride,
   testReasoningLabelShowsCurrentEffortAndSupportsOff,
   testSavingGlobalModelRefreshesVisibleSessionModel,
+  testSendButtonUsesCircularUpArrowAndMutedDisabledState,
+  testComposerSendAvailabilityTracksPromptAndAttachments,
 ];

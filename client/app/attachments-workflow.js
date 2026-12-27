@@ -225,6 +225,7 @@
         attachments.splice(Number(node.dataset.removeAttachment), 1);
         renderAttachments();
         autoResize();
+        updateSendAvailability();
       }));
       bar.querySelectorAll('[data-pdf-detail]').forEach(node => node.addEventListener('change', event => {
         event.stopPropagation();

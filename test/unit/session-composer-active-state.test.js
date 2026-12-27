@@ -8,7 +8,10 @@ const calmThemeCss = fs.readFileSync(
   path.join(__dirname, '..', '..', 'styles', 'calm-theme.css'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
-const appJs = fs.readFileSync(path.join(__dirname, '..', '..', 'app.js'), 'utf8');
+const sessionPanelWorkflow = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'client', 'app', 'session-panel-workflow.js'),
+  'utf8',
+);
 const sessionConfig = require('../../client/app/session-config');
 
 function ruleBody(css, selector) {
@@ -79,12 +82,15 @@ function testSessionPromptButtonsReturnToNeutralWhenCleared() {
     'cleared image style prompt must return the button to neutral',
   );
 
-  const promptRender = appJs.slice(appJs.indexOf('function renderSessionPromptArea'), appJs.indexOf('function renderSessionImageStyleArea'));
-  const imageRender = appJs.slice(appJs.indexOf('function renderSessionImageStyleArea'), appJs.indexOf('function setSessionChatModel'));
-  assert.match(promptRender, /hasSessionPromptContent\(/,
+  assert.match(sessionPanelWorkflow, /contentCheck:\s*'hasSessionPromptContent'/,
     'prompt button render must use the content-based active helper');
-  assert.match(imageRender, /hasSessionImageStyleContent\(/,
+  assert.match(sessionPanelWorkflow, /contentCheck:\s*'hasSessionImageStyleContent'/,
     'image style button render must use the content-based active helper');
+  assert.match(
+    sessionPanelWorkflow,
+    /promptHasContent\(session,\s*'systemPrompt'\)\s*\|\|\s*promptHasContent\(session,\s*'imageStylePrompt'\)/,
+    'the merged session prompt button must reflect both prompt overrides',
+  );
 }
 
 module.exports = [

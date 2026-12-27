@@ -598,6 +598,44 @@ async function testUnsupportedIndexedDbUsesImmediateRecoverableFallback() {
   assert.deepStrictEqual(fallback.messages.map(message => message.content), ['question without IndexedDB', 'answer remains recoverable']);
 }
 
+async function testSessionRichPromptMetadataRoundTripsThroughLocalStorage() {
+  const sessionId = 'rich-prompt-meta';
+  const storage = createStorage({
+    sessions: [{
+      id: sessionId,
+      title: 'Rich prompt metadata',
+      systemPrompt: '纯文本',
+      systemPromptHtml: '<p><strong>纯文本</strong></p>',
+      hasSystemPromptOverride: true,
+      imageStylePrompt: '水彩',
+      imageStylePromptHtml: '<p><em>水彩</em></p>',
+      hasImageStylePromptOverride: true,
+      updatedAt: 20,
+    }],
+    active: sessionId,
+  });
+  const state = createState();
+  const workflow = createWorkflow({
+    storage,
+    state,
+    snapshotStore: {
+      supported: true,
+      getSnapshot: async () => null,
+      schedulePut: async () => {},
+    },
+  });
+
+  await workflow.loadSessions();
+  assert.strictEqual(state.sessions[0].systemPromptHtml, '<p><strong>纯文本</strong></p>');
+  assert.strictEqual(state.sessions[0].imageStylePromptHtml, '<p><em>水彩</em></p>');
+
+  state.sessions[0].systemPromptHtml = '<p><strong>更新</strong></p>';
+  workflow.saveSessionsMeta();
+  const saved = JSON.parse(storage.getItem('sessions'))[0];
+  assert.strictEqual(saved.systemPromptHtml, '<p><strong>更新</strong></p>');
+  assert.strictEqual(saved.imageStylePromptHtml, '<p><em>水彩</em></p>');
+}
+
 module.exports = [
   testCurrentSnapshotFormatLoadsNormally,
   testLegacyLocalStoragePayloadIsIgnored,
@@ -609,4 +647,5 @@ module.exports = [
   testDurableCommitToleratesMetadataWriteFailureWhenSessionIndexExists,
   testPersistenceRejectsWhenDurableAndFallbackWritesBothFail,
   testUnsupportedIndexedDbUsesImmediateRecoverableFallback,
+  testSessionRichPromptMetadataRoundTripsThroughLocalStorage,
 ];

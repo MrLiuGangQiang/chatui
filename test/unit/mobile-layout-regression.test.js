@@ -177,80 +177,165 @@ function testPhoneComposerUsesSingleRowCompactControls() {
     'phone composer must not reserve the old two-row 100px bottom padding',
   );
 
-  const actions = phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions'));
-  assert.ok(
-    actions.some(body => /flex-wrap:nowrap!important/.test(body) && /height:40px!important/.test(body)),
-    'phone composer actions must stay on one 40px row',
-  );
-  const left = phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions .composer-action-left'));
-  assert.ok(
-    left.some(body => /flex:0 0 auto!important/.test(body) && /width:auto!important/.test(body)),
-    'left tool group must keep only its intrinsic width',
-  );
-  const right = phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions .composer-action-right'));
-  assert.ok(
-    right.some(body => (
-      /flex:1 1 auto!important/.test(body)
-      && /width:auto!important/.test(body)
-      && /min-width:0!important/.test(body)
-    )),
-    'right group must consume the remaining width without overflowing',
-  );
-  const runtime = phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'));
-  assert.ok(
-    runtime.some(body => /flex:1 1 auto!important/.test(body) && /max-width:none!important/.test(body)),
-    'runtime switch must fill the remaining right-group width on phones',
-  );
-
-  for (const selector of [
+  const leftButtonSelectors = [
     '.composer-actions .composer-action-left .attach-btn',
     '.composer-actions .composer-action-left .session-prompt-btn',
-  ]) {
-    const buttons = phoneBlocks.flatMap(block => ruleBodies(block, selector));
+  ];
+  const sendButtonSelectors = [
+    '.composer-actions .composer-action-right #sendBtn',
+    '.composer-actions .composer-action-right button[type=submit]',
+  ];
+  const iconSelectors = [
+    '.composer-actions .composer-action-left .attach-btn svg',
+    '.composer-actions .composer-action-left .session-prompt-btn svg',
+    '.composer-actions .composer-action-right #sendBtn svg',
+    '.composer-actions .composer-action-right button[type=submit] svg',
+  ];
+  const runtimeButtonSelectors = [
+    '.composer-actions .composer-runtime-switch .session-model-btn',
+    '.composer-actions .composer-runtime-switch .reasoning-menu-btn',
+  ];
+
+  const assertButtonTier = (blocks, size, radius, iconSize) => {
+    for (const selector of [...leftButtonSelectors, ...sendButtonSelectors]) {
+      const bodies = blocks ? blocks.flatMap(block => ruleBodies(block, selector)) : ruleBodies(css, selector);
+      assert.ok(
+        bodies.some(body => (
+          new RegExp(`flex:0 0 ${size}px!important`).test(body)
+          && new RegExp(`width:${size}px!important`).test(body)
+          && new RegExp(`height:${size}px!important`).test(body)
+        )),
+        selector + ` must use the uniform ${size}px button size`,
+      );
+    }
+    for (const selector of leftButtonSelectors) {
+      const bodies = blocks ? blocks.flatMap(block => ruleBodies(block, selector)) : ruleBodies(css, selector);
+      assert.ok(
+        bodies.some(body => new RegExp(`border-radius:${radius}px!important`).test(body)),
+        selector + ` must keep the ${radius}px tool-button radius`,
+      );
+    }
+    for (const selector of sendButtonSelectors) {
+      assert.ok(
+        ruleBodies(css, selector).some(body => /border-radius:999px!important/.test(body)),
+        selector + ' must render as a circular send button',
+      );
+    }
+    for (const selector of iconSelectors) {
+      const bodies = blocks ? blocks.flatMap(block => ruleBodies(block, selector)) : ruleBodies(css, selector);
+      assert.ok(
+        bodies.some(body => (
+          new RegExp(`width:${iconSize}px!important`).test(body)
+          && new RegExp(`height:${iconSize}px!important`).test(body)
+        )),
+        selector + ` must use the ${iconSize}px icon tier`,
+      );
+    }
+  };
+
+  const assertRuntimeTier = (blocks, height, innerHeight) => {
+    const outerBodies = blocks
+      ? blocks.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'))
+      : ruleBodies(css, '.composer-actions .composer-runtime-switch');
     assert.ok(
-      buttons.some(body => (
-        /flex:0 0 32px!important/.test(body)
-        && /width:32px!important/.test(body)
-        && /height:32px!important/.test(body)
-      )),
-      selector + ' must compact to 32x32 at <=420px',
+      outerBodies.some(body => new RegExp(`height:${height}px!important`).test(body)),
+      `runtime segmented button must match the ${height}px action-button height`,
+    );
+    for (const selector of runtimeButtonSelectors) {
+      const bodies = blocks ? blocks.flatMap(block => ruleBodies(block, selector)) : ruleBodies(css, selector);
+      assert.ok(
+        bodies.some(body => new RegExp(`height:${innerHeight}px!important`).test(body)),
+        selector + ` must stay inset inside the ${height}px segmented button`,
+      );
+    }
+  };
+
+  assertButtonTier(null, 34, 10, 18);
+  assertRuntimeTier(null, 34, 32);
+  assert.ok(
+    ruleBodies(css, '.input-stack').some(body => /padding-bottom:56px!important/.test(body)),
+    'desktop composer must reclaim height from the smaller button row',
+  );
+
+  const tabletBlocks = mediaBlocks(css, '(max-width:840px)');
+  assert.ok(tabletBlocks.length > 0, 'the <=840px composer rules must exist');
+  for (const selector of [...leftButtonSelectors, ...sendButtonSelectors]) {
+    assert.ok(
+      tabletBlocks.flatMap(block => ruleBodies(block, selector))
+        .some(body => /width:34px!important/.test(body) && /height:34px!important/.test(body)),
+      selector + ' must stay in the unified 34px size tier on tablets',
     );
   }
+  for (const selector of leftButtonSelectors) {
+    assert.ok(
+      tabletBlocks.flatMap(block => ruleBodies(block, selector))
+        .some(body => /border-radius:10px!important/.test(body)),
+      selector + ' must keep the 10px tool-button radius on tablets',
+    );
+  }
+  const lastMediaStart = css.lastIndexOf('@media');
+  assert.ok(lastMediaStart >= 0, 'responsive composer tiers must remain in the stylesheet');
+  for (const selector of sendButtonSelectors) {
+    assert.ok(
+      css.indexOf(selector, lastMediaStart) > lastMediaStart,
+      selector + ' must declare its circular radius after the responsive size tiers',
+    );
+  }
+
+  const compact640 = mediaBlocks(css, '(max-width:640px)');
+  assert.ok(compact640.length > 0, 'the <=640px composer compaction tier must exist');
+  assertButtonTier(compact640, 32, 9, 17);
+  assertRuntimeTier(compact640, 32, 30);
+  assert.ok(
+    compact640.flatMap(block => ruleBodies(block, '.input-stack'))
+      .some(body => /padding-bottom:48px!important/.test(body)),
+    '<=640px composer must reduce bottom padding with the 32px buttons',
+  );
+
+  assert.ok(
+    phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions'))
+      .some(body => /flex-wrap:nowrap!important/.test(body) && /height:30px!important/.test(body)),
+    'phone composer actions must stay on one 30px row',
+  );
+  assert.ok(
+    phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions .composer-action-left'))
+      .some(body => /flex:0 0 auto!important/.test(body) && /width:auto!important/.test(body)),
+    'left tool group must keep only its intrinsic width',
+  );
+  assert.ok(
+    phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions .composer-action-right'))
+      .some(body => /flex:1 1 auto!important/.test(body) && /width:auto!important/.test(body) && /min-width:0!important/.test(body)),
+    'right group must consume the remaining width without overflowing',
+  );
+  assert.ok(
+    phoneBlocks.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'))
+      .some(body => /flex:0 1 auto!important/.test(body) && /max-width:min\(190px,calc\(100vw - 132px\)\)!important/.test(body)),
+    'runtime switch must hug its content on phones while remaining shrinkable',
+  );
+  assertButtonTier(phoneBlocks, 30, 8, 16);
+  assertRuntimeTier(phoneBlocks, 30, 28);
+  assert.ok(
+    phoneBlocks.flatMap(block => ruleBodies(block, '.input-stack'))
+      .some(body => /padding-bottom:46px!important/.test(body)),
+    '<=420px composer must reduce bottom padding with the 30px buttons',
+  );
 
   const compact380 = mediaBlocks(css, '(max-width:380px)');
   assert.ok(compact380.length > 0, 'the <=380px composer compaction tier must exist');
-  for (const selector of [
-    '.composer-actions .composer-action-left .attach-btn',
-    '.composer-actions .composer-action-left .session-prompt-btn',
-  ]) {
-    const buttons = compact380.flatMap(block => ruleBodies(block, selector));
-    assert.ok(
-      buttons.some(body => /flex:0 0 30px!important/.test(body) && /width:30px!important/.test(body) && /height:30px!important/.test(body)),
-      selector + ' must compact to 30x30 at <=380px',
-    );
-  }
-  const send380 = compact380.flatMap(block => ruleBodies(block, '.composer-actions button[type=submit]'));
   assert.ok(
-    send380.some(body => /width:38px!important/.test(body) && /height:38px!important/.test(body)),
-    'send button must compact to 38x38 at <=380px',
+    compact380.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'))
+      .some(body => /max-width:min\(168px,calc\(100vw - 132px\)\)!important/.test(body)),
+    '<=380px runtime button must keep a hard compact width cap',
   );
 
   const compact340 = mediaBlocks(css, '(max-width:340px)');
   assert.ok(compact340.length > 0, 'the <=340px composer compaction tier must exist');
-  for (const selector of [
-    '.composer-actions .composer-action-left .attach-btn',
-    '.composer-actions .composer-action-left .session-prompt-btn',
-  ]) {
-    const buttons = compact340.flatMap(block => ruleBodies(block, selector));
-    assert.ok(
-      buttons.some(body => /flex:0 0 28px!important/.test(body) && /width:28px!important/.test(body) && /height:28px!important/.test(body)),
-      selector + ' must compact to 28x28 at <=340px',
-    );
-  }
-  const send340 = compact340.flatMap(block => ruleBodies(block, '.composer-actions button[type=submit]'));
+  assertButtonTier(compact340, 28, 8, 15);
+  assertRuntimeTier(compact340, 28, 26);
   assert.ok(
-    send340.some(body => /width:36px!important/.test(body) && /height:36px!important/.test(body)),
-    'send button must compact to 36x36 at <=340px',
+    compact340.flatMap(block => ruleBodies(block, '.input-stack'))
+      .some(body => /padding-bottom:44px!important/.test(body)),
+    '<=340px composer must keep the smallest bottom reserve',
   );
 }
 
@@ -260,44 +345,39 @@ function testPhoneRuntimeControlsKeepValuesVisibleWithoutLegacyIconSizing() {
   assert.match(html, /id="sessionModelLabel"[^>]*>未选择模型</, 'default model value must remain present in the DOM');
   assert.match(html, /id="reasoningTypeLabel"[^>]*>不思考</, 'the "不思考" reasoning value must remain present in the DOM');
 
-  const compact640 = mediaBlocks(css, '(max-width:640px)');
   for (const selector of [
     '.composer-actions .composer-runtime-switch .session-model-btn .runtime-control-kind',
     '.composer-actions .composer-runtime-switch .reasoning-menu-btn .runtime-control-kind',
   ]) {
-    const hidden = compact640.flatMap(block => ruleBodies(block, selector));
     assert.ok(
-      hidden.some(body => /display:none!important/.test(body)),
-      selector + ' must hide the redundant prefix text on narrow screens',
+      ruleBodies(css, selector).some(body => /display:none!important/.test(body)),
+      selector + ' must stay hidden so each segment shows only its current value',
     );
   }
-  const modelLabel640 = compact640.flatMap(block => ruleBodies(block, '.composer-actions .session-model-label'));
-  assert.ok(
-    modelLabel640.some(body => /text-align:left!important/.test(body)),
-    'the narrow-screen model value must align left so it reads as the primary content',
-  );
 
-  const runtimeButtonSelectors = [
-    '.composer-actions .composer-runtime-switch .session-model-btn',
-    '.composer-actions .composer-runtime-switch .reasoning-menu-btn',
-  ];
-  for (const selector of runtimeButtonSelectors) {
-    const buttons640 = compact640.flatMap(block => ruleBodies(block, selector));
-    assert.ok(
-      buttons640.some(body => /padding:0 5px!important/.test(body) && /gap:3px!important/.test(body)),
-      selector + ' must use the compact 640px spacing so 421-480px phones still show the full default model value',
-    );
-  }
+  const outer = ruleBodies(css, '.composer-actions .composer-runtime-switch');
+  assert.ok(
+    outer.some(body => (
+      /align-items:stretch!important/.test(body)
+      && /flex:0 1 auto!important/.test(body)
+      && /max-width:min\(240px,calc\(100vw - 156px\)\)!important/.test(body)
+      && /height:34px!important/.test(body)
+      && /border:1px solid var\(--composer-line/.test(body)
+      && /border-radius:10px!important/.test(body)
+      && /background:var\(--composer-surface-glass/.test(body)
+      && /box-shadow:none!important/.test(body)
+    )),
+    'runtime controls must render as one compact bordered segmented button',
+  );
 
   const iconSelectors = [
     '.composer-actions .composer-runtime-switch .session-model-btn > svg:not(.runtime-control-chevron)',
     '.composer-actions .composer-runtime-switch .reasoning-menu-btn > svg:not(.runtime-control-chevron)',
   ];
   for (const selector of iconSelectors) {
-    const icons640 = compact640.flatMap(block => ruleBodies(block, selector));
     assert.ok(
-      icons640.some(body => /width:14px!important/.test(body) && /height:14px!important/.test(body)),
-      selector + ' must stay compact at <=640px',
+      ruleBodies(css, selector).some(body => /display:none!important/.test(body)),
+      selector + ' must stay hidden so the segmented button has no icons',
     );
   }
 
@@ -305,53 +385,135 @@ function testPhoneRuntimeControlsKeepValuesVisibleWithoutLegacyIconSizing() {
     '.composer-actions .composer-runtime-switch .session-model-btn > .runtime-control-chevron',
     '.composer-actions .composer-runtime-switch .reasoning-menu-btn > .runtime-control-chevron',
   ];
-  const compact420 = mediaBlocks(css, '(max-width:420px)');
   for (const selector of chevronSelectors) {
-    const chevrons640 = compact640.flatMap(block => ruleBodies(block, selector));
     assert.ok(
-      chevrons640.some(body => /width:10px!important/.test(body) && /height:10px!important/.test(body)),
-      selector + ' must beat the legacy reasoning icon rule at <=640px',
+      ruleBodies(css, selector).some(body => (
+        /display:block!important/.test(body)
+        && /width:10px!important/.test(body)
+        && /height:10px!important/.test(body)
+        && /color:inherit!important/.test(body)
+        && /opacity:.65!important/.test(body)
+      )),
+      selector + ' must share the exact same base chevron styling',
     );
-    const chevrons420 = compact420.flatMap(block => ruleBodies(block, selector));
     assert.ok(
-      chevrons420.some(body => /width:9px!important/.test(body) && /height:9px!important/.test(body)),
-      selector + ' must beat the legacy reasoning icon rule at <=420px so the model value is not squeezed into an ellipsis',
+      ruleBodies(css, selector + ' path').some(body => /stroke-width:2!important/.test(body)),
+      selector + ' must share the same chevron stroke weight',
+    );
+  }
+  assert.strictEqual(
+    ruleBodies(css, '.composer-actions .composer-runtime-switch .reasoning-control::before').length,
+    0,
+    'segmented button must use its divider rather than a dot separator',
+  );
+  assert.ok(
+    ruleBodies(css, '.composer-actions .composer-runtime-switch .reasoning-control')
+      .some(body => /border-left:1px solid var\(--composer-line/.test(body) && /border-radius:0 9px 9px 0!important/.test(body)),
+    'reasoning segment must keep the right-hand divider and rounded outer edge',
+  );
+
+  const runtimeButtonSelectors = [
+    '.composer-actions .composer-runtime-switch .session-model-btn',
+    '.composer-actions .composer-runtime-switch .reasoning-menu-btn',
+  ];
+  for (const selector of runtimeButtonSelectors) {
+    assert.ok(
+      ruleBodies(css, selector).some(body => (
+        /height:32px!important/.test(body)
+        && /padding:0 6px!important/.test(body)
+        && /gap:4px!important/.test(body)
+      )),
+      selector + ' must use the compact segmented-button spacing',
     );
   }
 
+  const compact640 = mediaBlocks(css, '(max-width:640px)');
+  assert.ok(
+    compact640.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'))
+      .some(body => /flex:0 1 auto!important/.test(body) && /max-width:min\(210px,58vw\)!important/.test(body) && /height:32px!important/.test(body) && /border-radius:9px!important/.test(body)),
+    '<=640px runtime button must match the 32px action buttons and hug its content',
+  );
+  for (const selector of runtimeButtonSelectors) {
+    const buttons640 = compact640.flatMap(block => ruleBodies(block, selector));
+    assert.ok(
+      buttons640.some(body => (
+        /height:30px!important/.test(body)
+        && /padding:0 5px!important/.test(body)
+        && /gap:3px!important/.test(body)
+      )),
+      selector + ' must use compact <=640px spacing',
+    );
+  }
+  for (const selector of chevronSelectors) {
+    assert.ok(
+      compact640.flatMap(block => ruleBodies(block, selector))
+        .some(body => /width:9px!important/.test(body) && /height:9px!important/.test(body)),
+      selector + ' must shrink to 9px at <=640px',
+    );
+  }
+  const modelLabel640 = compact640.flatMap(block => ruleBodies(block, '.composer-actions .session-model-label'));
+  assert.ok(
+    modelLabel640.some(body => /max-width:92px!important/.test(body) && /text-align:left!important/.test(body)),
+    'the narrow-screen model value must show its name before truncating',
+  );
+
+  const compact420 = mediaBlocks(css, '(max-width:420px)');
+  assert.ok(
+    compact420.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'))
+      .some(body => /flex:0 1 auto!important/.test(body) && /max-width:min\(190px,calc\(100vw - 132px\)\)!important/.test(body) && /height:30px!important/.test(body) && /border-radius:8px!important/.test(body)),
+    'the runtime button must match the 30px phone action controls and remain shrinkable',
+  );
   for (const selector of runtimeButtonSelectors) {
     const buttons420 = compact420.flatMap(block => ruleBodies(block, selector));
     assert.ok(
-      buttons420.some(body => /padding:0 3px!important/.test(body) && /gap:2px!important/.test(body)),
-      selector + ' must use the tight <=420px spacing',
+      buttons420.some(body => /height:28px!important/.test(body) && /padding:0 4px!important/.test(body) && /gap:2px!important/.test(body)),
+      selector + ' must use tight <=420px spacing',
     );
   }
-  for (const selector of iconSelectors) {
-    const icons420 = compact420.flatMap(block => ruleBodies(block, selector));
+  for (const selector of chevronSelectors) {
     assert.ok(
-      icons420.some(body => /width:13px!important/.test(body) && /height:13px!important/.test(body)),
-      selector + ' must shrink to 13px at <=420px',
+      compact420.flatMap(block => ruleBodies(block, selector))
+        .some(body => /width:8px!important/.test(body) && /height:8px!important/.test(body)),
+      selector + ' must shrink to 8px at <=420px',
     );
   }
-  const modelLabel420 = compact420.flatMap(block => ruleBodies(block, '.composer-actions .session-model-label'));
   assert.ok(
-    modelLabel420.some(body => /max-width:none!important/.test(body)),
-    '<=420px model values must be allowed to use the full remaining runtime width',
+    compact420.flatMap(block => ruleBodies(block, '.composer-actions .session-model-label'))
+      .some(body => /max-width:none!important/.test(body)),
+    '<=420px model values must be allowed to use the remaining compact button width',
   );
 
   const compact380 = mediaBlocks(css, '(max-width:380px)');
-  for (const selector of iconSelectors) {
-    const icons380 = compact380.flatMap(block => ruleBodies(block, selector));
+  assert.ok(
+    compact380.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'))
+      .some(body => /max-width:min\(168px,calc\(100vw - 132px\)\)!important/.test(body)),
+    '<=380px runtime button must keep a hard compact width cap',
+  );
+
+  const compact340 = mediaBlocks(css, '(max-width:340px)');
+  assert.ok(
+    compact340.flatMap(block => ruleBodies(block, '.composer-actions .composer-runtime-switch'))
+      .some(body => /max-width:min\(160px,calc\(100vw - 132px\)\)!important/.test(body) && /height:28px!important/.test(body) && /border-radius:8px!important/.test(body)),
+    '<=340px runtime button must match the 28px action controls',
+  );
+  assert.ok(
+    compact340.flatMap(block => ruleBodies(block, '.composer-actions .composer-action-right'))
+      .some(body => /gap:2px!important/.test(body)),
+    '<=340px runtime group must tighten its gap beside the send button',
+  );
+  for (const selector of runtimeButtonSelectors) {
     assert.ok(
-      icons380.some(body => /display:none!important/.test(body)),
-      selector + ' must hide the decorative segment icon at <=380px while keeping chevrons and values visible',
+      compact340.flatMap(block => ruleBodies(block, selector))
+        .some(body => /height:26px!important/.test(body) && /padding:0 3px!important/.test(body)),
+      selector + ' must use the smallest <=340px spacing',
     );
   }
+
   const valueSelectors = [
     '.composer-actions .runtime-control-value',
     '.composer-actions .session-model-label',
   ];
-  for (const block of [...compact420, ...compact380]) {
+  for (const block of [...compact420, ...compact380, ...compact340]) {
     for (const selector of valueSelectors) {
       assert.ok(
         !ruleBodies(block, selector).some(body => /display:none/.test(body)),

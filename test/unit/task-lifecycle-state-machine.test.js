@@ -359,8 +359,13 @@ function testPendingOwnerYieldsOnlyToItsMatchingDurableHandoff() {
   assert.ok(app.includes('findPendingSubmitHandoffJob?.(pendingSubmit,{chatJob,imageJob,agentJob})'));
   assert.ok(resumeSource.includes('if(pendingSubmit&&!handoffOwner){if(!chatJob?.id&&!imageJob?.id){if(!agentJob?.id){getSubmitWorkflow().discardUndeliveredPendingSubmit?.(e);return void finishSessionTask(e)}}getSubmitWorkflow().clearPendingSubmit?.(e)}'),
     'a stale pending submit must be discarded only when no durable job exists; an available job must continue recovery');
-  assert.ok(!resumeSource.includes('resumePendingSubmit'),
-    'refresh recovery must never replay a pre-handoff pending submit; only a durable chat/image/agent/batch job may be resumed');
+  const batchIndex = resumeSource.indexOf('if(loadImageBatch(e))');
+  const replayIndex = resumeSource.indexOf('shouldReplayAgentPendingSubmit?.(pendingSubmit,agentJob)');
+  const legacyIndex = resumeSource.indexOf('if(pendingSubmit&&!handoffOwner)');
+  assert.ok(batchIndex >= 0 && replayIndex > batchIndex && legacyIndex > replayIndex,
+    'Agent pre-handoff replay must run after batch ownership and before legacy pending-submit cleanup');
+  assert.ok(resumeSource.includes('!chatJob?.id&&!imageJob?.id&&getJobWorkflow().shouldReplayAgentPendingSubmit?.(pendingSubmit,agentJob)&&typeof getSubmitWorkflow().resumePendingSubmit==="function")return void getSubmitWorkflow().resumePendingSubmit(e)'),
+    'only an unowned Agent submit may replay; chat/image/durable jobs and legacy pending records must keep their existing recovery');
 }
 
 function testExplicitCancellationIsNotRecoverablePageLeave() {
@@ -464,6 +469,31 @@ function testImageCompletionCommitsBeforeClearingRecoveryOwner() {
   );
 }
 
+function testAgentPendingSubmitReplayRequiresOwnershipAndUnacceptedState() {
+  const base = {
+    submissionId: 'submit-agent', jobKind: 'agent', jobId: 'agentjob-replay',
+    promptText: '继续', rawPromptText: '继续', stage: 'handoff',
+  };
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit({ ...base, jobKind: 'chat' }, null), false,
+    'non-Agent handoffs must keep their existing recovery');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit({ ...base, promptText: '', rawPromptText: '' }, null), false,
+    'a pending record without recoverable input must not replay');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit({ ...base, stage: 'accepted' }, null), true,
+    'an Agent submission interrupted before handoff may be replayed safely');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit({ ...base, stage: 'preparing' }, { id: 'agentjob-old' }), false,
+    'a pre-handoff pending record must not override a different durable Agent job');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit({ ...base, stage: 'preparing' }, { id: 'agentjob-replay', kind: 'agent', handoffAccepted: false }), true,
+    'a second refresh while the same unaccepted Agent job is preparing must keep replaying that job id');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit(base, null), true,
+    'a handoff snapshot missing locally may still be replayed with the same job id');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit(base, { id: 'agentjob-replay', kind: 'agent', handoffAccepted: false }), true,
+    'an unaccepted Agent handoff must be re-posted with the same job id');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit(base, { id: 'agentjob-replay', kind: 'agent', handoffAccepted: true }), false,
+    'an accepted Agent job must resume by reading server state instead of re-posting');
+  assert.strictEqual(jobWorkflow.shouldReplayAgentPendingSubmit(base, { id: 'agentjob-other', kind: 'agent', handoffAccepted: false }), false,
+    'a mismatched Agent snapshot must never be replayed');
+}
+
 module.exports = [
   testAcceptedOwnerMarksBusyBeforeAttachmentCaptureAndStopsCleanly,
   testAttachmentCaptureFailureUsesUnifiedLifecycleCleanup,
@@ -474,6 +504,7 @@ module.exports = [
   testQuotaFallbackNeverReplacesARecoverableExecutionContract,
   testUndeliveredPendingSubmitIsPresentedAndClearedWithoutReplay,
   testPendingOwnerYieldsOnlyToItsMatchingDurableHandoff,
+  testAgentPendingSubmitReplayRequiresOwnershipAndUnacceptedState,
   testExplicitCancellationIsNotRecoverablePageLeave,
   testSubmitWorkflowOnlyHandsOffAgentJobs,
   testTerminalPreflightCommitsBeforeOwnerClear,

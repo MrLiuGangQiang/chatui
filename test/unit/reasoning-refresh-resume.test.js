@@ -440,6 +440,112 @@ function testPendingAgentTraceRestoresOnceAtTheLatestStep() {
   dom.window.close();
 }
 
+function testCheckpointAgentRestoreClearsWaitingStatusFromBody() {
+  const dom = new JSDOM('<!doctype html><div id=messages></div>');
+  const document = dom.window.document;
+  const readingText = '\u6b63\u5728\u8bfb\u53d6\u5f53\u524d\u5bf9\u8bdd\u4e0a\u4e0b\u6587';
+  const waitingText = '\u6b63\u5728\u5904\u7406\u4f60\u7684\u8bf7\u6c42';
+  const progressText = '\u6b63\u5728\u7406\u89e3\u9700\u6c42';
+  const trace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: waitingText,
+    progressText,
+    updatedAt: 200,
+    steps: [],
+  };
+
+  function restore(rawText, activeAgentJob) {
+    const session = { id: 'session-agent-status', messages: [], display: [] };
+    const item = {
+      id: 'display-agent-status',
+      role: 'assistant',
+      rawText,
+      html: '',
+      pending: '1',
+      jobId: 'agentjob-status',
+      responseIndex: '1',
+      outputStarted: false,
+      agentTrace: trace,
+    };
+    session.display.push(item);
+    const workflow = displayHistory.createDisplayHistoryWorkflow({
+      state: { activeSessionId: session.id, sessions: [session], disposedSessionIds: new Set(), reasoningMode: false },
+      $: id => document.getElementById(id),
+      getActiveSession: () => session,
+      makeDisplayItemId: () => 'display-created',
+      persistSessionDisplay: () => {},
+      loadImageJob: () => null,
+      loadLatestChatJob: () => null,
+      loadAgentJob: () => activeAgentJob,
+      loadPendingSubmit: () => null,
+      isImagePendingDisplayItem: () => false,
+      addDisplayItemNode: value => {
+        const node = document.createElement('article');
+        node.className = 'message assistant';
+        node.innerHTML = '<div class=bubble><div class=content></div></div>';
+        node.dataset.displayItemId = value.id;
+        node.dataset.responseIndex = value.responseIndex;
+        const content = node.querySelector('.content');
+        if (value.html) content.innerHTML = String(value.html);
+        else if (value.rawText) content.textContent = String(value.rawText);
+        document.getElementById('messages').appendChild(node);
+        return node;
+      },
+      insertMessageNodeAtDisplayPosition: () => {},
+      addMessage: () => null,
+      updateMessage: (node, html, options = {}) => {
+        node.querySelector('.content').innerHTML = String(html || '');
+        node.dataset.rawText = options.rawText || '';
+      },
+      updateMessageContentLight: (node, value, options = {}) => {
+        node.querySelector('.content').textContent = String(value || '');
+        node.dataset.rawText = options.rawText || '';
+      },
+      updateReasoning: () => {},
+      dismissIntentReasoningTrace: node => {
+        node.querySelectorAll('.intent-reasoning-trace').forEach(trace => trace.remove());
+        return true;
+      },
+      reconcileMessageActions: () => {},
+      pendingFeedbackHtml: value => '<div class=pending-feedback>' + value + '</div>',
+      isChatStatusText: formatting.isChatStatusText,
+      isSessionBusy: () => true,
+      getActiveRun: () => ({ stopped: false, jobIds: new Set(['agent:agentjob-status']) }),
+      readMessageMetaText: () => '',
+      sessionHasCompletedAssistantForResponse: () => false,
+      clearChatJob: () => {},
+      sanitizeStoredDisplayItem: value => value,
+      compactDisplayItems: items => items,
+      messageRecords: {},
+      renderUserMessageWithAttachments: () => '',
+      downloadAllImagesButtonHtml: '',
+    });
+    workflow.restorePendingDisplayItems(session, [item]);
+    return document.getElementById('messages').querySelector('.message.assistant');
+  }
+
+  const waitingNode = restore(waitingText, {
+    id: 'agentjob-status',
+    kind: 'agent',
+    displayItemId: 'display-agent-status',
+    responseIndex: '1',
+    agentTrace: trace,
+  });
+  assert.strictEqual(waitingNode.querySelector('.content').textContent.trim(), '',
+    'a checkpoint restore with a live trace must not leave waiting text in the answer body');
+  assert.ok(waitingNode.querySelector('.agent-live-trace .intent-reasoning-trace'),
+    'the live trace must remain visible');
+
+  document.getElementById('messages').replaceChildren();
+  const readingNode = restore(readingText, null);
+  assert.strictEqual(readingNode.querySelector('.content').textContent.trim(), '',
+    'an early context-reading status must not remain in the answer body when a live trace is restored');
+  assert.ok(readingNode.querySelector('.agent-live-trace .intent-reasoning-trace'),
+    'the live trace must remain visible for a display-only recovery');
+  dom.window.close();
+}
+
 module.exports = [
   testReasoningOnlyPendingItemRestoresAfterRefresh,
   testAppReasoningWrapperAllowsProviderReturnedThinkingWhenModeIsOff,
@@ -447,4 +553,5 @@ module.exports = [
   testAgentTraceRestoresWithReasoningAfterSessionSwitch,
   testCompletedAnswerDoesNotRestoreStaleAgentTrace,
   testPendingAgentTraceRestoresOnceAtTheLatestStep,
+  testCheckpointAgentRestoreClearsWaitingStatusFromBody,
 ];

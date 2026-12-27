@@ -1310,6 +1310,88 @@ async function testRunAgentJobPublishesLiveSearchTraceBeforeKernelCompletion() {
   assert.strictEqual(job.agentTrace.steps[0].liveSourceCount, 2);
 }
 
+async function testAgentJobHandlersCoalesceConcurrentStartsForSameJobId() {
+  const agentJobs = new Map();
+  const runs = [];
+  const handlers = createAgentJobHandlers({
+    agentJobs,
+    loadJob: async () => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return null;
+    },
+    syncJob: async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return true;
+    },
+    runJobImpl: async job => {
+      runs.push(job.id);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      job.status = 'done';
+      job.updatedAt = Date.now();
+      return job;
+    },
+  });
+  const owner = makeTestPrincipal();
+  const body = {
+    jobId: 'agentjob-concurrent0001',
+    submissionId: 'submit-concurrent',
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    request: makeRequest(),
+  };
+  const first = createMockResponse();
+  const second = createMockResponse();
+  await Promise.all([
+    handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', body, owner), first),
+    handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', body, owner), second),
+  ]);
+  assert.deepStrictEqual([first.statusCode, second.statusCode].sort(), [200, 202],
+    'one caller must create the job and the concurrent retry must reuse it');
+  assert.deepStrictEqual(runs, [body.jobId], 'a concurrent refresh replay must start exactly one model run');
+  assert.strictEqual(agentJobs.size, 1);
+  assert.strictEqual(parseResponseJson(first).id, body.jobId);
+  assert.strictEqual(parseResponseJson(second).id, body.jobId);
+}
+
+async function testAgentJobHandlersDoNotRunLosingRedisClaim() {
+  const owner = makeTestPrincipal();
+  const jobId = 'agentjob-redisclaim0001';
+  const runnerJob = createAgentJob(jobId, {
+    request: makeRequest(),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+    extraHeaders: {},
+  });
+  bindJobOwner(runnerJob, owner);
+  const winner = detachedAgentJobSnapshot(runnerJob, 'instance-winner');
+  const agentJobs = new Map();
+  let loadCalls = 0;
+  let runs = 0;
+  const handlers = createAgentJobHandlers({
+    agentJobs,
+    loadJob: async () => {
+      loadCalls += 1;
+      return loadCalls === 1 ? null : winner;
+    },
+    syncJob: async () => false,
+    runJobImpl: async job => {
+      runs += 1;
+      return job;
+    },
+  });
+  const res = createMockResponse();
+  await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', {
+    jobId,
+    submissionId: 'submit-redis-claim',
+    baseUrl: 'https://api.example.com/v1',
+    request: makeRequest(),
+  }, owner), res);
+  assert.strictEqual(res.statusCode, 200, 'a losing Redis claim must reuse the persisted winner');
+  assert.strictEqual(parseResponseJson(res).id, jobId);
+  assert.strictEqual(runs, 0, 'a losing Redis claim must never start a duplicate runner');
+  assert.strictEqual(agentJobs.has(jobId), false, 'a losing local placeholder must not shadow the persisted winner');
+}
+
 module.exports = [
   testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot,
   testRunAgentJobAppliesTextResetBeforeReplacementAnswer,
@@ -1318,6 +1400,8 @@ module.exports = [
   testRunAgentJobSanitizesErrorsAndMarksCancellation,
   testPublicAgentErrorMapsProtocolFailuresToPlainCopy,
   testAgentJobHandlersCreateReuseValidateAndIsolateOwners,
+  testAgentJobHandlersCoalesceConcurrentStartsForSameJobId,
+  testAgentJobHandlersDoNotRunLosingRedisClaim,
   testAgentArtifactClaimIsSingleUseAndReleasesBufferOnAbort,
   testAgentArtifactTransferTimeoutReleasesLease,
   testAgentJobRejectsMalformedMcpClientTokensBeforeCreatingJobs,

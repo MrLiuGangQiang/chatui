@@ -327,6 +327,64 @@ async function testAgentRunningArtifactSnapshotUsesUpdateEventBranch() {
   assert.strictEqual(instances[0].closed, true, 'terminal Agent snapshots must close their EventSource');
 }
 
+async function testHiddenAgentStreamFailureResumesPollingWhenPageReturns() {
+  const { FakeEventSource, instances } = fakeEventSource();
+  const clock = fakeClock();
+  const page = fakePageTarget();
+  const controller = new AbortController();
+  let hidden = false;
+  let polls = 0;
+  const running = {
+    id: 'agentjob-mobile-return',
+    status: 'running',
+    data: { choices: [{ message: { content: '' } }] },
+    metrics: {},
+  };
+  const done = {
+    ...running,
+    status: 'done',
+    data: { choices: [{ message: { content: '恢复完成' } }] },
+  };
+  const waiting = jobWorkflow.waitJobEvent(
+    '/api/agent-jobs/agentjob-mobile-return/events',
+    () => {},
+    {
+      EventSource: FakeEventSource,
+      signal: controller.signal,
+      isPageUnloading: () => hidden,
+      pageEventTarget: page,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+      pollIntervalMs: 2500,
+      pollJob: async () => {
+        polls += 1;
+        return polls === 1 ? running : done;
+      },
+    },
+  );
+  try {
+    await nextTurn();
+    assert.strictEqual(polls, 1);
+    instances[0].emit('update', running);
+    await nextTurn();
+    assert.ok(!clock.pendingDelays().includes(2500), 'a healthy Agent stream must stop polling');
+
+    hidden = true;
+    instances[0].onerror();
+    hidden = false;
+    page.emit('pageshow');
+    await nextTurn();
+
+    assert.strictEqual(polls, 2,
+      'a stream failure while hidden must re-arm polling when the mobile page returns to the foreground');
+    const result = await waiting;
+    assert.strictEqual(result.choices[0].message.content, '恢复完成');
+  } finally {
+    controller.abort();
+    await waiting.catch(() => {});
+  }
+}
+
 module.exports = [
   testDifferentSessionsUseDedicatedEventSources,
   testSameSessionJobReusesOneEventSource,
@@ -340,4 +398,5 @@ module.exports = [
   testPageUnloadStopsReconnectAndRejectsFollower,
   testDefaultChatJobPollingUsesServiceGet,
   testAgentRunningArtifactSnapshotUsesUpdateEventBranch,
+  testHiddenAgentStreamFailureResumesPollingWhenPageReturns,
 ];

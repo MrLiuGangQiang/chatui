@@ -241,7 +241,19 @@ function testAgentToJobHandoffHasNoUnownedRefreshWindow() {
   assert.ok(!submit.includes('clearPendingSubmit(sessionId);const replacementResponseIndex='), 'pending submit must not be cleared before dispatch owns a durable job');
   assert.ok(submit.includes('stage:"accepted"') && submit.includes('stage:"captured"') && submit.includes('stage:"preparing"') && submit.includes('stage:"handoff"'), 'submission ownership must be explicit across every pre-job phase');
   assert.ok(!submit.includes('stage:"routing"'), 'the retired route phase must not remain');
-  assert.ok(submitCompact.includes('constcompleteAgentDurableHandoff=()=>{if(handoffCommitted)returnfalse;handoffCommitted=!0;emitTaskEvent(sessionId,taskEvents.HANDOFF_COMMITTED,{submissionId,jobId:activeJobId,jobKind:activeJobKind});clearPendingSubmit(sessionId);returntrue};'), 'durable Agent handoff must be idempotent before clearing pending ownership');
+  const handoffStart = submitCompact.indexOf('constcompleteAgentDurableHandoff=()=>{');
+  const handoffEnd = submitCompact.indexOf('};', handoffStart);
+  const handoffBlock = handoffStart >= 0 && handoffEnd > handoffStart
+    ? submitCompact.slice(handoffStart, handoffEnd + 2)
+    : '';
+  assert.ok(handoffBlock.includes('if(handoffCommitted)returnfalse;handoffCommitted=!0;'),
+    'durable Agent handoff must be idempotent before clearing pending ownership');
+  assert.ok(handoffBlock.includes('liveItem.jobId=activeJobId')
+      && handoffBlock.indexOf('liveItem.jobId=activeJobId') < handoffBlock.indexOf('clearPendingSubmit(sessionId)'),
+    'durable Agent handoff must publish the accepted job id before clearing pending ownership');
+  assert.ok(handoffBlock.includes('taskEvents.HANDOFF_COMMITTED')
+      && handoffBlock.indexOf('taskEvents.HANDOFF_COMMITTED') < handoffBlock.indexOf('clearPendingSubmit(sessionId)'),
+    'durable Agent handoff must commit the pending owner before releasing it');
   assert.ok(submit.includes('commitTerminalEvent(taskEvents.JOB_COMPLETED_COMMITTED'), 'job completion must pass through the single terminal-event guard');
   assert.ok(submit.includes('onDurableHandoff:completeAgentDurableHandoff'), 'submit must wire Agent durable handoff to the pending owner');
   assert.ok(submit.includes('const completeAgentInterfaceTask=()=>{') && submit.includes('commitTerminalEvent(taskEvents.JOB_COMPLETED_COMMITTED'), 'submit must pass Agent completion through the canonical terminal-event guard');

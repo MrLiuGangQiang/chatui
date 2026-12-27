@@ -6,6 +6,7 @@ const submitWorkflow = require('../../client/app/submit-workflow');
 require('../../client/app/app-context');
 require('../../client/features/messages/quote-preview');
 const taskState = require('../../client/core/task-state');
+const runs = require('../../client/app/runs');
 
 function memoryStorage() {
   const values = new Map();
@@ -512,6 +513,133 @@ async function testStaleRuntimeBlocksAgentSubmitBeforeUiMutationOrDispatch() {
   }
 }
 
+async function testAgentSubmitDoesNotPublishJobIdBeforeDurableHandoff() {
+  let beforeHandoff = null;
+  let afterHandoff = null;
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async options => {
+        beforeHandoff = {
+          liveJobId: options.liveItem?.jobId || '',
+          nodeJobId: options.assistantNode?.dataset?.jobId || '',
+        };
+        options.onDurableHandoff?.();
+        afterHandoff = {
+          liveJobId: options.liveItem?.jobId || '',
+          nodeJobId: options.assistantNode?.dataset?.jobId || '',
+        };
+        return { ok: true };
+      },
+    },
+  });
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+
+    assert.deepStrictEqual(beforeHandoff, { liveJobId: '', nodeJobId: '' },
+      'submit must not publish an agentjob id to the display or DOM before the server confirms ownership');
+    assert.deepStrictEqual(afterHandoff, { liveJobId: 'agentjob-submit-test', nodeJobId: 'agentjob-submit-test' },
+      'durable handoff must attach the accepted job id before pending ownership is released');
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testResumePendingSubmitReusesCommittedUserAndAgentJob() {
+  let resumedOptions = null;
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async options => {
+        resumedOptions = options;
+        options.onDurableHandoff?.();
+        return { ok: true, finalText: '恢复完成' };
+      },
+    },
+  });
+  const session = fixture.session;
+  session.messages = [{
+    id: 'user-refresh', turnId: 'turn-refresh', role: 'user',
+    content: '刷新前的问题', rawText: '刷新前的问题', messageIndex: '0', submissionId: 'submit-refresh',
+  }];
+  fixture.state.messages = session.messages;
+  const liveItem = {
+    id: 'pending-submit-submit-refresh', role: 'assistant', content: '',
+    rawText: '正在处理', html: '', pending: '1', responseIndex: '1',
+  };
+  session.display = [liveItem];
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+    replaceGlobal('ChatUIApp', { runs }),
+  ];
+  try {
+    jobWorkflow.savePendingSubmit(session.id, {
+      submissionId: 'submit-refresh', jobKind: 'agent', stage: 'handoff', jobId: 'agentjob-refresh',
+      promptText: '刷新前的问题', rawPromptText: '刷新前的问题', messageIndex: 0, responseIndex: 1,
+      userCommitted: true, attachmentCount: 0, liveItemId: liveItem.id,
+      userDisplayItemId: 'display-user-refresh', startedAt: Date.now(),
+    }, { storage: fixture.storage });
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    const resumed = await workflow.resumePendingSubmit(session.id);
+    assert.strictEqual(resumed, true);
+    assert.strictEqual(resumedOptions?.jobId, 'agentjob-refresh',
+      'resume must reuse the pending job id so the server can deduplicate the handoff');
+    assert.strictEqual(resumedOptions?.submissionId, 'submit-refresh');
+    assert.strictEqual(session.messages.filter(message => message.role === 'user').length, 1,
+      'a committed user message must not be duplicated by refresh recovery');
+    assert.strictEqual(session.display.filter(item => item.role === 'assistant').length, 1,
+      'refresh recovery must reuse the pending assistant display item');
+    assert.strictEqual(jobWorkflow.loadPendingSubmit(session.id, { storage: fixture.storage }), null,
+      'pending ownership must clear after the server confirms the replayed handoff');
+    assert.ok(fixture.events.some(event => event.type === taskState.TASK_EVENTS.HANDOFF_COMMITTED));
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
+async function testAgentSubmitMarksEveryPendingStageAsAgentOwned() {
+  const writes = [];
+  const trackingJobWorkflow = {
+    ...jobWorkflow,
+    savePendingSubmit(sessionId, value, deps) {
+      writes.push({ ...value });
+      return jobWorkflow.savePendingSubmit(sessionId, value, deps);
+    },
+  };
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async options => {
+        options.onDurableHandoff?.();
+        return { ok: true };
+      },
+    },
+  });
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', trackingJobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, submitter: { id: 'sendBtn' } });
+    const stages = writes.map(item => item.stage);
+    for (const stage of ['accepted', 'captured', 'preparing', 'handoff']) {
+      assert.ok(stages.includes(stage), `the ${stage} pending snapshot must be persisted`);
+    }
+    assert.ok(writes.every(item => item.jobKind === 'agent'),
+      'every pre-handoff pending snapshot must carry Agent ownership so an early refresh can replay safely');
+    assert.strictEqual(jobWorkflow.loadPendingSubmit(fixture.session.id, { storage: fixture.storage }), null);
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
 module.exports = [
   testNormalSubmitUsesAgentOnly,
   testQuotedAndCurrentAttachmentsArePassedToAgent,
@@ -522,4 +650,7 @@ module.exports = [
   testAgentSubmissionCancelledBeforeHandoffDoesNotCreateJob,
   testMissingAgentWorkflowFailsClosedWithoutLegacyFallback,
   testStaleRuntimeBlocksAgentSubmitBeforeUiMutationOrDispatch,
+  testAgentSubmitDoesNotPublishJobIdBeforeDurableHandoff,
+  testResumePendingSubmitReusesCommittedUserAndAgentJob,
+  testAgentSubmitMarksEveryPendingStageAsAgentOwned,
 ];

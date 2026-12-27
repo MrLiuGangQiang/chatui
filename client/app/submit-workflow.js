@@ -74,9 +74,9 @@
       try { root?.ChatUIAppJobWorkflow?.clearPendingSubmit?.(sessionId, { storage: root.localStorage }); } catch {}
     }
 
-    // A pre-handoff submission has no server-side owner yet. After a reload we
-    // cannot know whether its provider call was accepted, so replaying it could
-    // issue a duplicate model request. Only a verified durable handoff may resume.
+    // Legacy pending submissions without an Agent ownership marker cannot be
+    // replayed safely. Durable Agent submissions are re-issued with the same
+    // job id through resumePendingSubmit so the server can deduplicate them.
     function discardUndeliveredPendingSubmit(sessionId = deps.state?.activeSessionId || '') {
       const pending = loadPendingSubmit(sessionId);
       if (!pending) return null;
@@ -168,7 +168,7 @@
           const submissionCancelled=()=>!!run.stopped||!!run.abortController?.signal?.aborted||!!state.disposedSessionIds?.has?.(sessionId)||!state.sessions?.some?.(item=>item.id===sessionId);
           const commitTerminalEvent=(type,details={})=>{if(!type||terminalCommitted)return!1;terminalCommitted=!0;emitTaskEvent(sessionId,type,details);return!0};
           try{
-            if(!resumePendingSubmit&&!savePendingSubmit(sessionId,{submissionId,stage:"accepted",promptText,rawPromptText,submitMode:state.mode,userCommitted:!1,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,startedAt})){clearActiveRun(sessionId,run);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");releaseSubmitClaim();return}
+            if(!resumePendingSubmit&&!savePendingSubmit(sessionId,{submissionId,jobKind:"agent",stage:"accepted",promptText,rawPromptText,submitMode:state.mode,userCommitted:!1,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,startedAt})){clearActiveRun(sessionId,run);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");releaseSubmitClaim();return}
             emitTaskEvent(sessionId,taskEvents.TASK_ACCEPTED,{submissionId});
             emitTaskEvent(sessionId,taskEvents.ATTACHMENT_CAPTURE_STARTED,{submissionId});
             setSessionBusy(sessionId,!0);
@@ -187,7 +187,7 @@
             const committedPendingMessage=resumePendingSubmit?jobLifecycle.findPendingSubmissionMessage?.(targetSession.messages||[],resumePendingSubmit):null;
             if(committedPendingMessage){const committedIndex=(targetSession.messages||[]).indexOf(committedPendingMessage);Number.isFinite(committedIndex)&&committedIndex>=0&&(messageIndex=committedIndex,resumeUserCommitted=!0)}
             const attachmentCaptureIncomplete=!!resumePendingSubmit&&initialAttachmentCount>0&&(!attachments.length||!!attachmentRestoreFailure);
-            if(!savePendingSubmit(sessionId,{...resumePendingSubmit,submissionId,stage:"captured",promptText,rawPromptText,submitMode,messageIndex,userCommitted:resumeUserCommitted,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,quoteContext:resumePendingSubmit?.quoteContext||"",imageContext:initialImageContext,attachmentContext:initialAttachmentContext,startedAt})){clearPendingSubmit(sessionId);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");return}
+            if(!savePendingSubmit(sessionId,{...resumePendingSubmit,submissionId,jobKind:"agent",stage:"captured",promptText,rawPromptText,submitMode,messageIndex,userCommitted:resumeUserCommitted,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,quoteContext:resumePendingSubmit?.quoteContext||"",imageContext:initialImageContext,attachmentContext:initialAttachmentContext,startedAt})){clearPendingSubmit(sessionId);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");return}
             emitTaskEvent(sessionId,taskEvents.ATTACHMENT_CAPTURED,{submissionId});
             const parseContextValue=submitHelpers.parseContextValue;
             const quotedMessage=resumePendingSubmit?.quoteContext?parseContextValue(resumePendingSubmit.quoteContext):(state.editingIndex===null?getQuotedMessage?.():(state.editingQuoteContext?parseContextValue(state.editingQuoteContext):null)),quoteContext=submitHelpers.quoteContextJson(resumePendingSubmit?.quoteContext||quotedMessage||"");
@@ -246,7 +246,7 @@
               }
             }
             if(userNode&&userDisplayItem&&typeof insertMessageNodeAtDisplayPosition==="function")insertMessageNodeAtDisplayPosition(userNode,userDisplayItem);
-            if(!savePendingSubmit(sessionId,{submissionId,stage:"preparing",promptText,rawPromptText,submitMode,messageIndex,responseIndex,userCommitted:resumeUserCommitted,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,liveItemId:liveItem?.id||"",userDisplayItemId:userDisplayItem?.id||resumePendingSubmit?.userDisplayItemId||"",quoteContext,imageContext:initialImageContext,attachmentContext:initialAttachmentContext,startedAt}))throw new Error("无法保存任务恢复状态，请清理浏览器存储空间后重试");
+            if(!savePendingSubmit(sessionId,{...(resumePendingSubmit?.jobId?{jobId:resumePendingSubmit.jobId}:{}),submissionId,jobKind:"agent",stage:"preparing",promptText,rawPromptText,submitMode,messageIndex,responseIndex,userCommitted:resumeUserCommitted,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,liveItemId:liveItem?.id||"",userDisplayItemId:userDisplayItem?.id||resumePendingSubmit?.userDisplayItemId||"",quoteContext,imageContext:initialImageContext,attachmentContext:initialAttachmentContext,startedAt}))throw new Error("无法保存任务恢复状态，请清理浏览器存储空间后重试");
             emitTaskEvent(sessionId,taskEvents.ROUTING_STARTED,{submissionId});
             const finishPreflightReply=async(text,meta={})=>{
               const displayContent=String(text??"");
@@ -345,8 +345,8 @@
             if(!savePendingSubmit(sessionId,nextPendingSubmit))throw new Error("无法保存任务恢复状态，请清理浏览器存储空间后重试");
             activeJobId=preparedAgentJobId;
             activeJobKind="agent";
-            if(liveItem){liveItem.jobId=preparedAgentJobId;liveItem.pending="1";liveItem.responseIndex=String(agentResponseIndex);liveItem.submissionId=submissionId}
-            if(assistantNode?.dataset){assistantNode.dataset.jobId=preparedAgentJobId;assistantNode.dataset.responseIndex=String(agentResponseIndex)}
+            if(liveItem){liveItem.jobId="";liveItem.pending="1";liveItem.responseIndex=String(agentResponseIndex);liveItem.submissionId=submissionId}
+            if(assistantNode?.dataset){delete assistantNode.dataset.jobId;assistantNode.dataset.responseIndex=String(agentResponseIndex)}
             if(typeof addActiveRunJob==="function")addActiveRunJob(sessionId,"agent",preparedAgentJobId);
             emitTaskEvent(sessionId,taskEvents.HANDOFF_PREPARED,{submissionId,jobId:activeJobId,jobKind:activeJobKind});
             if(typeof persistSessionDisplay==="function")persistSessionDisplay(sessionId);
@@ -354,6 +354,9 @@
             const completeAgentDurableHandoff=()=>{
               if(handoffCommitted)return false;
               handoffCommitted=!0;
+              if(liveItem){liveItem.jobId=activeJobId;liveItem.pending="1";liveItem.responseIndex=String(agentResponseIndex);liveItem.submissionId=submissionId}
+              if(assistantNode?.dataset){assistantNode.dataset.jobId=activeJobId;assistantNode.dataset.responseIndex=String(agentResponseIndex)}
+              if(typeof persistSessionDisplay==="function")persistSessionDisplay(sessionId);
               emitTaskEvent(sessionId,taskEvents.HANDOFF_COMMITTED,{submissionId,jobId:activeJobId,jobKind:activeJobKind});
               clearPendingSubmit(sessionId);
               return true

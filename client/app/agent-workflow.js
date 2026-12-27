@@ -1781,6 +1781,14 @@
       return cached && cached.isConnected === false && ownsNode(context, cached) ? cached : null;
     }
 
+    function publishAcceptedAgentJobId(context = {}, targetNode = null) {
+      if (!context || context.handoffAccepted !== true || !context.jobId) return false;
+      if (context.liveItem && context.liveItem.jobId !== context.jobId) context.liveItem.jobId = context.jobId;
+      const node = targetNode || resolveNode(context);
+      if (node?.dataset && node.dataset.jobId !== context.jobId) node.dataset.jobId = context.jobId;
+      return true;
+    }
+
     function shouldFollow() {
       return typeof deps.shouldFollowScroll === 'function' ? !!deps.shouldFollowScroll() : false;
     }
@@ -2034,6 +2042,17 @@
       try {
         (content || node).querySelectorAll?.('.pending-feedback, .intent-waiting-surface, .intent-reasoning-trace:not(.agent-tool-progress)')?.forEach?.(element => element.remove?.());
       } catch {}
+      const clearPendingStatus = typeof deps.clearPendingStatusTextNodes === 'function'
+        ? deps.clearPendingStatusTextNodes
+        : formattingFallback.clearPendingStatusTextNodes || root?.ChatUIAppFormatting?.clearPendingStatusTextNodes;
+      const hasCommittedOutput = context?.answerStarted === true || Boolean(String(context?.lastContent || '').trim());
+      if (content && !hasCommittedOutput && typeof clearPendingStatus === 'function') {
+        try {
+          clearPendingStatus(content, {
+            matcher: deps.isChatStatusText || formattingFallback.isChatStatusText,
+          });
+        } catch {}
+      }
       try { deps.clearPendingFeedback?.(node); } catch {}
       if (node.dataset) delete node.dataset.pendingFeedback;
       return true;
@@ -2167,11 +2186,11 @@
           deferDomUpdate: true,
         });
         context.liveItem.outputStarted = context.outputStarted === true || hasText;
-        context.liveItem.jobId = context.jobId || context.liveItem.jobId;
+        publishAcceptedAgentJobId(context);
       }
       const current = resolveNode(context);
       if (!current) return false;
-      if (current.dataset && context.jobId) current.dataset.jobId = context.jobId;
+      publishAcceptedAgentJobId(context, current);
       const changed = updateLiveMediaHost(current, imageHtml);
       context.outputVisible = true;
       context.mediaStarted = true;
@@ -2319,7 +2338,7 @@
         removeInitialWaitingSurface(context);
         context.processStarted = true;
         context.visibleActivityStarted = true;
-        if (context.liveItem) context.liveItem.jobId = context.jobId || context.liveItem.jobId;
+        publishAcceptedAgentJobId(context);
         const current = resolveNode(context);
         if (current?.dataset) current.dataset.processStarted = '1';
         if (current?.dataset && !context.outputStarted && !context.answerStarted && !context.reasoningStarted) {
@@ -2353,7 +2372,7 @@
         const waitingSignature = waitingTraceRenderSignature(normalized);
         const existingWaitingTrace = node?.querySelector?.('.content .intent-reasoning-trace:not(.agent-tool-progress)');
         if (existingWaitingTrace && context.waitingTraceSignature === waitingSignature) {
-          if (node?.dataset && context.jobId) node.dataset.jobId = context.jobId;
+          publishAcceptedAgentJobId(context, node);
           return;
         }
         const html = traceToHtml(normalized, deps);
@@ -2371,7 +2390,7 @@
           });
           if (context.liveItem) {
             context.liveItem.outputStarted = false;
-            context.liveItem.jobId = context.jobId || context.liveItem.jobId;
+            publishAcceptedAgentJobId(context);
           }
         } else if (node && typeof deps.updateMessage === 'function') {
           deps.updateMessage(node, html, {
@@ -2385,7 +2404,7 @@
         context.waitingTraceSignature = waitingSignature;
       }
       const current = resolveNode(context);
-      if (current?.dataset && context.jobId) current.dataset.jobId = context.jobId;
+      publishAcceptedAgentJobId(context, current);
       const scrollTrace = typeof deps.scrollIntentReasoningToCurrent === 'function'
         ? deps.scrollIntentReasoningToCurrent
         : (formattingFallback.scrollIntentReasoningToCurrent
@@ -2402,7 +2421,7 @@
       context.visibleActivityStarted = true;
       if (context.liveItem) {
         context.liveItem.outputStarted = true;
-        context.liveItem.jobId = context.jobId || context.liveItem.jobId;
+        publishAcceptedAgentJobId(context);
       }
       const node = resolveNode(context);
       if (!node) return;
@@ -2453,7 +2472,7 @@
       if (node?.dataset) {
         node.dataset.outputStarted = '1';
         delete node.dataset.pendingFeedback;
-        if (context.jobId) node.dataset.jobId = context.jobId;
+        publishAcceptedAgentJobId(context, node);
       }
       if (node) {
         removeInitialWaitingSurface(context);
@@ -3233,6 +3252,7 @@
       return {
         id: jobId,
         kind: 'agent',
+        handoffAccepted: context.handoffAccepted === true,
         prompt: String(context.promptText || context.rawPromptText || '').slice(0, 4000),
         startedAt: Number(context.startedAt) || Date.now(),
         displayItemId: context.liveItem?.id || '',
@@ -3264,6 +3284,7 @@
         ...options,
         sessionId,
         jobId,
+        handoffAccepted: false,
         run,
         signal,
         runToken: options.runToken || run?.token || '',
@@ -3286,14 +3307,14 @@
         imageErrors: new Map(),
       };
       if (context.liveItem) {
-        context.liveItem.jobId = jobId;
+        context.liveItem.jobId = '';
         context.liveItem.pending = '1';
         context.liveItem.outputStarted = false;
         if (context.responseIndex !== null) context.liveItem.responseIndex = String(context.responseIndex);
       }
       const initialNode = resolveNode(context);
-      if (initialNode?.dataset) {
-        initialNode.dataset.jobId = jobId;
+      if (initialNode) {
+        if (initialNode.dataset) delete initialNode.dataset.jobId;
         context.assistantNode = initialNode;
       }
       state.followingAgentJobs ||= new Set();
@@ -3337,6 +3358,12 @@
         });
         if (!initial || !initial.id) throw new Error('任务创建失败，请稍后重试。');
         accepted = true;
+        context.handoffAccepted = true;
+        publishAcceptedAgentJobId(context);
+        saveAgentSnapshot(context);
+        if (typeof deps.persistSessionDisplay === 'function') {
+          try { Promise.resolve(deps.persistSessionDisplay(sessionId)).catch(() => {}); } catch {}
+        }
         try { context.onDurableHandoff?.({ jobId, sessionId }); } catch (error) {
           console.warn('[agent] durable handoff callback failed', error?.message || error);
         }
@@ -3367,7 +3394,7 @@
           if (typeof deps.clearAgentJob === 'function') deps.clearAgentJob(sessionId, jobId);
           return recovered.result;
         }
-        if (!accepted || terminal) {
+        if ((!accepted && !state.pageUnloading) || terminal) {
           if (typeof deps.clearAgentJob === 'function') deps.clearAgentJob(sessionId, jobId);
         }
         if (terminal && !recovered) disposeRemoteAgentJob(jobId);
@@ -3407,6 +3434,7 @@
           if (snapshot?.id) disposeRemoteAgentJob(snapshot.id);
           return false;
         }
+        const handoffAccepted = snapshot.handoffAccepted !== false;
         const existingRun = deps.getActiveRun?.(id) || null;
         if (state.followingAgentJobs?.has?.(String(snapshot.id))
             || (existingRun && !existingRun.stopped && existingRun.jobIds?.has?.(`agent:${snapshot.id}`))) {
@@ -3437,7 +3465,7 @@
             rawText: WAITING_TEXT,
             pending: true,
             responseIndex,
-            jobId: snapshot.id,
+            ...(handoffAccepted ? { jobId: snapshot.id } : {}),
             ...(snapshot.displayItemId ? { id: snapshot.displayItemId } : {}),
             ...(snapshot.userMessageId ? { replyToMessageId: snapshot.userMessageId } : {}),
             ...(snapshot.turnId ? { turnId: snapshot.turnId } : {}),
@@ -3462,7 +3490,8 @@
         const mediaOnlySnapshot = preservedMedia && !preservedAnswer;
         const preservedOutput = (liveItem.outputStarted === true && !mediaOnlySnapshot) || preservedAnswer;
         liveItem.pending = '1';
-        liveItem.jobId = snapshot.id;
+        if (handoffAccepted) liveItem.jobId = snapshot.id;
+        else liveItem.jobId = '';
         if (responseIndex !== null) liveItem.responseIndex = String(responseIndex);
         liveItem.outputStarted = preservedOutput;
         const restoredTrace = normalizeTrace(
@@ -3486,6 +3515,7 @@
         const context = {
           sessionId: id,
           jobId: snapshot.id,
+          handoffAccepted,
           submissionId: snapshot.submissionId || '',
           promptText: snapshot.prompt || '',
           rawPromptText: snapshot.prompt || '',
@@ -3520,6 +3550,7 @@
           imageQueue: Promise.resolve(),
           imageErrors: new Map(),
         };
+        if (!handoffAccepted && context.assistantNode?.dataset) delete context.assistantNode.dataset.jobId;
         if (context.liveImages.length) {
           try {
             context.liveImageHtml = buildLiveImageHtml(context);
@@ -3540,6 +3571,15 @@
             parseResponseJson: deps.parseResponseJson,
             normalizeError: deps.normalizeError,
           });
+          if (!context.handoffAccepted || snapshot.handoffAccepted !== true) {
+            context.handoffAccepted = true;
+            snapshot.handoffAccepted = true;
+            publishAcceptedAgentJobId(context);
+            saveAgentSnapshot(context);
+            if (typeof deps.persistSessionDisplay === 'function') {
+              try { Promise.resolve(deps.persistSessionDisplay(id)).catch(() => {}); } catch {}
+            }
+          }
           context.lastJob = initial;
           handleJobSnapshot(initial, context);
           if (initial.status === 'error') throw terminalErrorFromJob(initial);
@@ -3577,10 +3617,18 @@
             deps.clearAgentJob?.(id, snapshot.id);
             disposeRemoteAgentJob(snapshot.id);
             taskOutcome = 'failed';
-            taskError = error;
-            const displayError = missingAfterRecovery
-              ? (agentImageLimitError(context) || terminalJobError('恢复任务不存在或已失效，已停止恢复，请重新发送'))
-              : error;
+            const preHandoffMissing = missingAfterRecovery && snapshot.handoffAccepted === false;
+            const displayError = preHandoffMissing
+              ? terminalJobError('上次任务尚未交给服务端，已停止自动恢复，请重新发送')
+              : missingAfterRecovery
+                ? (agentImageLimitError(context) || terminalJobError('恢复任务不存在或已失效，已停止恢复，请重新发送'))
+                : error;
+            taskError = preHandoffMissing ? displayError : error;
+            if (!context.handoffAccepted) {
+              liveItem.jobId = '';
+              const missingNode = resolveNode(context);
+              if (missingNode?.dataset) delete missingNode.dataset.jobId;
+            }
             const node = resolveNode(context);
             if (typeof deps.showRunError === 'function') {
               deps.showRunError(id, displayError, liveItem, node);
@@ -3594,7 +3642,9 @@
           } else if (typeof deps.toast === 'function') {
             // Preserve the snapshot and pending surface on transient failures so a
             // later visibility refresh can reattach without duplicating the run.
-            deps.toast('任务仍在后台处理，稍后刷新页面可继续恢复');
+            deps.toast(context.handoffAccepted
+              ? '任务仍在后台处理，稍后刷新页面可继续恢复'
+              : '上次任务尚未确认送达；网络恢复后可刷新页面重试');
           }
           return false;
         } finally {

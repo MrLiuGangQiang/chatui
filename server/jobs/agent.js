@@ -637,6 +637,11 @@ function createAgentJobHandlers({
     throw new TypeError('agentJobs store is required');
   }
 
+  // Concurrent retries of the same client job id must share one creation and
+  // one runner. The store write happens only after Redis confirms this instance
+  // owns the job, otherwise a refresh replay could start a duplicate model task.
+  const pendingAgentStarts = new Map();
+
   async function startAgentJob(req, res) {
     let body;
     try {
@@ -670,27 +675,51 @@ function createAgentJobHandlers({
         assertJobOwnedBy(existingJob, principal);
         return sendJson(res, 200, publicJob(existingJob), JOB_RESPONSE_HEADERS);
       }
-      if (typeof loadJob === 'function') {
-        const persistedJob = await loadJob('agent', jobId);
-        if (persistedJob) {
-          assertJobOwnedBy(persistedJob, principal);
-          return sendJson(res, 200, publicJob(persistedJob), JOB_RESPONSE_HEADERS);
-        }
+      const inflightStart = pendingAgentStarts.get(jobId);
+      if (inflightStart) {
+        const startedJob = await inflightStart;
+        assertJobOwnedBy(startedJob.job, principal);
+        return sendJson(res, 200, publicJob(startedJob.job), JOB_RESPONSE_HEADERS);
       }
 
-      const job = createAgentJob(jobId, {
-        request,
-        baseUrl,
-        apiKey,
-        extraHeaders,
-        submissionId: body.submissionId,
-      });
-      bindJobOwner(job, principal);
-      agentJobs.set(job.id, job);
-      job.parentTraceId = req._traceId || '';
-      job.rootTraceId = req._rootTraceId || '';
-      if (typeof syncJob === 'function') await syncJob(job, { flush: true });
+      const creation = (async () => {
+        const racedLocal = agentJobs.get(jobId);
+        if (racedLocal) return { job: racedLocal, created: false };
+        if (typeof loadJob === 'function') {
+          const persistedJob = await loadJob('agent', jobId);
+          if (persistedJob) return { job: persistedJob, created: false };
+        }
+        const createdJob = createAgentJob(jobId, {
+          request,
+          baseUrl,
+          apiKey,
+          extraHeaders,
+          submissionId: body.submissionId,
+        });
+        bindJobOwner(createdJob, principal);
+        createdJob.parentTraceId = req._traceId || '';
+        createdJob.rootTraceId = req._rootTraceId || '';
+        const synced = typeof syncJob === 'function'
+          ? await syncJob(createdJob, { flush: true })
+          : true;
+        if (synced === false && typeof loadJob === 'function') {
+          const winner = await loadJob('agent', jobId);
+          if (winner) return { job: winner, created: false };
+        }
+        agentJobs.set(createdJob.id, createdJob);
+        return { job: createdJob, created: true };
+      })();
+      pendingAgentStarts.set(jobId, creation);
+      let outcome;
+      try {
+        outcome = await creation;
+        assertJobOwnedBy(outcome.job, principal);
+      } finally {
+        if (pendingAgentStarts.get(jobId) === creation) pendingAgentStarts.delete(jobId);
+      }
 
+      const job = outcome.job;
+      if (!outcome.created) return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
       withLimiter(
         limiter,
         () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),

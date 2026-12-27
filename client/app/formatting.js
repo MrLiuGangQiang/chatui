@@ -493,6 +493,38 @@
     return true;
   }
 
+  function clearPendingStatusTextNodes(root, { matcher = isChatStatusText } = {}) {
+    const content = root?.querySelector?.('.content') || root;
+    if (!content?.childNodes?.length) return false;
+    const isStatus = typeof matcher === 'function' ? matcher : isChatStatusText;
+    const mediaSelector = 'img,picture,video,audio,canvas,svg,table,pre,code,[data-markdown-stream-boundary],.generated-thumb,.user-attachment-preview-grid';
+    const removeNode = node => {
+      if (node?.remove) node.remove();
+      else if (node?.parentNode?.removeChild) node.parentNode.removeChild(node);
+    };
+    let removed = false;
+    for (const child of [...content.childNodes]) {
+      if (child?.nodeType === 3) {
+        const value = String(child.nodeValue || '').trim();
+        if (!value || isStatus(value)) {
+          removeNode(child);
+          removed = true;
+        }
+        continue;
+      }
+      if (child?.nodeType !== 1) continue;
+      if (child.hasAttribute?.('data-markdown-stream-boundary')) continue;
+      if (child.matches?.('.intent-reasoning-trace, .intent-waiting-surface, .agent-live-trace')) continue;
+      const value = String(child.textContent || '').trim();
+      if (!value) continue;
+      if (isStatus(value) && !child.querySelector?.(mediaSelector)) {
+        removeNode(child);
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
   function isChatStatusText(value = '') {
     if (executionStatus.isExecutionStatusText?.(value)) return true;
     const text = String(value || '').trim();
@@ -574,6 +606,7 @@
     scrollIntentReasoningToCurrent,
     attachIntentReasoningTrace,
     dismissIntentReasoningTrace,
+    clearPendingStatusTextNodes,
     stripImageCompletionMarker,
     stripImageCompletionStatus,
     stripImageCompletionMarkerFromHtml,

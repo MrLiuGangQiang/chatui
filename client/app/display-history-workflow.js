@@ -291,6 +291,10 @@
             changed = true;
           }
         }
+        if (!outputStarted && currentIsStatus && !String(item.html || '').trim() && typeof deps.pendingFeedbackHtml === 'function') {
+          item.html = deps.pendingFeedbackHtml(currentText || statusText);
+          changed = true;
+        }
         if (!session.display.includes(item)) { session.display.push(item); changed = true; }
       }
       const projected = Array.isArray(pendingItems) ? [...pendingItems] : [];
@@ -364,6 +368,12 @@
         return false;
       }
       clearTraceWaitingFeedback(node, bubble);
+      const clearPendingStatus = typeof deps.clearPendingStatusTextNodes === 'function'
+        ? deps.clearPendingStatusTextNodes
+        : formattingFallback.clearPendingStatusTextNodes;
+      if (typeof clearPendingStatus === 'function') {
+        try { clearPendingStatus(bubble, { matcher: deps.isChatStatusText }); } catch {}
+      }
       if (host) {
         contentTraces.forEach(trace => trace.remove?.());
         if (host.innerHTML !== html) host.innerHTML = html;

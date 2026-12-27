@@ -170,6 +170,16 @@
     return null;
   }
 
+  function shouldReplayAgentPendingSubmit(pendingSubmit, agentJob = null) {
+    const pending = normalizePendingSubmit(pendingSubmit);
+    if (!pending || pending.jobKind !== 'agent' || !pendingSubmitHasRecoverableInput(pending)) return false;
+    if (!agentJob?.id) return true;
+    const jobId = String(pending.jobId || '').trim();
+    if (agentJob.kind && agentJob.kind !== 'agent') return false;
+    if (jobId) return String(agentJob.id || '') === jobId && agentJob.handoffAccepted !== true;
+    return false;
+  }
+
   function shouldPreservePendingSubmitOnError(err, state = {}, run = {}) {
     return !!state.pageUnloading || err?.preservePendingSubmit === true || (err?.name === 'AbortError' && !run.stopped);
   }
@@ -507,10 +517,11 @@
         source.addEventListener('update', handleSourceEvent);
         source.onerror = () => {
           source.close();
-          if (done || isPageUnloading()) return;
-          if (!opened && !pollJob) return finish(reject, new Error('任务不存在或服务已重启，请重新发送'));
+          if (done) return;
           clearStreamIdle();
           streamHealthy = false;
+          if (isPageUnloading()) return;
+          if (!opened && !pollJob) return finish(reject, new Error('任务不存在或服务已重启，请重新发送'));
           if (pollJob) resumePolling();
           retries += 1;
           if (retries > 60 && !pollJob) return finish(reject, new Error('任务事件连接中断，请刷新页面恢复任务；如果仍失败，请重新发送'));
@@ -534,7 +545,7 @@
     });
   }
 
-  const api = Object.freeze({ PENDING_SUBMIT_VERSION, readJsonStorage, saveJob, loadJob, clearJob, loadDisplayChatJob, loadLatestChatJob, loadDisplayAgentJob, loadLatestAgentJob, hasRecoverablePendingChatJob, pendingSubmitKey, makeSubmissionId, pendingSubmitDisplayId, normalizePendingSubmit, pendingSubmitHasRecoverableInput, findPendingSubmissionMessage, isPendingSubmissionCommitted, loadPendingSubmit, savePendingSubmit, mergePendingSubmit, clearPendingSubmit, isRecoverableJobSnapshot, isRecoverableAgentJobSnapshot, findPendingSubmitHandoffJob, shouldPreservePendingSubmitOnError, makeTerminalJobError, waitJobEvent });
+  const api = Object.freeze({ PENDING_SUBMIT_VERSION, readJsonStorage, saveJob, loadJob, clearJob, loadDisplayChatJob, loadLatestChatJob, loadDisplayAgentJob, loadLatestAgentJob, hasRecoverablePendingChatJob, pendingSubmitKey, makeSubmissionId, pendingSubmitDisplayId, normalizePendingSubmit, pendingSubmitHasRecoverableInput, findPendingSubmissionMessage, isPendingSubmissionCommitted, loadPendingSubmit, savePendingSubmit, mergePendingSubmit, clearPendingSubmit, isRecoverableJobSnapshot, isRecoverableAgentJobSnapshot, findPendingSubmitHandoffJob, shouldReplayAgentPendingSubmit, shouldPreservePendingSubmitOnError, makeTerminalJobError, waitJobEvent });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.ChatUIAppJobWorkflow = api;
   if (root?.window) root.window.ChatUIAppJobWorkflow = api;

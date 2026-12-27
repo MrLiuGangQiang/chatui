@@ -4114,6 +4114,265 @@ async function testBuildAgentRequestLoadsInlineCurrentPhotoWhenPersistedCacheUna
   assert.deepStrictEqual(persistedReads, [], 'an inline current photo must not depend on its IndexedDB copy while chat UI still has the upload');
 }
 
+async function testResumeAgentJobClearsBodyStatusBeforeRenderingTrace() {
+  const readingText = '\u6b63\u5728\u8bfb\u53d6\u5f53\u524d\u5bf9\u8bdd\u4e0a\u4e0b\u6587';
+  const waitingText = '\u6b63\u5728\u5904\u7406\u4f60\u7684\u8bf7\u6c42';
+  const progressText = '\u6b63\u5728\u7406\u89e3\u9700\u6c42';
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const contentNode = node.querySelector('.content');
+  contentNode.textContent = readingText;
+  const liveItem = {
+    id: 'display-resume-status',
+    role: 'assistant',
+    rawText: readingText,
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: 'agentjob-resume-status',
+    outputStarted: false,
+  };
+  const session = {
+    id: 'session-resume-status',
+    messages: [{ id: 'user-resume-status', role: 'user', content: 'continue', rawText: 'continue', messageIndex: '0' }],
+    display: [liveItem],
+  };
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: waitingText,
+    progressText,
+    updatedAt: 200,
+    steps: [],
+  };
+  const fixture = makeFixture({ session, liveItem, node, deps: { textThrottleMs: 0 } });
+  fixture.calls.persistedStorage.set(session.id, {
+    id: liveItem.jobId,
+    kind: 'agent',
+    prompt: 'continue',
+    startedAt: Date.now() - 1000,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    submissionId: 'submit-resume-status',
+    agentTrace: runningTrace,
+  });
+  fixture.state.activeRuns.clear();
+  fixture.deps.getAgentJob = async () => ({
+    id: liveItem.jobId,
+    status: 'running',
+    agentTrace: runningTrace,
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  let observed = null;
+  fixture.deps.waitJobEvent = async options => {
+    observed = {
+      content: contentNode.textContent,
+      trace: node.querySelector('.agent-live-trace')?.textContent || '',
+    };
+    const finalJob = {
+      id: liveItem.jobId,
+      status: 'done',
+      agentTrace: { ...runningTrace, status: 'ready', progressText: '' },
+      data: { choices: [{ message: { content: 'completed answer' } }] },
+      metrics: { durationMs: 20 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.resumeAgentJob(session.id);
+
+  assert.strictEqual(result.ok, true);
+  assert.ok(observed, 'resumed agent job must enter the live follower');
+  assert.strictEqual(observed.content.trim(), '', 'restoring a live agent trace must clear stale status text from the answer body');
+  assert.ok(observed.trace.includes(waitingText), 'the live trace must remain visible as the waiting surface');
+  dom.window.close();
+}
+
+async function testRunAgentMarksResumableSnapshotOnlyAfterServerAccepts() {
+  const fixture = makeFixture();
+  let releaseStart = () => {};
+  let startEnteredResolve = () => {};
+  const startEntered = new Promise(resolve => { startEnteredResolve = resolve; });
+  const startGate = new Promise(resolve => { releaseStart = resolve; });
+  let observedDuringWait = null;
+  fixture.deps.startAgentJob = async ({ jobId }) => {
+    startEnteredResolve();
+    await startGate;
+    return {
+      id: jobId,
+      status: 'running',
+      agentTrace: agentWorkflow.createInitialTrace(),
+      data: { choices: [{ message: { content: '' } }] },
+    };
+  };
+  fixture.deps.waitJobEvent = async options => {
+    observedDuringWait = {
+      liveJobId: fixture.liveItem.jobId,
+      acceptedSnapshots: fixture.calls.savedSnapshots.filter(snapshot => snapshot?.handoffAccepted === true).length,
+    };
+    const finalJob = {
+      id: 'agentjob-acceptance-gate',
+      status: 'done',
+      agentTrace: { status: 'ready', title: '正在处理你的请求', steps: [] },
+      data: { choices: [{ message: { content: '已完成' } }] },
+      metrics: { durationMs: 12 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const running = workflow.runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-acceptance-gate',
+    promptText: '请处理这个任务',
+    rawPromptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+
+  await startEntered;
+  const beforeAcceptance = {
+    liveJobId: fixture.liveItem.jobId,
+    nodeJobId: fixture.node.dataset.jobId,
+    snapshotFlags: fixture.calls.savedSnapshots.map(snapshot => snapshot?.handoffAccepted),
+  };
+  releaseStart();
+  const result = await running;
+
+  assert.strictEqual(beforeAcceptance.liveJobId, '',
+    'the display projection must not advertise an unaccepted agentjob id to refresh recovery');
+  assert.strictEqual(beforeAcceptance.nodeJobId, undefined,
+    'the DOM must not advertise an unaccepted agentjob id to refresh recovery');
+  assert.ok(beforeAcceptance.snapshotFlags.length > 0,
+    'pre-dispatch snapshots may still validate storage before the request leaves the browser');
+  assert.ok(beforeAcceptance.snapshotFlags.every(flag => flag === false),
+    'a pre-dispatch snapshot must be explicitly marked as not yet accepted by the server');
+  assert.strictEqual(observedDuringWait.liveJobId, 'agentjob-acceptance-gate',
+    'the accepted job id must be attached before following the server job');
+  assert.ok(observedDuringWait.acceptedSnapshots >= 1,
+    'server acceptance must persist a resumable handoff snapshot');
+  assert.strictEqual(result.finalText, '已完成');
+}
+
+async function testResumeAgentJobLabelsPreHandoffMissingJobWithoutFalseTaskLoss() {
+  const liveItem = {
+    id: 'display-prehandoff',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: '',
+  };
+  const session = {
+    id: 'session-prehandoff',
+    messages: [{ id: 'user-prehandoff', role: 'user', content: '请处理', rawText: '请处理', messageIndex: '0' }],
+    display: [liveItem],
+  };
+  const fixture = makeFixture({ session, liveItem });
+  fixture.calls.persistedStorage.set(session.id, {
+    id: 'agentjob-prehandoff-missing',
+    kind: 'agent',
+    handoffAccepted: false,
+    prompt: '请处理',
+    startedAt: Date.now() - 200,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    submissionId: 'submit-prehandoff',
+  });
+  fixture.state.activeRuns.clear();
+  fixture.deps.getAgentJob = async () => {
+    const error = new Error('任务不存在或服务已重启，请重新发送');
+    error.statusCode = 404;
+    throw error;
+  };
+  fixture.deps.waitJobEvent = async () => {
+    throw new Error('an unaccepted handoff must not enter the live follower');
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.resumeAgentJob(session.id);
+
+  assert.strictEqual(result, false);
+  const displayed = fixture.calls.errors.at(-1)?.error;
+  assert.ok(displayed, 'the stale pre-handoff projection must be settled with an explicit error');
+  assert.match(String(displayed.message || ''), /尚未.*服务端/,
+    'an unaccepted handoff must be reported as not yet delivered, not as a vanished server task');
+  assert.doesNotMatch(String(displayed.message || ''), /恢复任务不存在/);
+  assert.strictEqual(fixture.calls.persistedStorage.has(session.id), false,
+    'the unaccepted snapshot must be cleared so refresh cannot repeat the false 404');
+  assert.strictEqual(fixture.calls.settled.at(-1)?.[1]?.outcome, 'failed');
+}
+
+async function testResumeAgentJobAdoptsPreHandoffSnapshotWhenServerHasJob() {
+  const liveItem = {
+    id: 'display-prehandoff-accepted',
+    role: 'assistant',
+    rawText: '正在处理你的请求',
+    html: '',
+    pending: '1',
+    responseIndex: '1',
+    jobId: '',
+  };
+  const session = {
+    id: 'session-prehandoff-accepted',
+    messages: [{ id: 'user-prehandoff-accepted', role: 'user', content: '请处理', rawText: '请处理', messageIndex: '0' }],
+    display: [liveItem],
+  };
+  const fixture = makeFixture({ session, liveItem });
+  const jobId = 'agentjob-prehandoff-accepted';
+  fixture.calls.persistedStorage.set(session.id, {
+    id: jobId,
+    kind: 'agent',
+    handoffAccepted: false,
+    prompt: '请处理',
+    startedAt: Date.now() - 200,
+    displayItemId: liveItem.id,
+    responseIndex: 1,
+    submissionId: 'submit-prehandoff-accepted',
+  });
+  fixture.state.activeRuns.clear();
+  fixture.deps.getAgentJob = async () => ({
+    id: jobId,
+    status: 'running',
+    agentTrace: agentWorkflow.createInitialTrace(),
+    data: { choices: [{ message: { content: '' } }] },
+  });
+  let observedAfterAcceptance = null;
+  fixture.deps.waitJobEvent = async options => {
+    observedAfterAcceptance = {
+      liveJobId: fixture.liveItem.jobId,
+      nodeJobId: fixture.node.dataset.jobId,
+      storedHandoffAccepted: fixture.calls.persistedStorage.get(session.id)?.handoffAccepted,
+    };
+    const finalJob = {
+      id: jobId,
+      status: 'done',
+      agentTrace: { status: 'ready', title: '正在处理你的请求', steps: [] },
+      data: { choices: [{ message: { content: '服务端已完成' } }] },
+      metrics: { durationMs: 12 },
+    };
+    options.onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+  const result = await workflow.resumeAgentJob(session.id);
+
+  assert.strictEqual(result.ok, true);
+  assert.deepStrictEqual(observedAfterAcceptance, {
+    liveJobId: jobId,
+    nodeJobId: jobId,
+    storedHandoffAccepted: true,
+  }, 'a pre-handoff snapshot must adopt a server-confirmed job instead of treating the request as lost');
+  assert.strictEqual(result.finalText, '服务端已完成');
+  assert.strictEqual(fixture.calls.errors.length, 0);
+  assert.strictEqual(fixture.calls.persistedStorage.has(session.id), false,
+    'the recovered snapshot must clear after the completed answer commits');
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
@@ -4142,6 +4401,7 @@ module.exports = [
   testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextStarts,
   testResumeAgentJobShowsRestoredImagesWithProgressWhileRunning,
   testResumeAgentJobPrefersNewerLiveTraceOverStaleSnapshot,
+  testResumeAgentJobClearsBodyStatusBeforeRenderingTrace,
   testAgentWorkflowNeverResurrectsLiveTraceAfterTextStarts,
   testRunAgentScrollsLongWaitingTraceToCurrentStep,
   testFinalizeArtifactCombinesAgentTextAndImage,
@@ -4160,4 +4420,7 @@ module.exports = [
   testRunAgentLoadsOnlyBrowserRequestedResourceContent,
   testResumeAgentJobRebuildsLazyResourceLoadersFromSnapshot,
   testBuildAgentRequestLoadsInlineCurrentPhotoWhenPersistedCacheUnavailable,
+  testRunAgentMarksResumableSnapshotOnlyAfterServerAccepts,
+  testResumeAgentJobLabelsPreHandoffMissingJobWithoutFalseTaskLoss,
+  testResumeAgentJobAdoptsPreHandoffSnapshotWhenServerHasJob,
 ];

@@ -796,28 +796,13 @@ html.announcement-acknowledged-boot .announcement-modal.is-loading {
   .announcement-modal { padding: 0; align-items: stretch; }
   .announcement-dialog {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr);
     width: 100%;
     height: 100dvh;
     min-height: 0;
     border-radius: 0;
   }
-  .announcement-hero {
-    grid-row: 2;
-    min-height: 0;
-    max-height: 42dvh;
-    overflow: auto;
-    padding: 20px 22px calc(20px + env(safe-area-inset-bottom));
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-  .announcement-brand { margin-bottom: 24px; }
-  .announcement-hero-copy { margin: 0; }
-  .announcement-hero h2 { max-width: none; font-size: 28px; }
-  .announcement-hero-copy p { display: block; }
-  .announcement-hero-tips { display: block; }
-  .announcement-hero-explain { display: block; }
-  .announcement-hero-note { display: flex; }
+  .announcement-hero { display: none; }
   .announcement-surface {
     grid-row: 1;
     min-width: 0;

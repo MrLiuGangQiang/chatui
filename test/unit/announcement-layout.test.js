@@ -43,9 +43,9 @@ function testAnnouncementLayoutKeepsReadableFullScreenSpacing() {
   assert.match(cssRule(css, '.announcement-body'), /font-size:\s*15.5px/);
   assert.match(cssRule(css, '.announcement-latest'), /padding:\s*24px 28px 28px/);
   assert.match(cssRule(css, '.announcement-footer'), /padding:\s*15px clamp\(24px, 2.5vw, 40px\) 20px/);
-  assert.ok(css.includes('@media (max-width: 860px)') && css.includes('grid-template-rows: minmax(0, 1fr) auto;'));
-  assert.ok(css.includes('.announcement-hero-copy p { display: block; }'));
-  assert.ok(css.includes('.announcement-hero-tips { display: block; }'));
+  assert.ok(css.includes('@media (max-width: 860px)') && css.includes('grid-template-rows: minmax(0, 1fr);'));
+  assert.ok(!css.includes('grid-template-rows: minmax(0, 1fr) auto;'), 'narrow tablets must not split the announcement into article and hero rows');
+  assert.ok(css.includes('.announcement-hero { display: none; }'), 'narrow tablets must hide the decorative hero column');
 }
 
 module.exports = [

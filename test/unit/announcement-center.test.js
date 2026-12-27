@@ -518,6 +518,8 @@ function testAnnouncementMobileLayoutUsesFullWidthSingleScrollSurface() {
   assert.ok(narrowTablet, 'announcement CSS must keep a narrow-tablet breakpoint');
   assert.ok(phone, 'announcement CSS must keep a phone breakpoint');
   assert.match(narrowTablet, /\.announcement-dialog\s*\{[^}]*height: 100dvh/, 'the mobile announcement dialog must use the dynamic viewport height');
+  assert.match(narrowTablet, /\.announcement-dialog\s*\{[^}]*grid-template-rows: minmax\(0, 1fr\)/, 'narrow tablets must keep one full-height announcement row');
+  assert.match(narrowTablet, /\.announcement-hero\s*\{[^}]*display: none/, 'narrow tablets must hide the decorative hero instead of stacking it below the footer');
   assert.match(narrowTablet, /\.announcement-surface\s*\{[^}]*overflow: hidden/, 'only the announcement body should scroll on mobile, not the whole surface');
   assert.match(narrowTablet, /\.announcement-head\s*\{[^}]*width: 100%/, 'the mobile announcement header must span the viewport');
   assert.match(narrowTablet, /\.announcement-scroll\s*\{[^}]*width: 100%[^}]*overflow-x: hidden/, 'the mobile announcement body must occupy full width without horizontal page overflow');

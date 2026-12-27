@@ -11,11 +11,14 @@ function defineMetric(element, name, value) {
   Object.defineProperty(element, name, { configurable: true, get: () => value, set: next => { value = Number(next) || 0; } });
 }
 
-function createScrollFixture({ outputRect = { top: 120, bottom: 300 }, later = false, omitDependencyGetComputedStyle = false } = {}) {
+function createScrollFixture({ outputRect = { top: 120, bottom: 300 }, later = false, omitDependencyGetComputedStyle = false, welcomeOnly = false } = {}) {
   const laterMarkup = later ? '<article class="message assistant"><div class="content"></div></article>' : '';
+  const messageMarkup = welcomeOnly
+    ? '<div class="empty-welcome"></div>'
+    : `<article class="message assistant" data-streaming="1" data-session-id="session-a"><div class="content"></div></article>${laterMarkup}`;
   const dom = new JSDOM(`
     <main>
-      <section id="messages"><article class="message assistant" data-streaming="1" data-session-id="session-a"><div class="content"></div></article>${laterMarkup}</section>
+      <section id="messages">${messageMarkup}</section>
       <form class="composer"></form>
       <button id="resumeStreamBtn" type="button"></button>
     </main>
@@ -73,7 +76,7 @@ function createScrollFixture({ outputRect = { top: 120, bottom: 300 }, later = f
   defineMetric(messages, 'scrollHeight', 2_000);
   defineMetric(messages, 'clientHeight', 500);
   messages.getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 900, width: 900, height: 500 });
-  output.getBoundingClientRect = () => ({ ...outputRect, left: 80, right: 820, width: 740, height: outputRect.bottom - outputRect.top });
+  if (output) output.getBoundingClientRect = () => ({ ...outputRect, left: 80, right: 820, width: 740, height: outputRect.bottom - outputRect.top });
   composer.getBoundingClientRect = () => ({ top: 500, bottom: 580, left: 80, right: 820, width: 740, height: 80 });
 
   const state = {
@@ -508,6 +511,26 @@ function testChatStreamingUsesTheLiveOutputAnchorInsteadOfTailLock() {
     'recovered image and chat streams must also disable the competing session-tail lock');
 }
 
+function testEmptyWelcomeNeverAdoptsSessionTailBottomLock() {
+  const { workflow, messages, state, flushRafs } = createScrollFixture({ welcomeOnly: true });
+  state.bottomScrollLocked = true;
+
+  workflow.scheduleSessionTailFocusAfterLayout({ instantBottom: true });
+  flushRafs();
+  flushRafs();
+  flushRafs();
+
+  assert.strictEqual(state.bottomScrollLocked, false,
+    'an empty welcome must release a stale session-tail lock instead of auto-following its overflow');
+  assert.strictEqual(messages.scrollTop, 0,
+    'an empty welcome must stay anchored at the top when its content is taller than the tablet viewport');
+
+  workflow.scheduleSessionTailFocus({ instantBottom: true });
+  flushRafs();
+  assert.strictEqual(messages.scrollTop, 0,
+    'direct session-tail focus must not pull an empty welcome to its bottom');
+}
+
 function testActiveOutputSettlementStopsFramePollingAndReactsToLateResize() {
   const fixture = createScrollFixture({ outputRect: { top: 120, bottom: 420 } });
   const { workflow, output, state, messages, rafCallbacks, resizeObservers, setOutputRect, flushRafs, fakeWindow } = fixture;
@@ -567,5 +590,6 @@ module.exports = [
   testConnectedOutputCannotBeClaimedByBackgroundSession,
   testStaleAsyncLayoutCannotClaimAnotherLiveOutput,
   testChatStreamingUsesTheLiveOutputAnchorInsteadOfTailLock,
+  testEmptyWelcomeNeverAdoptsSessionTailBottomLock,
   testActiveOutputSettlementStopsFramePollingAndReactsToLateResize,
 ];

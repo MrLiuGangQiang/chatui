@@ -182,6 +182,9 @@
     height: 40px;
     border-radius: 10px;
   }
+  body.session-drawer-open .skin-switcher {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

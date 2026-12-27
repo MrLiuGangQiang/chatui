@@ -71,6 +71,37 @@
       pendingActiveOutput = null;
     }
 
+    function isWelcomeOnly(el) {
+      return !!el?.querySelector?.(":scope > .empty-welcome:only-child");
+    }
+
+    function releaseWelcomeBottomLock(el) {
+      if (!isWelcomeOnly(el)) return false;
+      const state = deps.state;
+      state.bottomScrollLocked = false;
+      state.userScrollLocked = false;
+      state.streamFocusLocked = false;
+      state.autoScrollLocked = false;
+      state.isAutoFollowing = false;
+      state.userScrolledAway = false;
+      lastLockedScrollHeight = el.scrollHeight;
+      lastLockedClientHeight = el.clientHeight;
+      return true;
+    }
+
+    function parkWelcomeAtTop(el) {
+      if (!isWelcomeOnly(el)) return false;
+      cancelSessionTailFocusAfterLayout();
+      const state = deps.state;
+      const version = ++state.scrollVersion;
+      el.scrollTop = 0;
+      raf(() => {
+        if (state.scrollVersion !== version || !el.isConnected || !isWelcomeOnly(el)) return;
+        el.scrollTop = 0;
+      });
+      return true;
+    }
+
     function messagesBottomGap() {
       with (deps) {
         const el = $("messages");
@@ -151,6 +182,10 @@
       with (deps) {
         const el = $("messages");
         if (!el) return;
+        if (releaseWelcomeBottomLock(el)) {
+          cancelBottomScrollFrame();
+          return;
+        }
         const force = options.force === true;
         if (!force && !isBottomLocked()) return;
         if (options.beforePaint === true && (force || isBottomLocked({ ignoreManualSuppress: options.ignoreManualSuppress === true }))) {
@@ -255,6 +290,10 @@
       with (deps) {
         const el = $("messages");
         if (!el) return false;
+        if (releaseWelcomeBottomLock(el)) {
+          cancelBottomScrollFrame();
+          return false;
+        }
         state.bottomScrollLocked = true;
         state.bottomLockSessionId = options.conversationId || state.activeSessionId || "";
         state.userScrollLocked = false;
@@ -369,12 +408,14 @@
       try { sessionTailFocusCleanup?.(); } catch {}
       sessionTailFocusCleanup = null;
       cancelBottomScrollFrame();
+      releaseWelcomeBottomLock(typeof deps.$ === "function" ? deps.$("messages") : null);
     }
 
     function scheduleSessionTailFocusAfterLayout(options = {}) {
       with (deps) {
         const el = $("messages");
         if (!el) return scheduleSessionTailFocus(options);
+        if (parkWelcomeAtTop(el)) return state.scrollVersion;
         cancelSessionTailFocusAfterLayout();
         const version = ++state.scrollVersion;
         let done = false;

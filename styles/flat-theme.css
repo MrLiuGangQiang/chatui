@@ -3698,7 +3698,7 @@ body{
 
 /* Wider, cleaner reading area + simplified tables. */
 :root{
-  --ds-chat-column:min(1040px,calc(100vw - 40px))!important;
+  --ds-chat-column:min(1040px,calc(100vw - var(--session-sidebar-width) - 48px))!important;
 }
 .messages{
   padding-left:clamp(12px,2.2vw,36px)!important;
@@ -3711,6 +3711,9 @@ body{
   max-width:min(68%,760px)!important;
 }
 @media (min-width:841px){
+  body.session-sidebar-collapsed{
+      --ds-chat-column:min(1040px,calc(100vw - var(--session-rail-width) - 48px))!important;
+  }
   body:not(.session-sidebar-collapsed) .composer,
   body:not(.session-sidebar-collapsed) .composer.compact-composer,
   body.session-sidebar-collapsed .composer,
@@ -6481,6 +6484,13 @@ body.config-prompt-fullscreen-open{overflow:hidden!important;}
   .welcome-guideline strong{ font-size:13px!important; }
   .welcome-guideline p{ font-size:12px!important; line-height:1.45!important; }
 }
+@media (min-width:841px) and (max-width:1280px) and (min-height:701px) and (max-height:900px){
+  .welcome-feature-card p{
+    display:block!important;
+    overflow:visible!important;
+    -webkit-line-clamp:unset!important;
+  }
+}
 @media (min-width:761px) and (max-height:700px){
   .welcome-badges{ display:none!important; }
   .welcome-section-head>p{ display:none!important; }
@@ -6493,8 +6503,21 @@ body.config-prompt-fullscreen-open{overflow:hidden!important;}
 }
 
 /* tablet / phone */
-@media (max-width:960px){
+@media (min-width:841px) and (max-width:1366px){
+  .messages{
+    padding-top:max(66px,calc(env(safe-area-inset-top,0px) + 54px))!important;
+    scroll-padding-top:max(66px,calc(env(safe-area-inset-top,0px) + 54px))!important;
+  }
+}
+@media (max-width:1280px){
   .welcome-feature-grid{ grid-template-columns:repeat(2,minmax(0,1fr))!important; }
+}
+@media (min-width:841px) and (max-width:1280px) and (max-height:900px),
+       (min-width:1281px) and (max-height:780px){
+  .messages:has(>.empty-welcome:only-child){
+    align-items:flex-start!important;
+    padding-top:max(66px,calc(env(safe-area-inset-top,0px) + 54px))!important;
+  }
 }
 @media (max-width:640px){
   .welcome-hero{ max-width:none!important; margin:0!important; padding:18px 16px!important; border-radius:12px!important; text-align:left!important; }

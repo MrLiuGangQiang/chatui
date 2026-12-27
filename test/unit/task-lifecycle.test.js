@@ -528,13 +528,18 @@ function testSubmitButtonUsesCanonicalTaskProjection() {
   const root = path.join(__dirname, '../..');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const submit = fs.readFileSync(path.join(root, 'client/app/submit-workflow.js'), 'utf8');
+  const composerLayout = fs.readFileSync(path.join(root, 'client/app/composer-layout-workflow.js'), 'utf8');
 
   assert.ok(app.includes('function isSessionBusy(e=state.activeSessionId){const t=taskControls(e);return t?t.isBusy:'),
     'canonical task controls must take precedence over legacy busy flags');
   assert.ok(app.includes('const n=taskControls(e)?.isBusy??!!t'),
     'late legacy cleanup must project the current canonical task instead of clearing it');
-  assert.ok(app.includes('const e=taskControls(state.activeSessionId)') && app.includes('e?.sendAction'),
+  assert.ok(composerLayout.includes('const controls = getTaskControls(sessionId) || null')
+    && composerLayout.includes("const action = controls?.sendAction || (busy ? 'stop' : 'submit')"),
     'send/stop button rendering must derive from canonical task controls');
+  assert.ok(app.includes('function updateSendAvailability(){return getComposerLayoutWorkflow().updateSendAvailability()}')
+    && app.includes('getTaskControls:taskControls'),
+    'the root entry must delegate task controls to the composer layout workflow');
   assert.ok(submit.includes('commitTerminalEvent(taskEvents.JOB_COMPLETED_COMMITTED')
     && submit.indexOf('commitTerminalEvent(taskEvents.JOB_COMPLETED_COMMITTED') < submit.indexOf('finishSessionTask(sessionId,{run'),
     'canonical completion must pass the terminal guard before shared legacy cleanup runs');

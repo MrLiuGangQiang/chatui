@@ -1525,11 +1525,11 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
   assert.ok(reasoningScrollOptions.length > 0 && reasoningScrollOptions.every(value => value === true),
     'live reasoning must scroll inside its own viewport without moving the waiting panel');
   assert.strictEqual(observed.afterReasoning.pending, null, 'the first reasoning delta must clear pending feedback');
-  assert.deepStrictEqual(observed.duringImage, ['1', '思考完成'], 'tool execution ends the previous reasoning phase');
-  assert.strictEqual(observed.storedDuringImage, true);
+  assert.deepStrictEqual(observed.duringImage, ['0', '正在思考'], 'tool execution must not mark reasoning complete while the job is still running');
+  assert.strictEqual(observed.storedDuringImage, false);
   assert.strictEqual(observed.storedNextRound, false);
-  assert.strictEqual(observed.afterImage, true, 'delivery must not restart old reasoning while the job is running');
-  assert.deepStrictEqual(observed.nextRound, ['0', '正在思考'], 'only fresh reasoning after a tool reopens the panel');
+  assert.strictEqual(observed.afterImage, false, 'a completed tool must not complete the overall reasoning phase');
+  assert.deepStrictEqual(observed.nextRound, ['0', '正在思考'], 'reasoning stays active until the final answer starts');
   assert.strictEqual(observed.afterText.samePanel, true, 'the reasoning panel node must survive answer streaming');
   assert.strictEqual(observed.afterText.done, true, 'reasoning must be marked done when the answer starts');
   assert.strictEqual(observed.afterText.collapsed, '1', 'completed reasoning must collapse before the answer finishes');
@@ -1550,15 +1550,16 @@ async function testAgentReasoningStartsWhenFirstDeltaFollowsToolExecution() {
     onUpdate({ status: 'running', agentTrace: afterImage });
     onUpdate({ status: 'running', agentTrace: afterImage, data: { choices: [{ message: { reasoning_content: '准备下一步' } }] } });
     onUpdate({ status: 'running', agentTrace: { ...afterImage, steps: [image, { ...image, id: 'second-image' }] } });
-    assert.strictEqual(fixture.liveItem.agentReasoningDone, true);
+    assert.strictEqual(fixture.liveItem.agentReasoningDone, false, 'tool progress must not complete reasoning while the job is still running');
     onUpdate({ status: 'done', data: { choices: [{ message: { content: '已处理' } }] } });
+    assert.strictEqual(fixture.liveItem.agentReasoningDone, true, 'terminal job completion must complete reasoning');
   };
   const result = await agentWorkflow.createAgentWorkflow(fixture.deps).runAgent({
     sessionId: fixture.session.id, liveItem: fixture.liveItem, assistantNode: fixture.node,
     jobId: 'agentjob-first-reasoning-after-tool', promptText: '请处理', responseIndex: 1,
   });
   assert.strictEqual(result.ok, true);
-  assert.deepStrictEqual(updates, [false, true], 'a completed tool only closes earlier reasoning, even when running frames are skipped');
+  assert.deepStrictEqual(updates, [false, true], 'reasoning closes only when the terminal job or final answer ends it');
 }
 
 async function testAgentReasoningChunksKeepWaitingTraceDomStable() {

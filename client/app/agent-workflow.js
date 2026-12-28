@@ -2540,14 +2540,11 @@
       return updateLiveReasoning(context.lastReasoning, context, { done: true });
     }
 
-    function syncReasoningPhase(reasoning, context, status, previousTrace) {
+    function syncReasoningPhase(reasoning, context, status) {
       if (!reasoning && !context.lastReasoning) return;
-      // Snapshots repeat earlier reasoning and may skip a short tool's running frame.
-      const tools = context.lastTrace?.steps?.filter(isToolTraceStep) || [];
-      const toolId = tools[tools.length - 1]?.id;
-      const toolStarted = toolId && !previousTrace?.steps?.some(step => step.id === toolId);
-      const phaseEnded = context.answerStarted || status === 'done' || status === 'error'
-        || toolStarted || tools.some(step => step.status === 'running');
+      // Tool progress is not final thinking. Keep the phase live until the
+      // answer starts or the job reaches a terminal state.
+      const phaseEnded = context.answerStarted || status === 'done' || status === 'error';
       if (reasoning) {
         const done = phaseEnded || (context.reasoningDone && reasoning === context.lastReasoning);
         updateLiveReasoning(reasoning, context, { done });
@@ -2701,9 +2698,8 @@
       if (incomingSeq !== null) context.lastAgentStreamSeq = incomingSeq;
       if (incomingFrameSeq !== null) context.lastAgentStreamFrameSeq = incomingFrameSeq;
       queueLiveArtifacts(job, context);
-      const previousTrace = context.lastTrace;
       const trace = job.agentTrace && typeof job.agentTrace === 'object'
-        ? mergeTraceContinuity(previousTrace, job.agentTrace)
+        ? mergeTraceContinuity(context.lastTrace, job.agentTrace)
         : null;
       const message = job.data?.choices?.[0]?.message || {};
       const content = typeof message.content === 'string' ? message.content : '';
@@ -2735,7 +2731,7 @@
         if (context.liveItem) context.liveItem.agentTrace = trace;
         if (traceChanged) saveAgentSnapshot(context);
       }
-      syncReasoningPhase(reasoning, context, job.status, previousTrace);
+      syncReasoningPhase(reasoning, context, job.status);
       const scheduler = ensureTextScheduler(context);
       if (hasText) {
         const first = context.outputStarted !== true;

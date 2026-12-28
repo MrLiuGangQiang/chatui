@@ -11,8 +11,7 @@
   const AGENT_RUN_VERSION = 'agent_run.v1';
   const AGENT_EVENT_VERSION = 'agent_event.v1';
   const AGENT_TRACE_VERSION = 'agent_trace.v1';
-  // Bounded budget: covers multi-step MCP and 2000 tools in 128-tool batches without allowing loops.
-  const AGENT_MAX_MODEL_ROUNDS = 24;
+  // Tool budgets remain bounded while the wall-clock deadline prevents runaway runs.
   const AGENT_MAX_TOOL_CALLS = 64;
   const AGENT_MAX_TOOL_ACTIONS = 64;
   const AGENT_TOOL_LIMIT_MAX = 256;
@@ -825,7 +824,6 @@
     AGENT_RUN_VERSION,
     AGENT_EVENT_VERSION,
     AGENT_TRACE_VERSION,
-    AGENT_MAX_MODEL_ROUNDS,
     AGENT_MAX_TOOL_CALLS,
     AGENT_MAX_TOOL_ACTIONS,
     AGENT_TOOL_LIMIT_MAX,

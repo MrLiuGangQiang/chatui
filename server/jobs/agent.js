@@ -72,7 +72,6 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_TOOL_RESULT_INVALID: 'AI 调用的工具没有返回有效结果，请重试；如果反复失败，请切换模型。',
   AGENT_TOOL_LIMIT_EXCEEDED: '能力调用次数过多，已停止。请缩小问题范围后重试。',
   AGENT_REPEATED_TOOL_CALL: contract.AGENT_ERROR_MESSAGES.repeatedToolCall,
-  AGENT_ROUNDS_EXCEEDED: '处理步骤过多，已停止。请缩小问题范围后重试。',
   AGENT_RUN_TIMEOUT: '任务运行时间过长，已停止。请缩小问题范围后重试。',
   AGENT_RESOURCE_INVALID: '当前引用的图片或文件不可用，请重新上传或重新生成后重试。',
   AGENT_IMAGE_RESOURCE_INVALID: '当前引用的图片不可用，请重新上传或重新生成后重试。',

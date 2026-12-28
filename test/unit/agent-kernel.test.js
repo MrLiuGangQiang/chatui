@@ -709,27 +709,25 @@ async function testAgentKernelDoesNotReplayAStartedTurnAfterToolChoiceRejection(
   assert.strictEqual(requests, 1);
 }
 
-async function testAgentKernelReservesTheFinalAnswerWithinBothBudgets() {
-  for (const limits of [{ maxModelRounds: 2 }, { maxToolActions: 1 }]) {
-    const result = await runAgentKernel({
-      request: makeRequest(),
-      limits,
-      driver: fakeDriver(({ round, tools, providerTools, finalize, requireToolCall, functionOutputs }) => {
-        if (round === 1) return { text: '', functionCalls: [toolCall('query', 'lookup')] };
-        assert.strictEqual(finalize, true);
-        assert.deepStrictEqual([tools, providerTools], [[], []]);
-        assert.notStrictEqual(requireToolCall, true);
-        assert.strictEqual(functionOutputs[0].output, 'found');
-        return { text: '已查到', functionCalls: [] };
-      }),
-      toolRuntime: {
-        listTools: () => ({ functionTools: [tool('lookup')], providerTools: [{ type: 'web_search' }] }),
-        execute: () => 'found',
-      },
-    });
-    assert.strictEqual(result.rounds, 2);
-    assert.strictEqual(result.toolCalls, 1);
-  }
+async function testAgentKernelReservesTheFinalAnswerWithinToolActionBudget() {
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    limits: { maxToolActions: 1 },
+    driver: fakeDriver(({ round, tools, providerTools, finalize, requireToolCall, functionOutputs }) => {
+      if (round === 1) return { text: '', functionCalls: [toolCall('query', 'lookup')] };
+      assert.strictEqual(finalize, true);
+      assert.deepStrictEqual([tools, providerTools], [[], []]);
+      assert.notStrictEqual(requireToolCall, true);
+      assert.strictEqual(functionOutputs[0].output, 'found');
+      return { text: '已查到', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [tool('lookup')], providerTools: [{ type: 'web_search' }] }),
+      execute: () => 'found',
+    },
+  });
+  assert.strictEqual(result.rounds, 2);
+  assert.strictEqual(result.toolCalls, 1);
 }
 
 async function testAgentKernelStopsBeforeDispatchAndClosesTheRunningTraceOnCancellation() {
@@ -812,7 +810,7 @@ async function testAgentKernelRejectsReusedCallIdsBeforeExecutingAnyOfTheNextBat
   assert.deepStrictEqual(executed, ['lookup']);
 }
 
-async function testAgentKernelEnforcesToolAndRoundLimits() {
+async function testAgentKernelEnforcesToolCallLimit() {
   const executed = [];
   await assert.rejects(
     () => runAgentKernel({
@@ -833,23 +831,6 @@ async function testAgentKernelEnforcesToolAndRoundLimits() {
     error => error?.code === 'AGENT_TOOL_LIMIT_EXCEEDED',
   );
   assert.deepStrictEqual(executed, [], 'reject an oversized write batch before the first mutation');
-
-  let turn = 0;
-  await assert.rejects(
-    () => runAgentKernel({
-      request: makeRequest(),
-      limits: { maxModelRounds: 2 },
-      driver: fakeDriver(async () => {
-        turn += 1;
-        return { text: '', functionCalls: [{ callId: `c${turn}`, name: 'tool_a', arguments: `{"n":${turn}}` }] };
-      }),
-      toolRuntime: {
-        listTools() { return [tool('tool_a')]; },
-        async execute() { return { content: 'ok' }; },
-      },
-    }),
-    error => error?.code === 'AGENT_ROUNDS_EXCEEDED',
-  );
 }
 
 async function testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget() {
@@ -891,7 +872,6 @@ async function testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget() {
     },
   });
 
-  assert.ok(contract.AGENT_MAX_MODEL_ROUNDS >= 20, 'default round budget must cover legitimate multi-step MCP workflows');
   assert.strictEqual(contract.AGENT_MAX_TOOL_CALLS, 64, 'default tool-call budget must allow 64 tool calls per run');
   assert.strictEqual(contract.AGENT_MAX_TOOL_ACTIONS, 64, 'default tool-action budget must allow 64 tool actions per run');
   assert.strictEqual(result.status, 'done');
@@ -2410,12 +2390,12 @@ module.exports = [
   testAgentKernelFailsOnClientTokenConfigurationError,
   testAgentKernelSkipsCancelledInitializationAndCleansUpFailedSessions,
   testAgentKernelDoesNotReplayAStartedTurnAfterToolChoiceRejection,
-  testAgentKernelReservesTheFinalAnswerWithinBothBudgets,
+  testAgentKernelReservesTheFinalAnswerWithinToolActionBudget,
   testAgentKernelStopsBeforeDispatchAndClosesTheRunningTraceOnCancellation,
   testAgentKernelCountsNativeActionsOnceEvenWhenOnlyReportedDuringStreaming,
   testAgentKernelPreservesDistinctCallIdsBeyondTheDisplayLimit,
   testAgentKernelRejectsReusedCallIdsBeforeExecutingAnyOfTheNextBatch,
-  testAgentKernelEnforcesToolAndRoundLimits,
+  testAgentKernelEnforcesToolCallLimit,
   testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget,
   testAgentKernelHonorsConfiguredToolCallLimits,
   testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection,

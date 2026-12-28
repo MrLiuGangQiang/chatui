@@ -446,7 +446,6 @@ function kernelFailureSummary(error = {}) {
   const code = String(error?.code || '').trim();
   const mapped = {
     AGENT_RUN_TIMEOUT: '任务运行超过时限，已停止',
-    AGENT_ROUNDS_EXCEEDED: '处理步骤过多，已停止',
     AGENT_TOOL_LIMIT_EXCEEDED: '能力调用次数超过上限，已停止',
     AGENT_IMAGE_LIMIT_EXCEEDED: '图片数量或总大小达到上限，已有图片已保留',
     AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED: '工具定义超过上限，已停止',
@@ -512,7 +511,6 @@ async function runAgentKernel({
     throw new TypeError('toolRuntime.listTools and toolRuntime.execute are required');
   }
 
-  const maxModelRounds = safeLimit(limits.maxModelRounds, contract.AGENT_MAX_MODEL_ROUNDS, contract.AGENT_MAX_MODEL_ROUNDS);
   const maxToolCalls = safeLimit(
     limits.maxToolCalls,
     contract.AGENT_MAX_TOOL_CALLS,
@@ -1068,12 +1066,14 @@ async function runAgentKernel({
     publishTrace();
     emit({ type: 'stage', ...understanding });
 
-    for (let round = 1; round <= maxModelRounds; round += 1) {
+    // No fixed model-round cap: tool budgets, wall-clock timeout, and
+    // no-progress checks terminate the run.
+    for (let round = 1; ; round += 1) {
       throwIfStopped();
       modelRounds = round;
       const actionsBeforeTurn = toolCalls;
       // Never offer an action if there is no budget to execute it and return its result.
-      forceFinalAnswer ||= round === maxModelRounds || toolCalls >= maxToolActions;
+      forceFinalAnswer ||= toolCalls >= maxToolActions;
       let roundTools = forceFinalAnswer
         ? { functionTools: [], providerTools: [] }
         : normalizeRoundTools(await waitWithAbort(() => toolRuntime.listTools({ request, round }), effectiveSignal));
@@ -1195,9 +1195,6 @@ async function runAgentKernel({
       // deterministic turn boundary.
       demoteRoundBodyText();
       if (forceFinalAnswer) {
-        if (round === maxModelRounds) {
-          throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);
-        }
         if (toolCalls >= maxToolActions) throw toolLimitError();
         throw kernelError(contract.AGENT_ERROR_MESSAGES.repeatedToolCall, 'AGENT_REPEATED_TOOL_CALL', 502);
       }
@@ -1369,7 +1366,6 @@ async function runAgentKernel({
       forceFinalAnswer = stopBatch || !canContinue;
     }
 
-    throw kernelError('处理步骤过多，已停止。请缩小问题范围后重试。', 'AGENT_ROUNDS_EXCEEDED', 502);
   } catch (error) {
     const errorCode = String(error?.code || '');
     const cancelled = !timedOut

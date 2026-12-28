@@ -192,6 +192,21 @@ function makeLongPollRuntime({ timeoutMs, fetchTool } = {}) {
   return { request, runtime: createAgentToolRuntime({ pluginService: service, request }) };
 }
 
+async function testAgentRunDefaultsToThirtyMinutesWithoutExtendingBuiltinToolCalls() {
+  assert.strictEqual(contract.AGENT_RUN_TIMEOUT_DEFAULT_MS, 30 * 60 * 1000);
+  assert.strictEqual(contract.AGENT_RUN_TIMEOUT_MAX_MS, 30 * 60 * 1000);
+  const runtime = createAgentToolRuntime({
+    request: makeRequest(),
+    resources: [{ id: 'img_deferred', type: 'image', deferred: true }],
+    webSearchConfig: { baseUrl: 'https://search.example/v1', apiKey: 'test', model: 'search-test' },
+  });
+  const { functionTools } = await runtime.listTools();
+  const { imageGenerate, imageEdit, resourceRead, webSearch } = contract.AGENT_TOOL_NAMES;
+  for (const name of [imageGenerate, imageEdit, resourceRead, webSearch]) {
+    assert.strictEqual(functionTools.find(item => item.name === name)?.timeoutMs, 10 * 60 * 1000, name);
+  }
+}
+
 async function testMcpLongPollSurvivesOrdinaryTimeoutAndReturnsFreshProgress() {
   const calls = [];
   const timers = new Map();
@@ -2071,6 +2086,7 @@ async function testMcpDefaultSelectionIsResolvedByBackend() {
 }
 
 module.exports = [
+  testAgentRunDefaultsToThirtyMinutesWithoutExtendingBuiltinToolCalls,
   testResourceToolLoadsOnlyRequestedDeferredResources,
   testResourceToolDisappearsAfterAllDeferredResourcesLoad,
   testAgentPartialResourceReadKeepsEvidenceAndBlocksDependentMcpWrite,

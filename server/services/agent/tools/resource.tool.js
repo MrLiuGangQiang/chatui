@@ -115,7 +115,7 @@ function createResourceToolAdapter({ resources = [], loadResources = null } = {}
       risk: 'read',
       effect: 'none',
       cachePolicy: 'reuse',
-      timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
+      timeoutMs: contract.AGENT_BUILTIN_TOOL_TIMEOUT_MS,
       outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
       toolName: contract.AGENT_TOOL_NAMES.resourceRead,
       capability: 'chat',

@@ -549,7 +549,8 @@
           }
           restorePendingAgentTrace(node, item);
           if (item.reasoningText && typeof updateReasoning === 'function') {
-            updateReasoning(node, item.reasoningText, { done: false, keepReasoning: !!item.keepReasoning, keepEmpty: true, restoreHistory: true, forceDisplay: true });
+            const done = item.agentReasoningDone === true;
+            updateReasoning(node, item.reasoningText, { done, allowPendingDone: done, keepReasoning: !!item.keepReasoning, keepEmpty: true, restoreHistory: true, forceDisplay: true });
           }
           if (node) {
             if (typeof insertMessageNodeAtDisplayPosition === 'function') {

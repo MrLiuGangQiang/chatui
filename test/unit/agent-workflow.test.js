@@ -1473,7 +1473,25 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
       pending: node.querySelector('.pending-feedback'),
       collapsed: node.querySelector('.reasoning-panel')?.dataset?.collapsed || '',
     };
-    options.onUpdate(snapshot({ content: '开始回答', reasoning_content: '先分析问题' }));
+    const imageTrace = status => ({
+      ...runningTrace,
+      steps: [
+        { ...runningTrace.steps[0], status: 'completed' },
+        { id: 'tool-img', stage: 'execute_capability', capability: 'image', toolName: 'image_generate', status },
+      ],
+    });
+    const panel = observed.afterReasoning.panel;
+    options.onUpdate(snapshot({ content: '', reasoning_content: '先分析问题' }, imageTrace('running')));
+    observed.duringImage = [panel.dataset.collapsed, panel.querySelector('.reasoning-label').textContent];
+    observed.storedDuringImage = fixture.liveItem.agentReasoningDone;
+    options.onUpdate(snapshot({ content: '', reasoning_content: '先分析问题' }, imageTrace('completed')));
+    observed.afterImage = panel.classList.contains('reasoning-done');
+    const nextReasoning = '先分析问题\n再准备配文';
+    options.onUpdate(snapshot({ content: '', reasoning_content: nextReasoning }, imageTrace('completed')));
+    options.onUpdate(snapshot({ content: '', reasoning_content: nextReasoning }, imageTrace('completed')));
+    observed.nextRound = [panel.dataset.collapsed, panel.querySelector('.reasoning-label').textContent];
+    observed.storedNextRound = fixture.liveItem.agentReasoningDone;
+    options.onUpdate(snapshot({ content: '开始回答', reasoning_content: nextReasoning }, imageTrace('completed')));
     const panelAfterText = node.querySelector('.reasoning-panel');
     observed.afterText = {
       panel: panelAfterText,
@@ -1482,7 +1500,7 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
       collapsed: panelAfterText?.dataset?.collapsed || '',
     };
     const finalJob = {
-      ...snapshot({ content: '最终回答', reasoning_content: '先分析问题' }, { ...runningTrace, status: 'ready', steps: [] }),
+      ...snapshot({ content: '最终回答', reasoning_content: nextReasoning }, { ...runningTrace, status: 'ready', steps: [] }),
       status: 'done',
       metrics: { durationMs: 120 },
     };
@@ -1507,6 +1525,11 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
   assert.ok(reasoningScrollOptions.length > 0 && reasoningScrollOptions.every(value => value === true),
     'live reasoning must scroll inside its own viewport without moving the waiting panel');
   assert.strictEqual(observed.afterReasoning.pending, null, 'the first reasoning delta must clear pending feedback');
+  assert.deepStrictEqual(observed.duringImage, ['1', '思考完成'], 'tool execution ends the previous reasoning phase');
+  assert.strictEqual(observed.storedDuringImage, true);
+  assert.strictEqual(observed.storedNextRound, false);
+  assert.strictEqual(observed.afterImage, true, 'delivery must not restart old reasoning while the job is running');
+  assert.deepStrictEqual(observed.nextRound, ['0', '正在思考'], 'only fresh reasoning after a tool reopens the panel');
   assert.strictEqual(observed.afterText.samePanel, true, 'the reasoning panel node must survive answer streaming');
   assert.strictEqual(observed.afterText.done, true, 'reasoning must be marked done when the answer starts');
   assert.strictEqual(observed.afterText.collapsed, '1', 'completed reasoning must collapse before the answer finishes');
@@ -1515,6 +1538,27 @@ async function testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion() {
   assert.strictEqual(node.querySelector('.reasoning-panel')?.dataset?.collapsed, '1',
     'completion must not reopen or re-collapse the reasoning panel');
   assert.strictEqual(bubble.querySelector('.intent-reasoning-trace'), null);
+}
+
+async function testAgentReasoningStartsWhenFirstDeltaFollowsToolExecution() {
+  const fixture = makeFixture();
+  const updates = [];
+  fixture.deps.updateReasoning = (_node, _text, options) => updates.push(options.done);
+  fixture.deps.waitJobEvent = async ({ onUpdate }) => {
+    const image = { id: 'first-image', stage: 'execute_capability', capability: 'image', status: 'completed' };
+    const afterImage = { status: 'running', steps: [image] };
+    onUpdate({ status: 'running', agentTrace: afterImage });
+    onUpdate({ status: 'running', agentTrace: afterImage, data: { choices: [{ message: { reasoning_content: '准备下一步' } }] } });
+    onUpdate({ status: 'running', agentTrace: { ...afterImage, steps: [image, { ...image, id: 'second-image' }] } });
+    assert.strictEqual(fixture.liveItem.agentReasoningDone, true);
+    onUpdate({ status: 'done', data: { choices: [{ message: { content: '已处理' } }] } });
+  };
+  const result = await agentWorkflow.createAgentWorkflow(fixture.deps).runAgent({
+    sessionId: fixture.session.id, liveItem: fixture.liveItem, assistantNode: fixture.node,
+    jobId: 'agentjob-first-reasoning-after-tool', promptText: '请处理', responseIndex: 1,
+  });
+  assert.strictEqual(result.ok, true);
+  assert.deepStrictEqual(updates, [false, true], 'a completed tool only closes earlier reasoning, even when running frames are skipped');
 }
 
 async function testAgentReasoningChunksKeepWaitingTraceDomStable() {
@@ -4501,6 +4545,7 @@ module.exports = [
   testAgentWorkflowClearsProvisionalTextAfterTextResetRevision,
   testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface,
   testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion,
+  testAgentReasoningStartsWhenFirstDeltaFollowsToolExecution,
   testAgentReasoningChunksKeepWaitingTraceDomStable,
   testAgentLiveImageHostSurvivesTextStreamingAndCompletion,
   testAgentLiveProgressPersistsAcrossMultipleImagesUntilFinalTextStarts,

@@ -365,6 +365,20 @@ function toolLimitError() {
   return kernelError('能力调用次数过多，已停止。请缩小问题范围后重试。', 'AGENT_TOOL_LIMIT_EXCEEDED', 502);
 }
 
+function isBuiltinImageTool(descriptor) {
+  return descriptor.source === 'builtin' && descriptor.capability === 'image' && descriptor.effect === 'state_change'
+    && (descriptor.name === contract.AGENT_TOOL_NAMES.imageGenerate || descriptor.name === contract.AGENT_TOOL_NAMES.imageEdit);
+}
+
+function imageOnlyBatchTarget(calls) {
+  const total = calls[0]?.args.task_count;
+  if (!Number.isInteger(total) || total < 1 || total > contract.AGENT_IMAGE_TASK_MAX) return 0;
+  return calls.every(({ descriptor, args }) => isBuiltinImageTool(descriptor)
+    && args.image_only === true && args.task_count === total
+    && Number.isInteger(args.count) && args.count >= 1 && args.count <= contract.AGENT_IMAGE_PER_CALL_MAX)
+    ? total : 0;
+}
+
 function prepareToolCalls(calls, offeredTools, seenCallIds) {
   const toolMap = new Map(offeredTools.map(tool => [tool.name, tool]));
   const prepared = [];
@@ -385,14 +399,20 @@ function prepareToolCalls(calls, offeredTools, seenCallIds) {
     if (!parsed.ok) {
       throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_INVALID_TOOL_ARGUMENTS', 400);
     }
-    const reusable = descriptor.risk === 'read' && descriptor.effect === 'none' && descriptor.cachePolicy === 'reuse';
+    const readOnly = descriptor.risk === 'read' && descriptor.effect === 'none';
+    const reusable = readOnly && descriptor.cachePolicy === 'reuse';
     const polling = reusable && descriptor.repeatPolicy === 'polling';
     // A requested blocking read needs a fresh result, not a cached snapshot.
     // Waiting changes latency, not the identity of the task being read.
     const waitable = reusable && (polling || descriptor.source === 'mcp') && contract.supportsMcpWait(descriptor);
     const { waitSeconds, ...target } = parsed.value;
     const hasWait = waitable && Number.isSafeInteger(waitSeconds) && waitSeconds >= 0;
-    const identity = hasWait ? target : parsed.value;
+    let identity = hasWait ? target : parsed.value;
+    // Whether a reply is needed does not change the image action being deduplicated.
+    if (isBuiltinImageTool(descriptor) && typeof identity.image_only === 'boolean') {
+      const { image_only, ...imageArgs } = identity;
+      identity = imageArgs;
+    }
     if (prepared.length >= contract.AGENT_MAX_TOOL_CALLS) throw toolLimitError();
     prepared.push({
       name,
@@ -400,6 +420,7 @@ function prepareToolCalls(calls, offeredTools, seenCallIds) {
       descriptor,
       args: parsed.value,
       duplicateKey: `${name}:${stableStringify(identity)}`,
+      readOnly,
       reusable,
       selector: descriptor.stage === 'select_capability',
       freshRead: polling || (hasWait && waitSeconds > 0 && !descriptor.repeatPolicy),
@@ -549,6 +570,7 @@ async function runAgentKernel({
   let session = null;
   let understandingCompleted = false;
   let hasToolActivity = false;
+  let imageOnlyTarget = 0;
   let lastToolFinishedAt = null;
   let forceFinalAnswer = false;
   let roundEmittedText = '';
@@ -862,6 +884,14 @@ async function runAgentKernel({
     try {
       const execution = await executeToolCall(item, round);
       const normalized = normalizeExecutionResult(execution, item.descriptor.outputBudgetBytes);
+      // An adapter can return useful partial evidence without satisfying the prerequisite.
+      // Never infer execution status from untrusted text inside the tool output.
+      if (execution?.failed === true) {
+        attempt.failures += 1;
+        attempt.content = '';
+        reportTool(item, 'failed', normalized.display?.summary || '能力调用未完成', normalized.display || {});
+        return { kind: 'failure', output: normalized.content, canContinue: attempt.failures < MAX_IDENTICAL_TOOL_CALLS };
+      }
       attempt.failures = 0;
       attempt.unchangedCount = attempt.content === normalized.content ? attempt.unchangedCount + 1 : 1;
       attempt.content = normalized.content;
@@ -946,8 +976,9 @@ async function runAgentKernel({
     reportTool(step, status, summary);
   };
 
-  const finishReply = result => {
-    const confirmedFinalText = String(result.text || '');
+  const finishReply = (result, { imageOnly = false } = {}) => {
+    // Tool-turn narration is not a final answer. Do not replay it or animate old reasoning after delivery.
+    const confirmedFinalText = imageOnly ? '' : String(result.text || '');
     if (!roundEmittedText && confirmedFinalText.trim()) {
       emitTextDelta(confirmedFinalText);
     }
@@ -959,9 +990,9 @@ async function runAgentKernel({
       );
     }
     const reasoning = result.reasoning || '';
-    if (!result.streamedReasoning && reasoning) emit({ type: 'reasoning_delta', delta: reasoning });
+    if (!imageOnly && !result.streamedReasoning && reasoning) emit({ type: 'reasoning_delta', delta: reasoning });
     completeUnderstanding();
-    if (hasToolActivity) {
+    if (hasToolActivity && !imageOnly) {
       upsertStep({
         id: 'stage-compose',
         stage: 'compose',
@@ -1166,12 +1197,16 @@ async function runAgentKernel({
         throw kernelError(contract.AGENT_ERROR_MESSAGES.repeatedToolCall, 'AGENT_REPEATED_TOOL_CALL', 502);
       }
       const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds);
+      // Only a consistently declared, image-only run may finish without a model reply.
+      const batchTarget = imageOnlyBatchTarget(preparedCalls);
+      if (round === 1) imageOnlyTarget = batchTarget;
+      if (nativeSteps.size || imageOnlyTarget !== batchTarget) imageOnlyTarget = 0;
       commitRoundCommentary(result);
       completeUnderstanding();
 
       // Independent reads can skip a blocked call. A batch with side effects must fit
       // before dispatch and must not continue past a blocked prerequisite.
-      const readOnlyBatch = preparedCalls.every(item => item.reusable);
+      const readOnlyBatch = preparedCalls.every(item => item.readOnly);
       if (!readOnlyBatch && preparedCalls.length > maxToolActions - toolCalls) throw toolLimitError();
       hasToolActivity = true;
       let stopBatch = false;
@@ -1217,14 +1252,19 @@ async function runAgentKernel({
           if (fatal) throw createAgentKernelErrorFromTool(fatal.outcome.error, fatal.item.descriptor);
         }
       } else {
+        let prerequisiteFailed = false;
         for (const item of preparedCalls) {
           throwIfStopped();
           const skipCall = output => {
             queueToolResult(item.callId, item.name, output);
             stopBatch = !readOnlyBatch;
           };
-          if (stopBatch) {
-            skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '前序调用已停止，本次操作未执行。'));
+          if (stopBatch || (prerequisiteFailed && !item.readOnly)) {
+            // Suppress side effects from the stale plan. A recoverable failure
+            // still permits a new decision; timeouts and loops remain terminal.
+            queueToolResult(item.callId, item.name, orchestratorToolFailure(
+              'AGENT_TOOL_LOOP_STOPPED', '前序调用未成功，本次操作未执行。',
+            ));
             continue;
           }
           if (item.name === contract.AGENT_TOOL_NAMES.webSearch && webSearchCalls >= MAX_WEB_SEARCH_CALLS) {
@@ -1267,6 +1307,13 @@ async function runAgentKernel({
             skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '该任务连续返回相同结果，请基于已有信息回答或说明缺少的条件。'));
             continue;
           }
+          // Account for cache hits first. Each omitted read still needs a matching
+          // output so the final turn can consume the evidence already collected.
+          if (toolCalls >= maxToolActions) {
+            if (!readOnlyBatch) throw toolLimitError();
+            skipCall(orchestratorToolFailure('AGENT_TOOL_LIMIT_EXCEEDED', '已达到调用上限，本次查询未执行。请基于已返回的结果回答，并说明未查询的部分。'));
+            continue;
+          }
           if (item.selector) {
             // A → B → A may restore the right batch. Repeating A → B without
             // executing a business tool in between provides no new evidence.
@@ -1280,8 +1327,6 @@ async function runAgentKernel({
           } else {
             selectionTransitions.clear();
           }
-          if (toolCalls >= maxToolActions) throw toolLimitError();
-
           // Only the current selector is reusable. A write can take effect even if its reply is lost.
           if (item.selector || item.descriptor.effect === 'state_change') {
             for (const [key, record] of callAttempts) {
@@ -1304,10 +1349,18 @@ async function runAgentKernel({
           if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
           if (outcome.output !== undefined) queueToolResult(item.callId, item.name, outcome.output);
           if (outcome.canContinue) canContinue = true;
+          if (outcome.kind === 'failure') prerequisiteFailed = true;
+          if (imageOnlyTarget && (outcome.kind !== 'success' || outcome.artifacts?.length !== item.args.count)) {
+            imageOnlyTarget = 0;
+          }
           if (outcome.timedOut && !readOnlyBatch) stopBatch = true;
         }
       }
 
+      if (!stopBatch && imageOnlyTarget > 0 && artifacts.length === imageOnlyTarget) {
+        throwIfStopped();
+        return finishReply(result, { imageOnly: true });
+      }
       forceFinalAnswer = stopBatch || !canContinue;
     }
 

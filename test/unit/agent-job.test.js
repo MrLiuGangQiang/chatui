@@ -1353,6 +1353,36 @@ async function testAgentJobHandlersCoalesceConcurrentStartsForSameJobId() {
   assert.strictEqual(parseResponseJson(second).id, body.jobId);
 }
 
+async function testAgentJobRequiresConfirmedClaimWhenWinnerCannotBeLoaded() {
+  const agentJobs = new Map();
+  let runs = 0;
+  let confirmed = false;
+  let notifyStart;
+  const started = new Promise(resolve => { notifyStart = resolve; });
+  const handlers = createAgentJobHandlers({
+    agentJobs,
+    loadJob: async () => null,
+    syncJob: async () => confirmed,
+    runJobImpl: async job => { runs += 1; notifyStart(); return job; },
+  });
+  const owner = makeTestPrincipal();
+  const start = async () => {
+    const res = createMockResponse();
+    await handlers.startAgentJob(jsonBodyRequest('/api/agent-jobs', {
+      jobId: 'agentjob-unconfirmed0001', baseUrl: 'https://api.example.com/v1', request: makeRequest(),
+    }, owner), res);
+    return res;
+  };
+  const first = await Promise.all([start(), start()]);
+  assert.strictEqual(runs, 0, 'a missing winner is not permission to run locally');
+  assert.strictEqual(agentJobs.size, 0);
+  assert.deepStrictEqual(first.map(res => res.statusCode), [503, 503]);
+  confirmed = true;
+  assert.strictEqual((await start()).statusCode, 202, 'a later confirmed retry must not reuse a failed claim');
+  await started;
+  assert.strictEqual(runs, 1);
+}
+
 async function testAgentJobHandlersDoNotRunLosingRedisClaim() {
   const owner = makeTestPrincipal();
   const jobId = 'agentjob-redisclaim0001';
@@ -1402,6 +1432,7 @@ module.exports = [
   testAgentJobHandlersCreateReuseValidateAndIsolateOwners,
   testAgentJobHandlersCoalesceConcurrentStartsForSameJobId,
   testAgentJobHandlersDoNotRunLosingRedisClaim,
+  testAgentJobRequiresConfirmedClaimWhenWinnerCannotBeLoaded,
   testAgentArtifactClaimIsSingleUseAndReleasesBufferOnAbort,
   testAgentArtifactTransferTimeoutReleasesLease,
   testAgentJobRejectsMalformedMcpClientTokensBeforeCreatingJobs,

@@ -155,6 +155,65 @@ async function testAgentKernelTimeoutStopsDependentWriteInTheSameBatch() {
   assert.deepStrictEqual(executed, ['lookup']);
 }
 
+async function testAgentKernelBlocksSideEffectsAfterRecoverableFailures() {
+  for (const code of ['MCP_TOOL_ERROR', 'PLUGIN_ARGUMENT_INVALID', 'MCP_HTTP_ERROR']) {
+    const executed = [];
+    const result = await runAgentKernel({
+      request: makeRequest(),
+      driver: fakeDriver(({ round, functionOutputs, finalize }) => {
+        if (round === 1) return { text: '', functionCalls: [
+          toolCall('read', 'lookup'), toolCall('write', 'update'), toolCall('other', 'send'),
+        ] };
+        assert.deepStrictEqual(executed, ['lookup'], 'a failed prerequisite must prevent both mutations');
+        assert.strictEqual(finalize, false, 'a recoverable failure can be reconsidered in a new turn');
+        assert.deepStrictEqual(functionOutputs.map(item => item.callId), ['read', 'write', 'other']);
+        assert.deepStrictEqual(functionOutputs.map(item => JSON.parse(item.output).error.code),
+          [code, 'AGENT_TOOL_LOOP_STOPPED', 'AGENT_TOOL_LOOP_STOPPED']);
+        return { text: '未执行更新', functionCalls: [] };
+      }),
+      toolRuntime: {
+        listTools: () => [tool('lookup'), tool('update', { risk: 'write' }), tool('send', { risk: 'external' })],
+        execute({ name }) {
+          executed.push(name);
+          if (name === 'lookup') throw Object.assign(new Error('lookup failed'), { code, fatal: false });
+          return 'updated';
+        },
+      },
+    });
+    assert.strictEqual(result.toolCalls, 1);
+  }
+}
+
+async function testAgentKernelFinalizesPartialReadBatchWithAllCallIds() {
+  const executed = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    limits: { maxToolActions: 2 },
+    driver: fakeDriver(({ round, finalize, tools, functionOutputs, historyOutputs }) => {
+      if (round === 1) return { text: '', functionCalls: [toolCall('a', 'lookup', { id: 1 })] };
+      if (round === 2) return { text: '', functionCalls: [
+        toolCall('b', 'lookup', { id: 2 }), toolCall('c', 'lookup', { id: 3 }), toolCall('d', 'lookup', { id: 4 }),
+      ] };
+      assert.strictEqual(finalize, true);
+      assert.deepStrictEqual(tools, []);
+      assert.deepStrictEqual(historyOutputs.map(item => item.callId), ['a', 'b', 'c', 'd']);
+      assert.strictEqual(historyOutputs[0].output, 'result 1');
+      assert.strictEqual(functionOutputs[0].output, 'result 2');
+      for (const item of functionOutputs.slice(1)) {
+        assert.strictEqual(JSON.parse(item.output).error.code, 'AGENT_TOOL_LIMIT_EXCEEDED');
+      }
+      return { text: '仅查询了前两项', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      execute({ args }) { executed.push(args.id); return `result ${args.id}`; },
+    },
+  });
+  assert.deepStrictEqual(executed, [1, 2]);
+  assert.strictEqual(result.toolCalls, 2);
+  assert.strictEqual(result.text, '仅查询了前两项');
+}
+
 async function testAgentKernelTimesOutPollingOnceWithoutWaitingAgainOrBlockingOtherTasks() {
   const polled = [];
   const result = await runAgentKernel({
@@ -1685,6 +1744,113 @@ async function testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLi
     && event.label === '生成图片（本次 4 张）'));
 }
 
+async function testAgentKernelCompletesOnlyExplicitFullyDeliveredImageTasks() {
+  const image = { count: 1, task_count: 1, image_only: true };
+  const batch = { ...image, task_count: 2 };
+  for (const { name = 'image_generate', calls, delivered, otherTool, failed, direct, streamed = true } of [
+    { calls: [image], direct: true },
+    { calls: [{ ...batch, count: 2 }], direct: true, streamed: false },
+    { name: 'image_edit', calls: [image], direct: true },
+    { calls: [batch, batch], direct: true },
+    { calls: [batch] },
+    { calls: [{ ...image, image_only: false }] },
+    { calls: [{ ...image, image_only: undefined }] },
+    { calls: [{ ...image, task_count: undefined }] },
+    { calls: [{ ...image, task_count: '1' }] },
+    { calls: [{ ...image, count: undefined }] },
+    { calls: [{ ...image, count: 2 }], delivered: 1 },
+    { calls: [{ ...batch, task_count: 3 }, batch] },
+    { calls: [{ ...batch, image_only: false }, batch] },
+    { calls: [image], otherTool: true },
+    { calls: [image], failed: true },
+  ]) {
+    const events = [];
+    const executed = [];
+    const result = await runAgentKernel({
+      request: makeRequest(),
+      driver: fakeDriver(({ round, onTextDelta, onReasoningDelta }) => {
+        if (round > calls.length) return { text: '补充说明', functionCalls: [] };
+        if (streamed) {
+          onReasoningDelta('构思');
+          onTextDelta('准备出图');
+        }
+        const functionCalls = [toolCall(`img_${round}`, name, { prompt: `scene ${round}`, ...calls[round - 1] })];
+        if (otherTool) functionCalls.push(toolCall('other', 'lookup'));
+        return { text: '准备出图', reasoning: '构思', streamedReasoning: streamed, functionCalls };
+      }),
+      toolRuntime: {
+        listTools: () => [tool(name, { capability: 'image', risk: 'write' }), tool('lookup')],
+        execute({ name: action, args, round }) {
+          executed.push(action);
+          if (action === 'lookup') return '查询结果';
+          return {
+            content: '工具内部结果', failed,
+            artifacts: Array.from({ length: delivered ?? args.count ?? 1 }, (_, i) => ({
+              id: `art_${round}_${i}`, kind: name === 'image_edit' ? 'edit_image' : 'image', mime: 'image/png',
+            })),
+          };
+        },
+      },
+      onEvent: event => events.push(event),
+    });
+    assert.strictEqual(result.rounds, calls.length + (direct ? 0 : 1), JSON.stringify(calls));
+    assert.strictEqual(result.text, direct ? '' : '补充说明');
+    assert.deepStrictEqual(executed, otherTool ? [name, 'lookup'] : calls.map(() => name));
+    assert.strictEqual(result.trace.status, 'ready');
+    assert.strictEqual(events.filter(event => event.type === 'completed').length, 1);
+    if (direct) {
+      assert.strictEqual(result.artifacts.length, calls[0].task_count);
+      assert.strictEqual(result.reasoning, '构思');
+      assert.strictEqual(events.filter(event => event.type === 'reasoning_delta').length, streamed ? calls.length : 0,
+        'a non-streaming tool turn must not start a new thinking phase after the images arrive');
+      assert.ok(!result.trace.steps.some(step => step.stage === 'compose'));
+    }
+  }
+}
+
+async function testAgentKernelCancellationWinsAtImageDelivery() {
+  const controller = new AbortController();
+  const events = [];
+  await assert.rejects(() => runAgentKernel({
+    request: makeRequest(),
+    signal: controller.signal,
+    driver: fakeDriver(() => ({
+      text: '', functionCalls: [toolCall('img', 'image_generate', { prompt: 'cat', count: 1, task_count: 1, image_only: true })],
+    })),
+    toolRuntime: {
+      listTools: () => [tool('image_generate', { capability: 'image', risk: 'write' })],
+      execute: () => ({ content: 'ok', artifacts: [{ id: 'cat', kind: 'image', mime: 'image/png' }] }),
+    },
+    onEvent(event) {
+      events.push(event.type);
+      if (event.type === 'tool_finished') controller.abort();
+    },
+  }), { code: 'AGENT_CANCELLED' });
+  assert.ok(!events.includes('completed'));
+  assert.strictEqual(events.at(-1), 'cancelled');
+}
+
+async function testAgentKernelImageOnlyFlagCannotRepeatAnImageAction() {
+  const executions = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round }) => round > 2 ? { text: '完成', functionCalls: [] } : {
+      text: '', functionCalls: [toolCall(`img_${round}`, 'image_generate', {
+        prompt: 'cat', count: 1, task_count: 1, image_only: round === 2,
+      })],
+    }),
+    toolRuntime: {
+      listTools: () => [tool('image_generate', { capability: 'image', risk: 'write' })],
+      execute({ callId }) {
+        executions.push(callId);
+        return { content: 'ok', artifacts: [{ id: `art_${callId}`, kind: 'image', mime: 'image/png' }] };
+      },
+    },
+  });
+  assert.deepStrictEqual(executions, ['img_1']);
+  assert.strictEqual(result.text, '完成');
+}
+
 async function testAgentKernelAllowsEmptyFinalTextOnlyWhenArtifactsExist() {
   let turn = 0;
   let finalAllowEmpty = false;
@@ -2173,6 +2339,8 @@ module.exports = [
   testAgentKernelRecordsPerStepDurations,
   testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate,
   testAgentKernelTimeoutStopsDependentWriteInTheSameBatch,
+  testAgentKernelBlocksSideEffectsAfterRecoverableFailures,
+  testAgentKernelFinalizesPartialReadBatchWithAllCallIds,
   testAgentKernelTimesOutPollingOnceWithoutWaitingAgainOrBlockingOtherTasks,
   testAgentKernelStreamsDirectAnswerWithoutExtraRound,
   testAgentKernelLoopsThroughToolCallsAndFeedsOutputsBack,
@@ -2224,6 +2392,9 @@ module.exports = [
   testAgentKernelRejectsUnexpectedNativeWebSearch,
   testAgentKernelDoesNotAutoRepeatStateChangingToolCalls,
   testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLimitFailure,
+  testAgentKernelCompletesOnlyExplicitFullyDeliveredImageTasks,
+  testAgentKernelCancellationWinsAtImageDelivery,
+  testAgentKernelImageOnlyFlagCannotRepeatAnImageAction,
   testAgentKernelAllowsEmptyFinalTextOnlyWhenArtifactsExist,
   testAgentKernelFallsBackToNextWebSearchProviderToolsInSameRound,
   testAgentKernelStopsAfterAllWebSearchCandidatesFail,

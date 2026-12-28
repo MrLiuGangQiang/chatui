@@ -24,6 +24,12 @@ function stringValue(value = '') {
   return String(value ?? '').trim();
 }
 
+// The contract measures a serialized JSON array (or zero for an empty list).
+// Joining two non-empty arrays replaces the adjacent brackets with one comma.
+function joinedToolBytes(left, right) {
+  return left && right ? left + right - 1 : left + right;
+}
+
 function normalizeClientToken(value = '') {
   const raw = stringValue(value);
   if (!raw) return '';
@@ -268,7 +274,10 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
   let activeToolOffset = 0;
   let catalogPromise = null;
   let catalog = null;
-  let lastBudgetContext = { functionTools: [], providerTools: [] };
+  let reservedBytes = 0;
+  const definitions = new WeakMap();
+  let directDefinitions = null;
+  let cachedPage = null;
 
   function catalogRevision(servers = []) {
     const material = servers.map(server => ({
@@ -380,21 +389,44 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
     };
   }
 
-  function directPlan(currentCatalog, reservedFunctionTools, reservedProviderTools) {
-    const allEntries = currentCatalog.servers.flatMap(server => server.tools);
-    const tools = allEntries.map(entry => toolDescriptor(entry, {
-      includeBusinessDescription: currentCatalog.servers.length === 1,
-    }));
-    const fits = tools.length <= MCP_TOOL_BATCH_SIZE
-      && contract.responsesToolsByteLength([...reservedFunctionTools, ...tools], reservedProviderTools) <= TOOL_DEFINITION_BUDGET;
-    return { fits, tools };
+  function definitionFor(entry) {
+    let definition = definitions.get(entry);
+    if (!definition) {
+      const tool = Object.freeze(toolDescriptor(entry, { includeBusinessDescription: catalog.servers.length === 1 }));
+      definition = { tool, bytes: contract.responsesToolsByteLength([tool]) };
+      definitions.set(entry, definition);
+    }
+    return definition;
   }
 
-  function compileBatch(currentCatalog, server, offset, reservedFunctionTools, reservedProviderTools) {
+  function directTools(currentCatalog) {
+    if (currentCatalog.toolByModelName.size > MCP_TOOL_BATCH_SIZE) return null;
+    if (!directDefinitions) {
+      const entries = Array.from(currentCatalog.toolByModelName.values(), definitionFor);
+      directDefinitions = {
+        tools: entries.map(entry => entry.tool),
+        bytes: entries.reduce((sum, entry) => joinedToolBytes(sum, entry.bytes), 0),
+      };
+    }
+    return joinedToolBytes(reservedBytes, directDefinitions.bytes) <= TOOL_DEFINITION_BUDGET
+      ? directDefinitions.tools : null;
+  }
+
+  function compileBatch(currentCatalog, server, offset) {
+    if (cachedPage?.batch.server === server && cachedPage.batch.meta.offset === offset
+      && cachedPage.reservedBytes === reservedBytes) return cachedPage;
     const total = server.tools.length;
     const maxCount = Math.min(MCP_TOOL_BATCH_SIZE, total - offset);
     if (offset < 0 || offset >= total || maxCount <= 0) return null;
-    const includeBusinessDescription = currentCatalog.servers.length === 1;
+    const prefixBytes = [reservedBytes];
+    const tools = [];
+    for (let index = 0; index < maxCount; index += 1) {
+      const definition = definitionFor(server.tools[offset + index]);
+      const bytes = joinedToolBytes(prefixBytes.at(-1), definition.bytes);
+      if (bytes > TOOL_DEFINITION_BUDGET) break;
+      prefixBytes.push(bytes);
+      tools.push(definition.tool);
+    }
     const build = count => {
       const entries = server.tools.slice(offset, offset + count);
       const nextCursor = offset + count < total
@@ -412,16 +444,19 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
         },
         nextCursor,
       };
-      const selector = selectorDescriptor(currentCatalog, batch);
-      const tools = entries.map(entry => toolDescriptor(entry, { includeBusinessDescription }));
-      const bytes = contract.responsesToolsByteLength(
-        [...reservedFunctionTools, selector, ...tools],
-        reservedProviderTools,
-      );
-      return { batch, selector, tools, bytes };
+      const selector = Object.freeze(selectorDescriptor(currentCatalog, batch));
+      const bytes = joinedToolBytes(prefixBytes[count], contract.responsesToolsByteLength([selector]));
+      return { batch, selector, bytes };
     };
-    const empty = build(0);
-    if (empty.bytes > TOOL_DEFINITION_BUDGET) {
+    // The selector includes a count-dependent cursor. Check the largest possible
+    // prefix first, without serializing any business schema more than once.
+    for (let count = tools.length; count > 0; count -= 1) {
+      const candidate = build(count);
+      if (candidate.bytes > TOOL_DEFINITION_BUDGET) continue;
+      cachedPage = { ...candidate, reservedBytes, tools: tools.slice(0, count) };
+      return cachedPage;
+    }
+    if (build(0).bytes > TOOL_DEFINITION_BUDGET) {
       throw mcpToolError(
         'MCP 选择器本身超过本轮工具定义预算，无法安全暴露工具目录。',
         'AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED',
@@ -432,56 +467,15 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
         },
       );
     }
-    let best = null;
-    for (let count = 1; count <= maxCount; count += 1) {
-      const candidate = build(count);
-      if (candidate.bytes > TOOL_DEFINITION_BUDGET) break;
-      best = candidate;
-    }
-    if (!best) {
-      throw mcpToolError(
-        '单个 MCP 工具定义超过本轮工具定义预算，无法在不截断 inputSchema 的情况下暴露。',
-        'AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED',
-        400,
-        {
-          fatal: true,
-          userMessage: '当前 MCP 工具定义过大，无法安全提供给模型，请减少工具或检查该服务的 Schema。',
-        },
-      );
-    }
-    return best;
-  }
-
-  function exposurePlan(currentCatalog, reservedFunctionTools, reservedProviderTools) {
-    const direct = directPlan(currentCatalog, reservedFunctionTools, reservedProviderTools);
-    if (direct.fits) return { direct: true, descriptors: direct.tools };
-    if (currentCatalog.servers.length > 1) {
-      const activeServer = currentCatalog.servers.find(server => server.id === activeServerId) || null;
-      if (!activeServer) {
-        return {
-          direct: false,
-          descriptors: [selectorDescriptor(currentCatalog, null)],
-        };
-      }
-      const compiled = compileBatch(currentCatalog, activeServer, activeToolOffset, reservedFunctionTools, reservedProviderTools);
-      if (!compiled) return { direct: false, descriptors: [selectorDescriptor(currentCatalog, null)] };
-      return {
-        direct: false,
-        descriptors: [compiled.selector, ...compiled.tools],
-        batch: compiled.batch,
-      };
-    }
-    const server = currentCatalog.servers[0];
-    if (activeServerId !== server.id) {
-      activeServerId = server.id;
-      activeToolOffset = 0;
-    }
-    const compiled = compileBatch(currentCatalog, server, activeToolOffset, reservedFunctionTools, reservedProviderTools);
-    return {
-      direct: false,
-      descriptors: compiled ? [compiled.selector, ...compiled.tools] : [],
-      batch: compiled?.batch || null,
-    };
+    throw mcpToolError(
+      '单个 MCP 工具定义超过本轮工具定义预算，无法在不截断 inputSchema 的情况下暴露。',
+      'AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED',
+      400,
+      {
+        fatal: true,
+        userMessage: '当前 MCP 工具定义过大，无法安全提供给模型，请减少工具或检查该服务的 Schema。',
+      },
+    );
   }
 
   async function buildCatalog() {
@@ -643,8 +637,13 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
     if (!current.servers.length) return [];
     const reservedFunctionTools = Array.isArray(options.reservedFunctionTools) ? options.reservedFunctionTools : [];
     const reservedProviderTools = Array.isArray(options.reservedProviderTools) ? options.reservedProviderTools : [];
-    lastBudgetContext = { functionTools: reservedFunctionTools, providerTools: reservedProviderTools };
-    return exposurePlan(current, reservedFunctionTools, reservedProviderTools).descriptors;
+    reservedBytes = contract.responsesToolsByteLength(reservedFunctionTools, reservedProviderTools);
+    const direct = directTools(current);
+    if (direct) return direct.slice();
+    const activeServer = current.servers.find(server => server.id === activeServerId);
+    if (!activeServer) return [selectorDescriptor(current)];
+    const compiled = compileBatch(current, activeServer, activeToolOffset);
+    return [compiled.selector, ...compiled.tools];
   }
 
   async function execute({ name = '', args = {}, signal = null, timeoutMs } = {}) {
@@ -662,8 +661,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
         userMessage: '当前没有可用的 MCP 能力。',
       });
     }
-    const { functionTools: reservedFunctionTools, providerTools: reservedProviderTools } = lastBudgetContext;
-    const direct = directPlan(current, reservedFunctionTools, reservedProviderTools).fits;
+    const direct = directTools(current);
     if (name === SELECT_SERVER_TOOL) {
       if (direct) {
         throw mcpToolError('当前工具目录已在单轮预算内直接暴露，不需要选择 MCP 服务。', 'PLUGIN_SERVER_SELECTION_INVALID', 400, {
@@ -681,7 +679,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       }
       const parsedCursor = parseCursor(args?.cursor, server, current);
       if (!parsedCursor.ok) throw invalidBatchCursorError(server);
-      const compiled = compileBatch(current, server, parsedCursor.offset, reservedFunctionTools, reservedProviderTools);
+      const compiled = compileBatch(current, server, parsedCursor.offset);
       if (!compiled) throw invalidBatchCursorError(server);
       const alreadyActive = activeServerId === server.id && activeToolOffset === parsedCursor.offset;
       activeServerId = server.id;
@@ -724,7 +722,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
           userMessage: contract.AGENT_ERROR_MESSAGES.unavailableCapability,
         });
       }
-      const compiled = compileBatch(current, activeServer, activeToolOffset, reservedFunctionTools, reservedProviderTools);
+      const compiled = compileBatch(current, activeServer, activeToolOffset);
       if (!compiled || !compiled.batch.entries.includes(entry)) {
         throw mcpToolError('该 MCP 工具不在当前加载批次中，请先加载对应批次。', 'PLUGIN_TOOL_NOT_AUTHORIZED', 403, {
           fatal: true,
@@ -733,6 +731,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       }
     }
 
+    // A cached page is a sizing decision only. Always check current permissions.
     const resolved = typeof pluginService.resolveSelectedTools === 'function'
       ? pluginService.resolveSelectedTools([entry.toolId])
       : [];

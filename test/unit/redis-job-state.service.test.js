@@ -42,6 +42,20 @@ async function testRedisJobStatePersistsOnlySharedPublicSnapshot() {
   assert.strictEqual(redis.events[0].instanceId, 'instance-a');
 }
 
+async function testRedisAgentClaimSurvivesNotificationFailureAfterLeaseCommit() {
+  const redis = makeRedisJobStateFake();
+  redis.xadd = async () => { throw new Error('notifications unavailable'); };
+  const service = createRedisJobStateService({ client: redis, instanceId: 'agent-runner' });
+  const job = sampleJob(Buffer.alloc(32, 1).toString('base64url'), { id: 'agentjob-publish-0001', kind: 'agent' });
+  try {
+    assert.strictEqual(await service.saveNow(job), true, 'a committed lease is not a competing runner');
+    assert.strictEqual(await redis.get(service.leaseKeyFor('agent', job.id)), 'agent-runner');
+    assert.strictEqual((await service.load('agent', job.id)).status, 'running');
+  } finally {
+    await service.stop();
+  }
+}
+
 async function testRedisJobStateLoadHydratesStableOwnedObject() {
   const redis = makeRedisJobStateFake();
   const service = createRedisJobStateService({ client: redis });
@@ -303,6 +317,7 @@ async function testRedisJobStateRoutesRunnerCommandsAcrossInstances() {
 
 module.exports = [
   testRedisJobStatePersistsOnlySharedPublicSnapshot,
+  testRedisAgentClaimSurvivesNotificationFailureAfterLeaseCommit,
   testRedisJobStateLoadHydratesStableOwnedObject,
   testExpiredRunningLeaseBecomesTerminalInterruption,
   testRedisJobStreamDispatchIgnoresOriginAndUpdatesRemoteInstance,

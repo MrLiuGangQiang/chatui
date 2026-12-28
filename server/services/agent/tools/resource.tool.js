@@ -198,6 +198,7 @@ function createResourceToolAdapter({ resources = [], loadResources = null } = {}
       : `已读取 ${loaded.length} 个附件`;
     return {
       content: JSON.stringify(payload),
+      ...(failed.length ? { failed: true } : {}),
       display: {
         capability: 'chat',
         label: '读取附件',

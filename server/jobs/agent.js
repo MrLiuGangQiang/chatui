@@ -26,7 +26,7 @@ const {
   cancellationError,
   requestJobCancellation,
 } = require('./cancellation');
-const { limiter, withLimiter } = require('../concurrency');
+const { agentLimiter, withLimiter } = require('../concurrency');
 const { runAgentKernel } = require('../services/agent/kernel.service');
 const { createResponsesDriver } = require('../services/agent/responses-driver.service');
 const { prepareAgentResourceForModel } = require('../services/agent/document-text.service');
@@ -702,9 +702,10 @@ function createAgentJobHandlers({
         const synced = typeof syncJob === 'function'
           ? await syncJob(createdJob, { flush: true })
           : true;
-        if (synced === false && typeof loadJob === 'function') {
-          const winner = await loadJob('agent', jobId);
+        if (synced !== true) {
+          const winner = typeof loadJob === 'function' ? await loadJob('agent', jobId) : null;
           if (winner) return { job: winner, created: false };
+          throw agentRunnerError('暂时无法确认任务状态，请稍后重试。', 'AGENT_JOB_CLAIM_UNCONFIRMED', 503);
         }
         agentJobs.set(createdJob.id, createdJob);
         return { job: createdJob, created: true };
@@ -721,7 +722,7 @@ function createAgentJobHandlers({
       const job = outcome.job;
       if (!outcome.created) return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
       withLimiter(
-        limiter,
+        agentLimiter,
         () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),
         { signal: jobCancellationSignal(job) },
       ).catch(error => {

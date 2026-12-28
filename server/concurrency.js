@@ -77,6 +77,9 @@ const MAX_IMAGE_CONCURRENCY = (() => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_IMAGE_CONCURRENCY;
 })();
 const limiter = new ConcurrencyLimiter(MAX_UPSTREAM_CONCURRENCY, { maxQueue: MAX_UPSTREAM_QUEUE });
+// A running Agent can be waiting for resources or scheduling child requests.
+// Bound its lifetime separately so it never holds a slot needed by those children.
+const agentLimiter = new ConcurrencyLimiter(MAX_UPSTREAM_CONCURRENCY, { maxQueue: MAX_UPSTREAM_QUEUE });
 // Image fan-out has its own cap while still sharing the global upstream gate.
 const sharedImageLimiter = new ConcurrencyLimiter(MAX_IMAGE_CONCURRENCY, { maxQueue: MAX_UPSTREAM_QUEUE });
 
@@ -104,6 +107,7 @@ async function withImageLimiter(fn, {
 
 module.exports = {
   limiter,
+  agentLimiter,
   imageLimiter: sharedImageLimiter,
   withLimiter,
   withImageLimiter,

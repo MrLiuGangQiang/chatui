@@ -77,6 +77,7 @@
       quoteContext: boundedMetadata(item.quoteContext),
       metaText: boundedMetadata(item.metaText, 2048),
       outputStarted: !!item.outputStarted,
+      ...(typeof item.agentReasoningDone === 'boolean' ? { agentReasoningDone: item.agentReasoningDone } : {}),
       ...(item.agentTrace && typeof item.agentTrace === 'object' ? { agentTrace: item.agentTrace } : {}),
       pending: '1',
       streamCheckpoint: {

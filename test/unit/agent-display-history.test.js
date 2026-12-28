@@ -61,7 +61,7 @@ function makeDisplayFixture({ item, node, activeAgentJob, pendingItems = null, r
       calls.updated.push({ target, value, options });
       target.dataset.rawText = options.rawText || '';
     },
-    updateReasoning: () => {},
+    updateReasoning: (target, value, options) => { calls.reasoning = { target, value, options }; },
     dismissIntentReasoningTrace: target => {
       target.querySelector?.('.intent-reasoning-trace')?.remove();
       return true;
@@ -76,6 +76,22 @@ function makeDisplayFixture({ item, node, activeAgentJob, pendingItems = null, r
     imageResultRenderer: images => `<figure class="generated">${images.map(image => `<img src="${image.src}">`).join('')}</figure>`,
   });
   return { session, state, calls, workflow };
+}
+
+function testAgentPendingProjectionPreservesReasoningPhaseAcrossSwitches() {
+  for (const done of [true, false]) {
+    const item = {
+      id: 'display-thinking', jobId: 'agentjob-thinking', role: 'assistant', pending: '1',
+      rawText: '', reasoningText: '构思画面', keepReasoning: true, agentReasoningDone: done,
+      agentTrace: { status: 'running', steps: [{ id: 'image', stage: 'execute_capability', status: 'completed' }] },
+    };
+    const node = { dataset: { displayItemId: item.id }, querySelectorAll: () => [] };
+    const fixture = makeDisplayFixture({ item, node, activeAgentJob: { id: item.jobId, displayItemId: item.id } });
+    fixture.workflow.restorePendingDisplayItems(fixture.session, [item]);
+    const options = fixture.calls.reasoning.options;
+    assert.strictEqual(options.done, done, 'restoring a pending job must not restart completed thinking');
+    if (done) assert.strictEqual(options.allowPendingDone, true);
+  }
 }
 
 function testAgentPendingProjectionUsesSafeStatusAndKeepsTrace() {
@@ -435,6 +451,7 @@ function testAgentDisplayOnlyJobIdentitySupportsRecovery() {
 module.exports = [
   testAgentDisplayOnlyJobIdentitySupportsRecovery,
   testAgentPendingProjectionUsesSafeStatusAndKeepsTrace,
+  testAgentPendingProjectionPreservesReasoningPhaseAcrossSwitches,
   testLiveAgentRunKeepsPendingProjectionWhenCompletionHeuristicIsStale,
   testAgentPendingProjectionStartsWithSafeWaitingStatus,
   testAgentTextRendersBeforePersistedImageResult,

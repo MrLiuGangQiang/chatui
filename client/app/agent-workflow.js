@@ -2510,16 +2510,18 @@
     function updateLiveReasoning(reasoning, context, options = {}) {
       const value = String(reasoning || '');
       if (!context || !value) return false;
+      const done = options.done === true;
       context.lastReasoning = value;
+      context.reasoningDone = done;
       if (!context.reasoningStarted) markReasoningStarted(context);
       if (context.liveItem) {
         context.liveItem.reasoningText = value;
+        context.liveItem.agentReasoningDone = done;
         context.liveItem.keepReasoning = true;
       }
       if (typeof deps.updateReasoning !== 'function') return false;
       const node = resolveNode(context);
       if (!node) return false;
-      const done = options.done === true;
       deps.updateReasoning(node, value, {
         done,
         allowPendingDone: done,
@@ -2530,13 +2532,28 @@
         forceScroll: false,
         skipScroll: true,
       });
-      if (done) context.reasoningDone = true;
       return true;
     }
 
     function completeLiveReasoning(context) {
       if (!context?.lastReasoning || context.reasoningDone) return false;
       return updateLiveReasoning(context.lastReasoning, context, { done: true });
+    }
+
+    function syncReasoningPhase(reasoning, context, status, previousTrace) {
+      if (!reasoning && !context.lastReasoning) return;
+      // Snapshots repeat earlier reasoning and may skip a short tool's running frame.
+      const tools = context.lastTrace?.steps?.filter(isToolTraceStep) || [];
+      const toolId = tools[tools.length - 1]?.id;
+      const toolStarted = toolId && !previousTrace?.steps?.some(step => step.id === toolId);
+      const phaseEnded = context.answerStarted || status === 'done' || status === 'error'
+        || toolStarted || tools.some(step => step.status === 'running');
+      if (reasoning) {
+        const done = phaseEnded || (context.reasoningDone && reasoning === context.lastReasoning);
+        updateLiveReasoning(reasoning, context, { done });
+      } else if (phaseEnded) {
+        completeLiveReasoning(context);
+      }
     }
 
     function markTextStarted(context) {
@@ -2684,8 +2701,9 @@
       if (incomingSeq !== null) context.lastAgentStreamSeq = incomingSeq;
       if (incomingFrameSeq !== null) context.lastAgentStreamFrameSeq = incomingFrameSeq;
       queueLiveArtifacts(job, context);
+      const previousTrace = context.lastTrace;
       const trace = job.agentTrace && typeof job.agentTrace === 'object'
-        ? mergeTraceContinuity(context.lastTrace, job.agentTrace)
+        ? mergeTraceContinuity(previousTrace, job.agentTrace)
         : null;
       const message = job.data?.choices?.[0]?.message || {};
       const content = typeof message.content === 'string' ? message.content : '';
@@ -2717,10 +2735,7 @@
         if (context.liveItem) context.liveItem.agentTrace = trace;
         if (traceChanged) saveAgentSnapshot(context);
       }
-      if (reasoning) {
-        const reasoningDone = context.reasoningDone === true || hasText || job.status === 'done';
-        updateLiveReasoning(reasoning, context, { done: reasoningDone });
-      }
+      syncReasoningPhase(reasoning, context, job.status, previousTrace);
       const scheduler = ensureTextScheduler(context);
       if (hasText) {
         const first = context.outputStarted !== true;
@@ -3610,6 +3625,7 @@
           outputVisible: Boolean(preservedOutput || preservedMedia),
           mediaStarted: preservedMedia,
           reasoningStarted: preservedReasoning,
+          reasoningDone: preservedReasoning && liveItem.agentReasoningDone === true,
           visibleActivityStarted: preservedAnswer,
           lastContent: preservedText ? liveRawValue : '',
           lastTextRevision: Math.max(0, Number(snapshot.agentTextRevision) || 0),

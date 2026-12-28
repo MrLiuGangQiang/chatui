@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const { Readable } = require('stream');
+const { ConcurrencyLimiter } = require('../../server/concurrency');
 const contract = require('../../shared/agent-contract');
 const {
   AGENT_SYSTEM_PROMPT,
@@ -334,6 +335,7 @@ function testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence() {
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`单个 Agent 任务累计最多 ${contract.AGENT_IMAGE_TASK_MAX} 张`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('每次调用生成或编辑了多少张'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes('task_count'));
+  assert.ok(AGENT_SYSTEM_PROMPT.includes('image_only'));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`已生成 X / ${contract.AGENT_IMAGE_TASK_MAX} 张`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`该上限从第一次调用前就生效（第 1 轮按已生成 0 / ${contract.AGENT_IMAGE_TASK_MAX} 张`));
   assert.ok(AGENT_SYSTEM_PROMPT.includes(`如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张`));
@@ -1561,6 +1563,31 @@ function testResponsesDriverHonorsAbortSignal() {
   );
 }
 
+async function testResponsesDriverCancelsQueuedTurnBeforeSending() {
+  const slots = new ConcurrencyLimiter(1);
+  await slots.acquire();
+  const controller = new AbortController();
+  const calls = [];
+  const session = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamLimiter: slots,
+    upstreamFetch: mockUpstreamHandler([], calls),
+  }).createSession({ request: makeRequest(), signal: controller.signal });
+  try {
+    const turn = session.runTurn();
+    assert.strictEqual(slots.pending, 1);
+    controller.abort();
+    await assert.rejects(turn, { code: 'AGENT_CANCELLED' });
+    assert.strictEqual(slots.pending, 0);
+    assert.strictEqual(slots.active, 1, 'the existing request must still own its slot');
+    assert.strictEqual(calls.length, 0);
+  } finally {
+    controller.abort();
+    slots.release();
+    session.close();
+  }
+}
+
 function testResponsesToolDescriptionPreservesLargeSelectorCatalog() {
   const marker = '末尾服务 svc_50';
   const description = '可选服务列表 ' + '长描述'.repeat(4500) + marker;
@@ -1621,6 +1648,45 @@ function testResponsesDriverFinalizeTurnDisablesToolsAndAddsNotice() {
     assert.ok(calls[0].body.input.some(item => item.role === 'system' && String(item.content).includes(AGENT_FINALIZE_NOTICE)));
     assert.strictEqual(result.text, '基于已有证据回答。');
   });
+}
+
+async function testResponsesDriverStopsAtTerminalFrameWithoutWaitingForEof() {
+  const completed = sseEvent({ type: 'response.completed', response: {
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '已完成' }] }],
+    usage: { input_tokens: 5, output_tokens: 3 },
+  } });
+  for (const [text, errorCode] of [
+    [completed],
+    [completed + 'data: bad-tail\n\n'],
+    ['data: [DONE]\n\n', 'AGENT_RESPONSE_INCOMPLETE'],
+    [sseEvent({ type: 'response.completed', response: { status: 'completed', output: [] } }), 'AGENT_MODEL_OUTPUT_INVALID'],
+  ]) {
+    let closed = false;
+    let cleanedUp = false;
+    const response = streamResponse('');
+    response.body = (async function* () {
+      try {
+        yield Buffer.from(text.slice(0, 6));
+        yield Buffer.from(text.slice(6));
+        assert.fail('must not wait for a keep-alive connection to close after the terminal frame');
+      } finally {
+        closed = true;
+      }
+    })();
+    const limiter = new ConcurrencyLimiter(1);
+    const driver = createResponsesDriver({
+      baseUrl: 'https://api.example.com/v1',
+      upstreamLimiter: limiter,
+      upstreamFetch: () => ({ response: Promise.resolve(response), cleanup() { cleanedUp = true; } }),
+    });
+    const session = driver.createSession({ request: makeRequest() });
+    const turn = session.runTurn({ round: 1 });
+    if (errorCode) await assert.rejects(turn, error => error.code === errorCode);
+    else assert.strictEqual((await turn).text, '已完成');
+    assert.ok(closed && cleanedUp);
+    assert.strictEqual(limiter.active, 0);
+  }
 }
 
 async function testResponsesDriverRejectsIncompleteStreamsWithoutCompletedEvent() {
@@ -1697,6 +1763,49 @@ function testResponsesDriverRejectsInvalidToolCallsAndUnexpectedNativeSearch() {
     error => error.code === 'AGENT_MODEL_OUTPUT_INVALID',
     'native web_search must fail when it was not offered in this round',
   );
+}
+
+async function testResponsesDriverRejectsUnfinishedCallsInCompletedBatches() {
+  const valid = { type: 'function_call', name: 'lookup', call_id: 'ok', arguments: '{}', status: 'completed' };
+  for (const stream of [false, true]) {
+    for (const status of ['in_progress', 'incomplete', 'failed', 'cancelled', '', null]) {
+      const response = { status: 'completed', output: [valid, { ...valid, call_id: 'pending', status }] };
+      const upstream = stream
+        ? streamResponse(sseEvent({ type: 'response.completed', response }))
+        : jsonResponse(response);
+      const driver = createResponsesDriver({ baseUrl: 'https://api.example.com/v1', upstreamFetch: mockUpstreamHandler([upstream], []) });
+      const session = driver.createSession({ request: makeRequest() });
+      try {
+        await assert.rejects(session.runTurn(), { code: 'AGENT_MODEL_OUTPUT_INVALID' }, `stream=${stream}, status=${status}`);
+      } finally {
+        session.close();
+      }
+    }
+  }
+  const legacy = { ...valid, call_id: 'legacy' };
+  delete legacy.status;
+  assert.strictEqual(normalizeResponseObject({ status: 'completed', output: [valid, legacy] }).functionCalls.length, 2);
+}
+
+async function testResponsesDriverChecksOnlyTerminalSseCallStatuses() {
+  const call = { type: 'function_call', id: 'item', call_id: 'lookup', name: 'lookup', arguments: '{}' };
+  for (const doneStatus of ['completed', 'incomplete']) {
+    const body = [
+      sseEvent({ type: 'response.output_item.added', item: { ...call, status: 'in_progress' } }),
+      sseEvent({ type: 'response.output_item.done', item: { ...call, status: doneStatus } }),
+      sseEvent({ type: 'response.completed', response: { status: 'completed', output: [call] } }),
+    ].join('');
+    const session = createResponsesDriver({
+      baseUrl: 'https://api.example.com/v1',
+      upstreamFetch: mockUpstreamHandler([streamResponse(body)], []),
+    }).createSession({ request: makeRequest() });
+    try {
+      if (doneStatus === 'completed') assert.strictEqual((await session.runTurn()).functionCalls.length, 1);
+      else await assert.rejects(session.runTurn(), { code: 'AGENT_MODEL_OUTPUT_INVALID' });
+    } finally {
+      session.close();
+    }
+  }
 }
 
 async function testResponsesDriverRejectsOversizedNonStreamingResponse() {
@@ -2509,6 +2618,121 @@ async function testResponsesDriverRebuildsInputAfterOnDemandResourceLoad() {
   }
 }
 
+async function testResponsesDriverProtectsHydratedHistoryAcrossTrimmingAndFinalization() {
+  for (const finalize of [false, true]) {
+    for (const size of [500, 30000]) {
+      const id = 'report_1';
+      const normalized = makeRequest({
+        resources: [{ id, type: 'file', name: 'report.txt', mime: 'text/plain', source: 'history', deferred: true }],
+        messages: [
+          { role: 'user', content: [
+            { type: 'input_text', text: 'ORIGINAL_ANCHOR' },
+            { type: 'input_text', text: contract.createHistoryResourceMarker(id) },
+          ] },
+          { role: 'assistant', content: 'earlier reply' },
+          { role: 'user', content: 'UNRELATED_TURN' + 'x'.repeat(30000) },
+          { role: 'assistant', content: 'recent reply' },
+          { role: 'user', content: 'Summarize report.txt' },
+        ],
+      });
+      const resource = { ...normalized.resources[0] };
+      const request = { ...normalized, resources: [resource] };
+      const calls = [];
+      const session = createResponsesDriver({
+        baseUrl: 'https://api.example.com/v1',
+        contextWindowTokens: 8192,
+        upstreamFetch: mockUpstreamHandler([
+          jsonResponse({ status: 'completed', output: [{
+            type: 'function_call', call_id: 'read', name: 'resource_read', arguments: JSON.stringify({ resource_ids: [id] }),
+          }] }),
+          jsonResponse({ status: 'completed', output: [{ type: 'output_text', text: 'ok' }] }),
+        ], calls),
+      }).createSession({ request });
+      try {
+        await session.runTurn();
+        assert.ok(!JSON.stringify(calls[0].body.input).includes('ORIGINAL_ANCHOR'), 'unread history can be pruned');
+        delete resource.deferred;
+        resource.text = 'FILE_EVIDENCE'.padEnd(size, 'a');
+        const next = session.runTurn({ round: 2, finalize, functionOutputs: [{ callId: 'read', output: 'loaded' }] });
+        if (size === 30000) {
+          await assert.rejects(next, { code: 'CONTEXT_REQUIRED_CONTENT_TOO_LARGE' });
+          assert.strictEqual(calls.length, 1, 'never send a successful receipt without the requested evidence');
+          continue;
+        }
+        await next;
+        const input = calls[1].body.input;
+        const users = input.filter(item => item.role === 'user');
+        assert.strictEqual(users.length, 2, 'the original history anchor must survive budgeting');
+        assert.ok(JSON.stringify(users[0]).includes('ORIGINAL_ANCHOR'));
+        assert.ok(JSON.stringify(users[0]).includes(resource.text));
+        assert.ok(!JSON.stringify(users[1]).includes('FILE_EVIDENCE'));
+        assert.ok(!JSON.stringify(input).includes('UNRELATED_TURN'));
+        assert.strictEqual(input.at(-1).call_id, 'read');
+      } finally {
+        session.close();
+      }
+    }
+  }
+}
+
+async function testResponsesDriverRejectsMissingHistoryAnchorInsteadOfPromotingEvidence() {
+  const id = 'detached';
+  const original = makeRequest({
+    messages: [{ role: 'user', content: [
+      { type: 'input_text', text: 'current' },
+      { type: 'input_text', text: contract.createHistoryResourceMarker(id) },
+    ] }],
+    resources: [{ id, type: 'image', mime: 'image/png', source: 'history', name: 'missing.png', deferred: true }],
+  });
+  const resource = { ...original.resources[0] };
+  const request = { ...original, resources: [resource] };
+  const calls = [];
+  const session = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1', upstreamFetch: mockUpstreamHandler([], calls),
+  }).createSession({ request });
+  try {
+    delete resource.deferred;
+    resource.data = 'data:image/png;base64,AAAA';
+    await assert.rejects(session.runTurn(), { code: 'AGENT_RESOURCE_INVALID' });
+    assert.strictEqual(calls.length, 0);
+    assert.ok(!JSON.stringify(buildAgentInput(request).at(-1)).includes(resource.data));
+  } finally {
+    session.close();
+  }
+}
+
+async function testResponsesDriverReservesFileAllowanceForRequestedHistoryOnly() {
+  const anchored = id => ({ role: 'user', content: [
+    { type: 'input_text', text: id },
+    { type: 'input_text', text: contract.createHistoryResourceMarker(id) },
+  ] });
+  const file = { type: 'file', name: 'report.txt', source: 'history', mime: 'text/plain' };
+  const normalized = makeRequest({
+    messages: [anchored('older'), { role: 'assistant', content: 'ok' }, anchored('needed'),
+      { role: 'assistant', content: 'ok' }, { role: 'user', content: 'Read the second report' }],
+    resources: [{ ...file, id: 'older', text: 'a'.repeat(60000) }, { ...file, id: 'needed', deferred: true }],
+  });
+  const resources = normalized.resources.map(item => ({ ...item }));
+  const calls = [];
+  const session = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({ status: 'completed', output: [{ type: 'output_text', text: 'ok' }] }),
+    ], calls),
+  }).createSession({ request: { ...normalized, resources } });
+  try {
+    delete resources[1].deferred;
+    resources[1].text = 'b'.repeat(10000) + 'REPORT_END';
+    await session.runTurn();
+    const users = calls[0].body.input.filter(item => item.role === 'user');
+    assert.ok(JSON.stringify(users[1]).includes('REPORT_END'));
+    assert.ok(JSON.stringify(users[0]).includes('文件内容已截断'));
+    assert.ok(!JSON.stringify(users.at(-1)).includes('REPORT_END'));
+  } finally {
+    session.close();
+  }
+}
+
 function testBuildAgentInputDoesNotMarkDeferredCurrentAttachmentsAsAbsent() {
   const deferredHistory = {
     id: 'img-history-deferred',
@@ -2660,6 +2884,9 @@ module.exports = [
   testResponsesDriverReservesContextForToolDefinitions,
   testBuildAgentInputKeepsDeferredResourcesMetadataOnlyUntilLoaded,
   testResponsesDriverRebuildsInputAfterOnDemandResourceLoad,
+  testResponsesDriverProtectsHydratedHistoryAcrossTrimmingAndFinalization,
+  testResponsesDriverReservesFileAllowanceForRequestedHistoryOnly,
+  testResponsesDriverRejectsMissingHistoryAnchorInsteadOfPromotingEvidence,
   testBuildAgentInputDoesNotMarkDeferredCurrentAttachmentsAsAbsent,
   testBuildAgentInputIndexesDeferredHistoryImagesForExplicitFollowUp,
   testResponsesDriverRoutesCommentaryToProcessChannelAndFinalAnswerToBody,
@@ -2682,10 +2909,14 @@ module.exports = [
   testResponsesDriverMarksGenericWebSearchCandidateFailures,
   testResponsesDriverClassifiesExplicitWebSearchMessageRejection,
   testResponsesDriverHonorsAbortSignal,
+  testResponsesDriverCancelsQueuedTurnBeforeSending,
   testResponsesToolDescriptionPreservesLargeSelectorCatalog,
   testResponsesDriverFinalizeTurnDisablesToolsAndAddsNotice,
+  testResponsesDriverStopsAtTerminalFrameWithoutWaitingForEof,
   testResponsesDriverRejectsIncompleteStreamsWithoutCompletedEvent,
   testResponsesDriverRejectsEmptyCommentaryAndFailedResponses,
   testResponsesDriverRejectsInvalidToolCallsAndUnexpectedNativeSearch,
+  testResponsesDriverRejectsUnfinishedCallsInCompletedBatches,
+  testResponsesDriverChecksOnlyTerminalSseCallStatuses,
   testResponsesDriverRejectsOversizedNonStreamingResponse,
 ];

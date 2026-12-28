@@ -4,6 +4,7 @@ const assert = require('assert');
 const http = require('http');
 const { Readable } = require('stream');
 const { createApp } = require('../../server/app');
+const { limiter } = require('../../server/concurrency');
 const { PRINCIPAL_COOKIE_NAME } = require('../../server/security/request-principal');
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -94,10 +95,12 @@ async function testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt() {
   const originalAllowPrivate = process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
   process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM = '1';
   const upstreamCalls = [];
+  const slotsInUse = [];
   let responseTurn = 0;
   global.fetch = async (url, options = {}) => {
     const target = String(url);
     upstreamCalls.push(target);
+    slotsInUse.push(limiter.active);
     if (target.endsWith('/responses')) {
       responseTurn += 1;
       const payload = JSON.parse(String(options.body || '{}'));
@@ -190,6 +193,8 @@ async function testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt() {
     assert.ok(job.agentTrace.steps.some(step => step.label === '生成图片（本次 1 张）'));
     assert.strictEqual(responseTurn, 2, 'a completed image answer must not be generated a second time');
     assert.strictEqual(upstreamCalls.filter(url => url.endsWith('/images/generations')).length, 1);
+    assert.deepStrictEqual(slotsInUse, [1, 1, 1], 'each model/image request must occupy one slot without a parent reservation');
+    assert.strictEqual(limiter.active, 0);
 
     const fetched = await request(port, `/api/agent-jobs/${jobId}`, { headers: { Cookie: cookie } });
     assert.strictEqual(fetched.status, 200);
@@ -222,6 +227,67 @@ async function testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt() {
   }
 }
 
+
+async function testAgentJobHttpImageOnlyFinishesBeforeArtifactDownload() {
+  const originalFetch = global.fetch;
+  const originalAllowPrivate = process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
+  process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM = '1';
+  let turns = 0;
+  let images = 0;
+  global.fetch = async (url, options) => {
+    if (String(url).endsWith('/responses')) {
+      turns += 1;
+      if (turns > 1) return jsonResponse({ status: 'completed', output_text: '多余的回复', output: [] });
+      return sseResponse(sseEvent({ type: 'response.completed', response: {
+        status: 'completed',
+        output: [{
+          type: 'function_call', call_id: 'img_1', name: 'image_generate', status: 'completed',
+          arguments: JSON.stringify({ prompt: '画猫', prompts: ['蓝猫'], count: 1, task_count: 1, image_only: true }),
+        }],
+      } }));
+    }
+    assert.ok(String(url).endsWith('/images/generations'));
+    images += 1;
+    assert.ok(!Object.hasOwn(JSON.parse(options.body), 'image_only'));
+    return jsonResponse({ data: [{ b64_json: PNG_BASE64 }] });
+  };
+  const app = createApp();
+  const port = await listen(app.server);
+  try {
+    const version = await request(port, '/api/version');
+    const cookie = String(version.headers['set-cookie']?.[0] || '').split(';')[0];
+    const jobId = 'agentjob-image-only-01';
+    const created = await jsonRequest(port, '/api/agent-jobs', {
+      jobId,
+      baseUrl: 'http://127.0.0.1:65534/v1',
+      request: {
+        schema_version: 'agent_run.v1', mode: 'auto', resources: [],
+        model: { chat: 'gpt-test', image: 'image-test' },
+        messages: [{ role: 'user', content: '画一只蓝猫' }],
+        capabilities: { webSearch: false, images: true, mcp: { enabled: false } },
+        options: { reasoningEnabled: false },
+      },
+    }, cookie);
+    assert.strictEqual(created.status, 202);
+    const job = await waitForTerminal(app.stores.agentJobs, jobId);
+    assert.strictEqual(turns, 1, 'fully delivered image-only jobs need no second response');
+    assert.strictEqual(images, 1);
+    assert.strictEqual(job.status, 'done', job.error);
+    assert.strictEqual(job.agentTrace.status, 'ready');
+    assert.strictEqual(job.data.choices[0].message.content, '');
+    const artifact = await request(port, `/api/agent-jobs/${jobId}/artifacts/${job.data.artifacts[0].id}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.strictEqual(artifact.status, 200);
+    assert.deepStrictEqual(artifact.body, PNG_BYTES);
+    assert.strictEqual(job.pendingArtifacts.size, 0);
+  } finally {
+    await close(app.server);
+    global.fetch = originalFetch;
+    if (originalAllowPrivate === undefined) delete process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
+    else process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM = originalAllowPrivate;
+  }
+}
 
 async function testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate() {
   const originalFetch = global.fetch;
@@ -295,6 +361,7 @@ async function testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate() {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
     assert.ok(waitingJob, 'the tool must publish a resource request while waiting for browser content');
+    assert.strictEqual(limiter.active, 0, 'waiting for a browser attachment must not reserve upstream capacity');
     const resourceRequest = waitingJob.resourceRequest;
     assert.deepStrictEqual(resourceRequest.resourceIds, ['img_current_1']);
     assert.ok(firstPayload, 'the first model round must have completed');
@@ -362,5 +429,6 @@ async function testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate() {
 
 module.exports = [
   testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt,
+  testAgentJobHttpImageOnlyFinishesBeforeArtifactDownload,
   testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate,
 ];

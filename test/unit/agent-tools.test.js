@@ -898,6 +898,15 @@ function testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests() 
     const descriptor = descriptors.find(item => item.name === name);
     assert.ok(descriptor.inputSchema.required.includes('count'), name + ' must require an explicit concurrent batch size');
     assert.ok(descriptor.inputSchema.required.includes('prompts'), name + ' must require independent per-image tasks');
+    assert.ok(descriptor.inputSchema.required.includes('image_only'));
+    assert.strictEqual(descriptor.inputSchema.properties.image_only.type, 'boolean');
+    const mode = name === 'image_edit' ? 'edit_image' : 'image';
+    const args = { prompt: '猫', count: 1, task_count: 1, ...(mode === 'edit_image' ? { target_image_id: 'target_1' } : {}) };
+    for (const image_only of [true, false]) {
+      assert.doesNotThrow(() => validateImageRunArgs({ ...args, image_only }, mode));
+    }
+    assert.throws(() => validateImageRunArgs({ ...args, image_only: 'true' }, mode),
+      error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
     assert.match(descriptor.description, /不要拆成多次 count=1 的串行调用/);
     assert.match(descriptor.description, /不能重复/);
     assert.match(descriptor.inputSchema.properties.count.description, /并发/);
@@ -1625,6 +1634,39 @@ async function testMcpLargeSingleServerLoadsBatchesAcrossRounds() {
   assert.strictEqual(service.calls.at(-1).toolId, 'bulk:tool_300');
 }
 
+async function testMcpPagedDirectoryReusesSchemaSizesButRechecksAuthorizationAndBudget() {
+  let serializations = 0;
+  const inputSchema = {
+    type: 'object',
+    get properties() { serializations += 1; return { id: { type: 'string', description: '多字节'.repeat(50) } }; },
+  };
+  const tools = Array.from({ length: 129 }, (_, index) => tool('lookup_' + index, { inputSchema }));
+  const bulk = plugin('bulk', { tools });
+  const service = makePluginService([bulk]);
+  const request = makeRequest({ capabilities: { mcp: {
+    enabled: true, allowedToolIds: tools.map(item => 'bulk:' + item.name),
+  } } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const first = await adapter.listTools();
+  assert.strictEqual(first.length, 129);
+  assert.ok(serializations <= tools.length * 3, `schemas should not be serialized for every prefix: ${serializations}`);
+  const initial = serializations;
+  await adapter.listTools();
+  await adapter.execute({ name: 'mcp__bulk__lookup_0', args: {} });
+  assert.strictEqual(serializations, initial, 'listing and dispatch should reuse the compiled page');
+
+  const reserved = [tool('reserved', { description: 'x'.repeat(contract.AGENT_TOOL_DEFINITION_BUDGET - 5000) })];
+  const providers = [{ type: 'web_search' }];
+  const smaller = await adapter.listTools({ reservedFunctionTools: reserved, reservedProviderTools: providers });
+  assert.ok(smaller.length > 1 && smaller.length < first.length);
+  assert.ok(contract.responsesToolsByteLength([...reserved, ...smaller], providers) <= contract.AGENT_TOOL_DEFINITION_BUDGET);
+  await assert.rejects(adapter.execute({ name: 'mcp__bulk__lookup_127' }), { code: 'PLUGIN_TOOL_NOT_AUTHORIZED' });
+  assert.strictEqual((await adapter.listTools()).length, first.length, 'releasing built-in space restores the larger page');
+  service.resolveSelectedTools = () => [];
+  await assert.rejects(adapter.execute({ name: 'mcp__bulk__lookup_0' }), { code: 'PLUGIN_TOOL_NOT_AUTHORIZED' });
+  assert.strictEqual(service.calls.length, 1, 'cached pages cannot authorize removed tools');
+}
+
 async function testMcpBatchRejectsInvalidCursorAndStaleTools() {
   const tools = Array.from({ length: 300 }, (_, index) => tool('tool_' + String(index + 1).padStart(3, '0')));
   const bulk = plugin('bulk', { label: '大服务', tools });
@@ -1860,6 +1902,39 @@ async function testResourceToolLoadsOnlyRequestedDeferredResources() {
   );
 }
 
+async function testAgentPartialResourceReadKeepsEvidenceAndBlocksDependentMcpWrite() {
+  const ready = imageResource('ready');
+  const missing = { ...imageResource('missing'), deferred: true };
+  delete missing.data;
+  const service = makePluginService([plugin('demo', { tools: [tool('update', { risk: 'write' })] })]);
+  const request = makeRequest({
+    resources: [ready, missing],
+    capabilities: { mcp: { enabled: true, allowedToolIds: ['demo:update'] } },
+  });
+  const runtime = createAgentToolRuntime({
+    request, pluginService: service, resources: request.resources,
+    loadResources: async () => ({ loaded: [], failed: [{ id: missing.id, message: 'unavailable' }] }),
+  });
+  const result = await runAgentKernel({
+    request, toolRuntime: runtime,
+    driver: { createSession: () => ({
+      runTurn({ round, functionOutputs }) {
+        if (round === 1) return { text: '', functionCalls: [
+          { name: 'resource_read', callId: 'read', arguments: JSON.stringify({ resource_ids: [ready.id, missing.id] }) },
+          { name: 'mcp__demo__update', callId: 'write', arguments: '{}' },
+        ] };
+        const partial = JSON.parse(functionOutputs[0].output);
+        assert.strictEqual(partial.ok, false);
+        assert.strictEqual(partial.loaded[0].id, ready.id);
+        assert.strictEqual(JSON.parse(functionOutputs[1].output).error.code, 'AGENT_TOOL_LOOP_STOPPED');
+        return { text: '未执行更新', functionCalls: [] };
+      },
+    }) },
+  });
+  assert.strictEqual(result.toolCalls, 1);
+  assert.strictEqual(service.calls.length, 0);
+}
+
 async function testResourceToolDisappearsAfterAllDeferredResourcesLoad() {
   const image = {
     id: 'img_all',
@@ -1998,6 +2073,7 @@ async function testMcpDefaultSelectionIsResolvedByBackend() {
 module.exports = [
   testResourceToolLoadsOnlyRequestedDeferredResources,
   testResourceToolDisappearsAfterAllDeferredResourcesLoad,
+  testAgentPartialResourceReadKeepsEvidenceAndBlocksDependentMcpWrite,
   testImageToolAutoLoadsDeferredEditResources,
   testMcpDefaultSelectionIsResolvedByBackend,
   testMcpLongPollSurvivesOrdinaryTimeoutAndReturnsFreshProgress,
@@ -2012,6 +2088,7 @@ module.exports = [
   testAgentKernelReselectsMcpServerAfterSwitchingAway,
   testMcpRepeatSelectionOfActiveBatchReturnsGuidanceWithoutReset,
   testMcpLargeSingleServerLoadsBatchesAcrossRounds,
+  testMcpPagedDirectoryReusesSchemaSizesButRechecksAuthorizationAndBudget,
   testMcpBatchRejectsInvalidCursorAndStaleTools,
   testMcpSelectorDescriptionCoversFiftyServersWithinBudget,
   testMcpRejectsUnselectedUnauthorizedAndInvalidSelection,

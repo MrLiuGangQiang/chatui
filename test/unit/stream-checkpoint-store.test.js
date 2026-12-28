@@ -61,6 +61,7 @@ function longItem(sessionId, suffix) {
 function testBuildStreamCheckpointBoundsTextAndOmitsHistory() {
   assert.strictEqual(globalThis.ChatUIStreamCheckpointStore, undefined, 'the service must register through the module registry, not a new browser global');
   const item = longItem('session-a', 'one');
+  item.agentReasoningDone = true;
   item.rawText += ' data:image/png;base64,' + 'A'.repeat(3000);
   item.agentTrace = {
     schema_version: 'agent_trace.v1',
@@ -85,6 +86,8 @@ function testBuildStreamCheckpointBoundsTextAndOmitsHistory() {
   assert.ok(record.items[0].rawText.includes('[inline-media-omitted]'));
   assert.deepStrictEqual(record.items[0].agentTrace, item.agentTrace,
     'stream checkpoints must retain the bounded live agent trace for session switching');
+  assert.strictEqual(storeApi.mergeStreamCheckpointItems([], record)[0].agentReasoningDone, true,
+    'a checkpoint must not revive earlier reasoning while the tool is running');
 }
 
 function testMergeStreamCheckpointRestoresCursorIdentityAndTailMarker() {

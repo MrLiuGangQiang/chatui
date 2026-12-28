@@ -132,7 +132,7 @@ function createApp({ principalSecretFile = '' } = {}) {
     pluginService,
     webSearchCapability,
     jobSubscribers,
-    syncJob,
+    syncJob: redisJobState.enabled ? syncJob : null,
     loadJob,
     removeJob,
     forwardJobCommand,

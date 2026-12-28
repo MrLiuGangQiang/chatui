@@ -329,12 +329,14 @@ function validateImageRunArgs(args = {}, mode = 'image') {
   if (!['image', 'edit_image'].includes(mode)) invalid('图片工具模式无效。');
   const action = mode === 'edit_image' ? '改图' : '生图';
   const allowed = mode === 'edit_image'
-    ? new Set(['prompt', 'prompts', 'target_image_id', 'reference_image_ids', 'style_reference_image_ids', 'mask_image_id', 'count', 'task_count', 'size', 'quality', 'background', 'output_format'])
-    : new Set(['prompt', 'prompts', 'count', 'task_count', 'size', 'quality', 'background', 'output_format']);
+    ? new Set(['prompt', 'prompts', 'target_image_id', 'reference_image_ids', 'style_reference_image_ids', 'mask_image_id', 'count', 'task_count', 'image_only', 'size', 'quality', 'background', 'output_format'])
+    : new Set(['prompt', 'prompts', 'count', 'task_count', 'image_only', 'size', 'quality', 'background', 'output_format']);
   const unknown = Object.keys(args).filter(key => !allowed.has(key));
   if (unknown.length) invalid(`图片工具不支持参数：${unknown.join('、')}`);
   if (typeof args.prompt !== 'string' || !args.prompt.trim()) invalid('缺少 prompt。');
   if (args.prompt.length > MAX_PROMPT_CHARS) invalid(`prompt 不能超过 ${MAX_PROMPT_CHARS} 个字符。`);
+  // This is a kernel decision, not a parameter for the image provider. Legacy calls may omit it.
+  if (args.image_only !== undefined && typeof args.image_only !== 'boolean') invalid('image_only 必须是布尔值。');
 
   let count = null;
   if (args.count !== undefined) {
@@ -592,6 +594,10 @@ function createImageToolAdapter({
 
   function listTools() {
     const tools = [];
+    const imageOnly = {
+      type: 'boolean',
+      description: '本任务只需图片，交付 task_count 张即可结束时每批均填 true。还需文字、超限说明、其他操作或不确定时填 false。',
+    };
     if (modeAllows('generate')) {
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageGenerate,
@@ -610,12 +616,13 @@ function createImageToolAdapter({
             },
             count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次并发执行的独立图片任务数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；每个并发任务必须对应 prompts 中的一项独立任务；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
             task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
+            image_only: imageOnly,
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选尺寸，省略则使用配置默认值' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt', 'prompts', 'count', 'task_count'],
+          required: ['prompt', 'prompts', 'count', 'task_count', 'image_only'],
           additionalProperties: false,
         },
         source: 'builtin',
@@ -651,12 +658,13 @@ function createImageToolAdapter({
             mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略' },
             count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次并发执行的独立改图任务数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；每个并发任务必须对应 prompts 中的一项独立任务；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
             task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
+            image_only: imageOnly,
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选输出尺寸' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
             output_format: { type: 'string', enum: capabilityRegistry.IMAGE_OUTPUT_FORMATS, description: '可选输出格式' },
           },
-          required: ['prompt', 'prompts', 'target_image_id', 'count', 'task_count'],
+          required: ['prompt', 'prompts', 'target_image_id', 'count', 'task_count', 'image_only'],
           additionalProperties: false,
         },
         source: 'builtin',

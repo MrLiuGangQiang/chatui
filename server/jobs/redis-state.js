@@ -349,22 +349,28 @@ function createRedisJobStateService({
         omittedSnapshots.add(snapshotKey);
         report('snapshot-size', Object.assign(new Error('large job data omitted'), { code: 'JOB_SNAPSHOT_DATA_OMITTED' }));
       }
-      if (publish) {
-        await client.xadd(
-          streamKey,
-          'MAXLEN', '~', boundedStreamMaxLength,
-          '*',
-          'payload', JSON.stringify({
-            jobId: savedSnapshot.id,
-            kind: savedSnapshot.kind,
-            status: savedSnapshot.status,
-            updatedAt: savedSnapshot.updatedAt,
-            instanceId,
-          }),
-        );
-      }
       if (savedSnapshot.status === 'running') armLeaseHeartbeat(job, savedSnapshot.kind);
       else clearLeaseTimer(savedSnapshot.kind, savedSnapshot.id);
+      // The lease and snapshot have committed. A missed stream notification
+      // cannot turn this claim into a loss or leave a job without a runner.
+      if (publish) {
+        try {
+          await client.xadd(
+            streamKey,
+            'MAXLEN', '~', boundedStreamMaxLength,
+            '*',
+            'payload', JSON.stringify({
+              jobId: savedSnapshot.id,
+              kind: savedSnapshot.kind,
+              status: savedSnapshot.status,
+              updatedAt: savedSnapshot.updatedAt,
+              instanceId,
+            }),
+          );
+        } catch (error) {
+          report('publish', error);
+        }
+      }
       return true;
     } catch (error) {
       report('save', error);

@@ -1,6 +1,7 @@
 'use strict';
 
 const { StringDecoder } = require('string_decoder');
+const { limiter, withLimiter } = require('../../concurrency');
 const { createUpstreamFetch, normalizeUpstreamErrorMessage } = require('../../jobs/common');
 const { normalizeExtraHeaders } = require('../../proxy/headers');
 const { extractResponsesSources, webSourcesMarkdown } = require('../../proxy/responses-stream');
@@ -26,7 +27,7 @@ const AGENT_SYSTEM_PROMPT = [
   '目标是最短且合理的路径：先确定达成当前请求所需的最少证据，再选择最贴合描述的工具，用尽量少的轮次完成。工具说明写明适用场景时必须按说明选择：已有精确类名、方法名、字面量、路径、单号或版本时，优先使用对应的精确定位/查询工具；只有缺少精确标识时才用泛化检索。不要把“检索源码”笼统理解成反复调用同一个搜索工具。',
   '相互独立的只读查询应在同一轮一次发起多个工具调用，不要拆成多轮逐个查询；优先用直接、只读、同步工具完成单点查询，不要为单点查询提交异步委派任务。同一个检索或查询工具不要用近义关键词反复搜索同一事实：一次命中后直接基于证据回答；无命中时至多再用一种更精确的关键词或工具补充核对一次，仍无结果就直接说明未找到及缺少的条件。只有工具明确返回 taskId 或待轮询状态时才继续查询任务，按工具说明采用合理的等待参数，不要连续空轮询；证据足够后立即回答，不要重复调用相同工具。',
   '仅当最后一条用户消息明确要求生成或编辑图片时，才调用 image_generate 或 image_edit；如果用户只是询问、描述、比较或分析已有图片（包括最近生成或上传的图片），不得调用图片工具；未加载图片先调用 resource_read。',
-  `图片生成使用 image_generate，图片编辑使用 image_edit。count 是独立任务数，多张时 prompts 必须逐项写清差异，禁止同一 prompt 重复 count 次。每次调用都必须按用户要求设置 count（1-${contract.AGENT_IMAGE_PER_CALL_MAX} 的整数，用户未指定数量时设为 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}；多张或多版本请求应一次并发执行，不要拆成多次 count=1 串行调用），并在最终回答中说明每次调用生成或编辑了多少张；每次调用还必须填写 task_count，表示本轮用户要求的图片总数（1-${contract.AGENT_IMAGE_TASK_MAX}，用户要求达到或超过 ${contract.AGENT_IMAGE_TASK_MAX} 张时填 ${contract.AGENT_IMAGE_TASK_MAX}，未指定数量时填本次 count），task_count 不能替代每次调用的 count；单个 Agent 任务累计最多 ${contract.AGENT_IMAGE_TASK_MAX} 张，该上限从第一次调用前就生效（第 1 轮按已生成 0 / ${contract.AGENT_IMAGE_TASK_MAX} 张、剩余 ${contract.AGENT_IMAGE_TASK_MAX} 张计算）。如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张，必须直接说明“单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张”，只按最多 ${contract.AGENT_IMAGE_TASK_MAX} 张规划、调用和承诺，其余部分请用户新建一条消息继续；不得在过程说明、计划或最终回答中承诺或描述超过 ${contract.AGENT_IMAGE_TASK_MAX} 张的总量，例如不得说“分 5 批生成 20 张”。调用前根据当前任务进度与已有工具结果中的 taskGeneratedCount / taskLimit / remainingCount 判断剩余额度，整体规划与每次调用都不得超过剩余额度；剩余额度不足时先把 count 降到剩余额度内，无法继续时停止调用，并明确告诉用户“已生成 X / ${contract.AGENT_IMAGE_TASK_MAX} 张，已达到单任务上限”，建议新建一条消息继续生成。过程说明中的数量与批次必须与实际调用一致，不得预告尚未确认或不会执行的数量。编辑、参考图、风格图和蒙版只能引用服务端资源清单中的资源 ID；source=history 的图片按原历史轮次提供，未加载时仅在指代后用 resource_read 读取，只作指代或图片工具引用，不是本轮附件；source=context 的图片是显式提供的当前追问上下文（带 sourceIndex 与 referenceId），可帮助识别“第几张/哪个批次”，但不单独构成本轮生图或改图指令。存在多个 context 批次时，资源清单和输入中排在前面的批次是最新优先批次；用户只说“第 N 张”时优先按该批次理解，除非用户明确引用其他批次或上传图片。`,
+  `生图用 image_generate，改图用 image_edit。count 是独立任务数，多张时 prompts 必须逐项写清差异，禁止同一 prompt 重复 count 次。每次调用都必须按用户要求设置 count（1-${contract.AGENT_IMAGE_PER_CALL_MAX} 的整数，用户未指定数量时设为 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}；多张或多版本请求应一次并发执行，不要拆成多次 count=1 串行调用）。每批必填 image_only：纯图交齐即结束填 true；需配文、解释、超限提示、后续操作或不确定填 false，最终说明每次调用生成或编辑了多少张。每批必填 task_count（用户要求的总张数，1-${contract.AGENT_IMAGE_TASK_MAX}，超限填上限，未指定填 count），不能代替 count。单个 Agent 任务累计最多 ${contract.AGENT_IMAGE_TASK_MAX} 张，该上限从第一次调用前就生效（第 1 轮按已生成 0 / ${contract.AGENT_IMAGE_TASK_MAX} 张、剩余 ${contract.AGENT_IMAGE_TASK_MAX} 张计算）。如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张，必须直接说明“单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张”，只按上限规划和执行，其余请用户新建消息继续；不得在过程说明、计划或最终回答中承诺或描述超过 ${contract.AGENT_IMAGE_TASK_MAX} 张的总量，例如不得说“分 5 批生成 20 张”。按 taskGeneratedCount / taskLimit / remainingCount 规划，每批 count 不得超过剩余额度，不足时调低，耗尽时停止并告知“已生成 X / ${contract.AGENT_IMAGE_TASK_MAX} 张，已达到单任务上限”，建议新建消息继续。过程说明中的数量与批次必须与实际调用一致。编辑、参考图、风格图和蒙版只能引用服务端资源清单中的资源 ID；source=history 的图片按原历史轮次提供，未加载时仅在指代后用 resource_read 读取，只作指代或图片工具引用，不是本轮附件；source=context 的图片是显式提供的当前追问上下文（带 sourceIndex 与 referenceId），可帮助识别“第几张/哪个批次”，但不单独构成本轮生图或改图指令。存在多个 context 批次时，资源清单和输入中排在前面的批次是最新优先批次；用户只说“第 N 张”时优先按该批次理解，除非用户明确引用其他批次或上传图片。`,
   '需要查询最新、实时或公开外部信息时，若本轮提供内置联网搜索工具 search_web，必须调用它，不能凭记忆猜测。每次调用都要把实体、时间范围、地区与限定条件合并为一个完整 query；同一任务只调用一次，拿到结果后直接基于搜索结果回答，不要拆成多次搜索，也不要用 MCP 的本地知识库、源码或平台查询工具冒充公共互联网搜索。回答涉及搜索结果时请标注真实来源链接；没有可核实的搜索结果时不要编造来源或结论。',
   '调用工具前不要输出任何过渡、预告或计划文字；只有准备给出最终回答时才输出面向用户的正文。若模型通道仍产生过程说明（commentary），它必须简短、准确并遵守任务上限和实际调用数量，不得承诺超过上限或尚未执行的数量。证据足够或无法继续时直接回答，不为使用工具而调用工具。缺少必要证据时再调用工具，依赖前一步结果的操作等结果返回后再决定。说明未核实的部分，不重复提交已启动或结果未知的任务。',
   '最终回答要直接、完整，并使用用户的语言；不要向用户暴露 API Key、Token、上游 Endpoint 地址、工具参数、原始工具输出或内部实现细节；搜索结果的公开来源链接应正常保留并标注。',
@@ -341,8 +342,9 @@ function resourceEvidenceParts(resources = [], options = {}) {
     }
     if (resource.type === 'file' && resource.text) {
       const label = resourceEvidenceLabel(resource);
-      const remaining = Math.max(0, Math.floor(Number(fileBudget.remaining) || 0));
       const sourceText = String(resource.text);
+      const reserved = options.requiredHistoryIds?.has(resource.id);
+      const remaining = reserved ? sourceText.length : Math.max(0, Math.floor(Number(fileBudget.remaining) || 0));
       const totalChars = Math.max(0, Number(resource.textMeta?.totalChars) || sourceText.length);
       if (remaining <= 0) {
         parts.push({
@@ -352,7 +354,7 @@ function resourceEvidenceParts(resources = [], options = {}) {
         continue;
       }
       const text = sourceText.slice(0, Math.min(remaining, 60000));
-      fileBudget.remaining = remaining - text.length;
+      if (!reserved) fileBudget.remaining = remaining - text.length;
       const truncated = text.length < sourceText.length || totalChars > text.length || resource.textMeta?.truncated === true;
       parts.push({
         type: 'input_text',
@@ -408,7 +410,11 @@ function historyMarkerResourceId(part = {}) {
   return match ? match[1] : '';
 }
 
-function buildAgentInput(request = {}, { now = new Date() } = {}) {
+function buildAgentInput(request, options) {
+  return assembleAgentInput(request, options).input;
+}
+
+function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds = null } = {}) {
   if (!Array.isArray(request.messages) || !Array.isArray(request.resources)) {
     throw driverError('Agent 请求缺少合法消息或资源数组。', 'AGENT_RUN_INVALID', 400);
   }
@@ -429,7 +435,20 @@ function buildAgentInput(request = {}, { now = new Date() } = {}) {
   const historySummaryTexts = [];
   let conversation = [];
   const usedHistoryResourceIds = new Set();
+  const protectedMessages = new Set();
+  const requiredHistoryIds = new Set();
   const historyFileBudget = { remaining: MAX_FILE_TEXT_CHARS * 2 };
+  // Only history hydrated during this Run becomes required. Reserve its file
+  // allowance before processing older optional history in chronological order.
+  for (const id of deferredHistoryIds || []) {
+    const resource = resourceById.get(id);
+    if (!resource || resource.deferred === true) continue;
+    requiredHistoryIds.add(id);
+    if (resource.type === 'file' && !resource.data) historyFileBudget.remaining -= resource.text?.length || 0;
+  }
+  if (historyFileBudget.remaining < 0) {
+    throw driverError('所读取的历史附件超过正文预算，请减少附件后重试。', 'CONTEXT_REQUIRED_CONTENT_TOO_LARGE', 400);
+  }
 
   for (const message of rawMessages) {
     if (!message || !['system', 'user', 'assistant'].includes(message.role)) {
@@ -446,6 +465,7 @@ function buildAgentInput(request = {}, { now = new Date() } = {}) {
       continue;
     }
     let messageContent = content;
+    let protectHistory = false;
     if (Array.isArray(content)) {
       const keptParts = [];
       const historyResources = [];
@@ -457,10 +477,12 @@ function buildAgentInput(request = {}, { now = new Date() } = {}) {
         }
         const resource = resourceById.get(resourceId);
         if (message.role !== 'user'
+          || message === rawMessages.at(-1)
           || !resource
           || resource.source !== 'history'
           || usedHistoryResourceIds.has(resourceId)) continue;
         historyResources.push(resource);
+        if (requiredHistoryIds.has(resourceId)) protectHistory = true;
         usedHistoryResourceIds.add(resourceId);
       }
       if (historyResources.length) {
@@ -472,6 +494,7 @@ function buildAgentInput(request = {}, { now = new Date() } = {}) {
           skipMedia: existingMedia,
           existingText,
           fileBudget: historyFileBudget,
+          requiredHistoryIds,
         });
         keptParts.push(...injected);
       }
@@ -480,7 +503,12 @@ function buildAgentInput(request = {}, { now = new Date() } = {}) {
       }
       messageContent = keptParts;
     }
-    conversation.push({ role: message.role, content: messageContent });
+    const assembled = { role: message.role, content: messageContent };
+    if (protectHistory) protectedMessages.add(assembled);
+    conversation.push(assembled);
+  }
+  for (const id of requiredHistoryIds) {
+    if (!usedHistoryResourceIds.has(id)) throw driverError('历史附件缺少原始消息。', 'AGENT_RESOURCE_INVALID', 400);
   }
 
   const closedConversation = [];
@@ -557,8 +585,9 @@ function buildAgentInput(request = {}, { now = new Date() } = {}) {
   const systemText = systemTexts.map(text => text.trim()).filter(Boolean).join('\n\n');
   if (systemText) input.push({ role: 'system', content: systemText });
   for (const message of conversation) input.push(message);
-  return input;
+  return { input, protectedMessages };
 }
+
 function responsesToolForDescriptor(tool = {}) {
   if (!isPlainObject(tool)) return null;
   const type = stringValue(tool.type);
@@ -833,11 +862,18 @@ function parseFunctionArguments(raw) {
   return raw;
 }
 
+function assertCompletedCall(item) {
+  // Older gateways omit status. An explicit non-completed status on a terminal
+  // item must not be overridden by the enclosing response or by argument deltas.
+  if (item.status !== undefined && item.status !== 'completed') throw invalidModelOutput();
+}
+
 function functionCallsFromOutputItems(items = [], argsByItem = new Map(), round = 1) {
   const calls = [];
   const seen = new Set();
   for (const item of Array.isArray(items) ? items : []) {
     if (!isPlainObject(item) || item.type !== 'function_call') continue;
+    assertCompletedCall(item);
     const callId = typeof item.call_id === 'string' ? item.call_id.trim() : '';
     if (!callId || callId.length > 256) throw invalidModelOutput();
     if (seen.has(callId)) throw invalidModelOutput();
@@ -2405,6 +2441,7 @@ function createStreamingAccumulator({
       return;
     }
     if (type === 'response.output_item.done') {
+      if (event.item?.type === 'function_call') assertCompletedCall(event.item);
       mergeItem(event.item, type, event.output_index);
       return;
     }
@@ -2451,7 +2488,7 @@ function createStreamingAccumulator({
       if (isPlainObject(response.usage)) state.usage = response.usage;
       for (const item of Array.isArray(response.output) ? response.output : []) mergeItem(item, type);
       recordSources(extractResponsesSources(response));
-      return;
+      return true;
     }
     if (type === 'response.failed' || type === 'error') {
       throw createProviderError(event.response?.error || event.error || event, 502, { offeredWebSearch });
@@ -2533,14 +2570,15 @@ async function consumeSseBody(bodyOrText, accumulator, { touch = null, maxBytes 
     if (!parsed) return;
     if (parsed.data.trim() === '[DONE]') {
       accumulator.done?.();
-      return;
+      return true;
     }
     let event;
     try { event = JSON.parse(parsed.data); }
     catch (cause) {
       throw driverError('模型流式响应格式异常，请重试。', 'AGENT_STREAM_INVALID_EVENT', 502, { cause });
     }
-    accumulator.accept(event, parsed.event);
+    // Stop reading at the protocol boundary; finish() still validates the full response.
+    return accumulator.accept(event, parsed.event) === true;
   };
 
   const push = text => {
@@ -2549,18 +2587,18 @@ async function consumeSseBody(bodyOrText, accumulator, { touch = null, maxBytes 
     if (received > maxBytes) throw driverError('模型响应过大，已停止处理。', 'AGENT_RESPONSE_TOO_LARGE', 413);
     const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop() || '';
-    for (const block of blocks) processBlock(block);
+    return blocks.some(processBlock);
   };
 
   if (typeof bodyOrText === 'string') {
-    push(bodyOrText);
+    if (push(bodyOrText)) return;
   } else if (bodyOrText && typeof bodyOrText[Symbol.asyncIterator] === 'function') {
     const decoder = new StringDecoder('utf8');
     for await (const chunk of bodyOrText) {
       touch?.();
-      push(decoder.write(Buffer.from(chunk)));
+      if (push(decoder.write(Buffer.from(chunk)))) return;
     }
-    push(decoder.end());
+    if (push(decoder.end())) return;
   }
   if (buffer.trim()) processBlock(buffer);
 }
@@ -2579,6 +2617,7 @@ function createResponsesDriver({
   upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
   contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
   upstreamFetch = createUpstreamFetch,
+  upstreamLimiter = limiter,
   errorLog = null,
   now = () => new Date(),
 } = {}) {
@@ -2596,6 +2635,17 @@ function createResponsesDriver({
     Accept: 'text/event-stream, application/json',
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
   };
+
+  async function runUpstream(execute, options) {
+    const signal = options.turnSignal;
+    try {
+      // Hold the shared slot through body consumption, never across tool turns.
+      return await withLimiter(upstreamLimiter, () => execute(options), { signal });
+    } catch (error) {
+      if (signal?.aborted) throw abortError();
+      throw error;
+    }
+  }
 
   async function executePayload({
     payload,
@@ -2818,7 +2868,7 @@ function createResponsesDriver({
       requireToolCall: false,
       modelOverride: searchModel,
     });
-    return executePayload({
+    return runUpstream(executePayload, {
       payload,
       round: Math.max(1, Math.floor(Number(round) || 1)),
       turnSignal: signal,
@@ -2863,7 +2913,7 @@ function createResponsesDriver({
     if (!tools.length || tools.some(tool => !tool || !contract.isDeepSeekWebProviderType(tool.type))) {
       throw driverError('缺少 DeepSeek 原生联网搜索工具定义。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
     }
-    return executeDeepSeekWebPayload({
+    return runUpstream(executeDeepSeekWebPayload, {
       url: chatCompletionsTargetUrl,
       requestHeaders: chatCompletionsHeaders,
       payload: {
@@ -2889,9 +2939,13 @@ function createResponsesDriver({
   }
 
   function createSession({ request, signal = null, onTextDelta = () => {}, onReasoningDelta = () => {}, onNativeTool = () => {}, onFunctionCall = () => {} } = {}) {
-    if (!request) throw driverError('Agent 请求无效', 'AGENT_RUN_INVALID', 400);
+    if (!Array.isArray(request?.resources) || !Array.isArray(request?.messages)) {
+      throw driverError('Agent 请求无效', 'AGENT_RUN_INVALID', 400);
+    }
     const baseNow = now();
-    let baseInput = buildAgentInput(request, { now: baseNow });
+    const deferredHistoryIds = request.resources
+      .filter(resource => resource?.source === 'history' && resource.deferred === true)
+      .map(resource => resource.id);
     const historyItems = [];
     let pendingFunctionItems = [];
     const webSearchAvailable = request.capabilities?.webSearch === true;
@@ -2904,7 +2958,7 @@ function createResponsesDriver({
         ? payload.tools.filter(tool => contract.isWebSearchProviderType(tool?.type))
         : [];
       const offeredWebSearch = offeredWebSearchTools.length ? offeredWebSearchTools : false;
-      return executePayload({
+      return runUpstream(executePayload, {
         payload,
         round,
         turnSignal,
@@ -2963,7 +3017,9 @@ function createResponsesDriver({
       }
 
       const turnTools = buildTurnTools(finalize ? [] : tools, effectiveProviderTools);
-      baseInput = buildAgentInput(request, { now: baseNow });
+      // The broker hydrates resources in place. Pin their original user messages
+      // for this Run only, even after the tool receipts have been compressed.
+      const { input: baseInput, protectedMessages } = assembleAgentInput(request, { now: baseNow, deferredHistoryIds });
       const input = [...baseInput, ...historyItems];
       const effectiveInput = finalize
         ? [{ role: 'system', content: AGENT_FINALIZE_NOTICE }, ...input]
@@ -2976,7 +3032,9 @@ function createResponsesDriver({
       });
       const historyStart = (finalize ? 1 : 0) + baseInput.length;
       const protectedMessageIndexes = [];
-      for (let index = historyStart; index < (payload.input?.length || 0); index += 1) protectedMessageIndexes.push(index);
+      for (let index = 0; index < payload.input.length; index += 1) {
+        if (index >= historyStart || protectedMessages.has(payload.input[index])) protectedMessageIndexes.push(index);
+      }
       const toolTokens = estimateTextTokens(JSON.stringify(turnTools || []));
       const inputBudgetTokens = Math.max(1, inputBudgetForContextWindow(contextWindowTokens) - toolTokens - 256);
       payload = applyContextBudgetToResponsesPayload(payload, {

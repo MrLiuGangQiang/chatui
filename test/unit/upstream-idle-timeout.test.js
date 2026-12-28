@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const { Readable } = require('stream');
-const { MockAgent, getGlobalDispatcher, setGlobalDispatcher, fetch: undiciFetch } = require('undici');
+const { MockAgent, fetch: undiciFetch } = require('undici');
 const { createIdleTimeoutController, createUpstreamFetch, readUpstreamText, fetchWithValidatedRedirects } = require('../../server/jobs/common');
 const { createChatJobHandlers } = require('../../server/jobs/chat');
 
@@ -226,29 +226,31 @@ async function testResponseHeartbeatsDoNotExtendContentIdleTimeout() {
 async function testManagedUpstreamUsesItsIdleBudgetForHeadersAndBodyAcrossRedirects() {
   const calls = [];
   const upstreamTimeoutMs = 614321;
-  const original = getGlobalDispatcher();
   const mock = new MockAgent();
   mock.disableNetConnect();
   const upstream = mock.get('https://example.test');
   upstream.intercept({ path: '/v1/responses' }).reply(307, '', { headers: { location: '/v1/next' } });
   upstream.intercept({ path: '/v1/next' }).reply(200, 'ok');
+  const fallbackDispatcher = {
+    dispatch(options, handler) {
+      calls.push([options.path, options.headersTimeout, options.bodyTimeout]);
+      return mock.dispatch(options, handler);
+    },
+  };
   try {
-    setGlobalDispatcher({
-      dispatch(options, handler) {
-        calls.push([options.path, options.headersTimeout, options.bodyTimeout]);
-        return mock.dispatch(options, handler);
+    const response = await fetchWithValidatedRedirects(
+      'https://example.test/v1/responses',
+      { method: 'GET' },
+      {
+        allowPrivate: true,
+        fetchImpl: undiciFetch,
+        dispatcherFor: () => null,
+        globalDispatcherFor: () => fallbackDispatcher,
+        idleTimeoutMs: upstreamTimeoutMs,
       },
-    });
-    await withPrivateFetch(undiciFetch, async () => {
-      const request = createUpstreamFetch('https://example.test/v1/responses', { method: 'GET', upstreamTimeoutMs });
-      try {
-        assert.strictEqual(await (await request.response).text(), 'ok');
-      } finally {
-        request.cleanup();
-      }
-    });
+    );
+    assert.strictEqual(await response.text(), 'ok');
   } finally {
-    setGlobalDispatcher(original);
     await mock.close();
   }
   assert.deepStrictEqual(calls, [

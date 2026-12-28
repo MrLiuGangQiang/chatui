@@ -63,6 +63,7 @@ async function fetchWithValidatedRedirects(url, options = {}, {
   crossOriginRedirect = 'reject',
   assertUrlImpl = assertResolvedUpstreamUrl,
   dispatcherFor = upstreamDispatcher,
+  globalDispatcherFor = getGlobalDispatcher,
   idleTimeoutMs,
 } = {}) {
   const timeoutMs = Number(idleTimeoutMs);
@@ -97,7 +98,8 @@ async function fetchWithValidatedRedirects(url, options = {}, {
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
       // Fetch does not forward timeout options. Apply the managed idle budget at
       // dispatch so Undici's five-minute defaults cannot end the request first.
-      const transport = dispatcher || requestOptions.dispatcher || getGlobalDispatcher();
+      const transport = dispatcher || requestOptions.dispatcher
+        || (typeof globalDispatcherFor === 'function' ? globalDispatcherFor() : getGlobalDispatcher());
       requestOptions.dispatcher = {
         dispatch(request, handler) {
           return transport.dispatch({ ...request, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }, handler);

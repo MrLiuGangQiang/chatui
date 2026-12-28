@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const composerLayout = require('../../client/app/composer-layout-workflow');
 
 const ROOT = path.join(__dirname, '../..');
 
@@ -69,12 +70,77 @@ function testEditUserMessageCapturesTheOriginalQuote() {
     restoreUserAttachmentsFromContext: async () => [],
     renderAttachments: () => {},
     autoResize: () => {},
+    updateSendAvailability: () => {},
   };
   vm.createContext(sandbox);
   return Promise.resolve(vm.runInContext('(' + fn + ')(node)', sandbox)).then(() => {
     assert.strictEqual(state.editingQuoteContext, '{"role":"assistant","id":"quote-1"}',
       'editing must capture the original message quote for the resubmit');
     assert.strictEqual(prompt.value, '旧问题');
+  });
+}
+
+function testEditUserMessageRefreshesSendAvailabilityAfterFillingPrompt() {
+  const app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const fn = extractFunction(app, 'editUserMessage');
+  const state = {
+    activeSessionId: 'session-a',
+    messages: [{ role: 'user', messageIndex: 0, rawText: '旧问题' }],
+    attachments: [],
+    busy: false,
+    editingIndex: null,
+    editingNode: null,
+    editingQuoteContext: '',
+  };
+  const node = {
+    dataset: { rawText: '旧问题', messageIndex: '0' },
+    classList: { add() {}, remove() {} },
+  };
+  const prompt = { value: '', dataset: {}, focus() {} };
+  const classes = new Set();
+  const sendButton = {
+    disabled: false,
+    type: '',
+    title: '',
+    classList: {
+      toggle(name, force) {
+        if (force) classes.add(name);
+        else classes.delete(name);
+      },
+    },
+    setAttribute(name, value) { this[name] = value; },
+  };
+  const workflow = composerLayout.createComposerLayoutWorkflow({
+    getElement: id => ({ prompt, sendBtn: sendButton }[id]),
+    window: { innerHeight: 800, matchMedia: () => ({ matches: false }) },
+    document: { documentElement: { clientHeight: 800, style: { setProperty() {} } } },
+    requestAnimationFrame: callback => { callback(); return 1; },
+    getState: () => state,
+    getTaskControls: () => null,
+    isSessionBusy: () => false,
+    hasPendingUploads: () => false,
+  });
+  const updateSendAvailability = () => workflow.updateSendAvailability();
+  updateSendAvailability();
+  assert.strictEqual(sendButton.disabled, true, 'an empty composer must start with send disabled');
+
+  const sandbox = {
+    state,
+    node,
+    window: { ChatUIAppSessionPersistence: { resolveUserMessageTurn: () => ({ userIndex: 0 }) } },
+    $: id => (id === 'prompt' ? prompt : null),
+    toast: () => {},
+    getUserAttachmentContextFromNode: () => '',
+    restoreUserAttachmentsFromContext: async () => [],
+    renderAttachments: () => {},
+    autoResize: () => {},
+    updateSendAvailability,
+  };
+  vm.createContext(sandbox);
+  return Promise.resolve(vm.runInContext('(' + fn + ')(node)', sandbox)).then(() => {
+    assert.strictEqual(prompt.value, '旧问题');
+    assert.strictEqual(sendButton.disabled, false,
+      'restoring a sent message into the composer must recompute send availability');
   });
 }
 
@@ -139,6 +205,7 @@ function testEditQuoteRestorationIsWiredThroughSubmitAndSessionState() {
 
 module.exports = [
   testEditUserMessageCapturesTheOriginalQuote,
+  testEditUserMessageRefreshesSendAvailabilityAfterFillingPrompt,
   testApplyPendingEditPreservesQuoteContext,
   testEditQuoteRestorationIsWiredThroughSubmitAndSessionState,
 ];

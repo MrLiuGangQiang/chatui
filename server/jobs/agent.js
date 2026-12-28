@@ -441,6 +441,8 @@ async function runAgentJob(job, {
   pluginService = null,
   upstreamTimeoutMs,
   agentRunTimeoutMs,
+  agentMaxToolCalls,
+  agentMaxToolActions,
   contextWindowTokens,
   imageDeliveryTimeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS,
   resourceDeliveryTimeoutMs,
@@ -540,7 +542,11 @@ async function runAgentJob(job, {
         driver,
         toolRuntime: runtime,
         signal,
-        limits: { runTimeoutMs: agentRunTimeoutMs },
+        limits: {
+          runTimeoutMs: agentRunTimeoutMs,
+          ...(agentMaxToolCalls !== undefined ? { maxToolCalls: agentMaxToolCalls } : {}),
+          ...(agentMaxToolActions !== undefined ? { maxToolActions: agentMaxToolActions } : {}),
+        },
         onEvent: handleEvent,
         onTrace: trace => {
           const normalized = contract.normalizeTrace(trace);
@@ -625,6 +631,8 @@ function createAgentJobHandlers({
   localAbortJob = null,
   upstreamTimeoutMs,
   agentRunTimeoutMs,
+  agentMaxToolCalls,
+  agentMaxToolActions,
   contextWindowTokens,
   imageDeliveryTimeoutMs,
   resourceDeliveryTimeoutMs = undefined,
@@ -723,7 +731,7 @@ function createAgentJobHandlers({
       if (!outcome.created) return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
       withLimiter(
         agentLimiter,
-        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),
+        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, agentMaxToolCalls, agentMaxToolActions, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),
         { signal: jobCancellationSignal(job) },
       ).catch(error => {
         if (preserveJobCancellation(job)) {

@@ -548,9 +548,18 @@ async function testAgentArtifactTransferTimeoutReleasesLease() {
 async function testAgentJobHandlersCreateReuseValidateAndIsolateOwners() {
   const agentJobs = new Map();
   const runs = [];
+  let runOptions = null;
   const handlers = createAgentJobHandlers({
     agentJobs,
-    runJobImpl: async (job) => { runs.push(job.id); job.status = 'done'; job.updatedAt = Date.now(); return job; },
+    agentMaxToolCalls: 96,
+    agentMaxToolActions: 128,
+    runJobImpl: async (job, options) => {
+      runOptions = options;
+      runs.push(job.id);
+      job.status = 'done';
+      job.updatedAt = Date.now();
+      return job;
+    },
   });
   const owner = makeTestPrincipal();
   const foreign = makeTestPrincipal();
@@ -573,6 +582,8 @@ async function testAgentJobHandlersCreateReuseValidateAndIsolateOwners() {
   assert.ok(!Object.prototype.hasOwnProperty.call(payload, 'request'));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepStrictEqual(runs, [body.jobId]);
+  assert.strictEqual(runOptions.agentMaxToolCalls, 96, 'agentMaxToolCalls must reach the runner');
+  assert.strictEqual(runOptions.agentMaxToolActions, 128, 'agentMaxToolActions must reach the runner');
   const stored = agentJobs.get(body.jobId);
   assert.strictEqual(stored.submissionId, 'submit-handler');
   assert.strictEqual(stored.targetUrl, 'https://api.example.com/v1/responses');
@@ -1039,6 +1050,8 @@ async function testRunAgentJobDropsPartialArtifactsOnFailure() {
   const doneJob = createAgentJob('agentjob-done000001', { request, baseUrl: 'https://api.example.com/v1', apiKey: '', extraHeaders: {} });
   await runAgentJob(doneJob, {
     agentRunTimeoutMs: 123456,
+    agentMaxToolCalls: 96,
+    agentMaxToolActions: 128,
     createDriver: () => ({ createSession() { return { async runTurn() {}, close() {} }; } }),
     createRuntime: ({ artifacts }) => {
       artifacts.push({
@@ -1070,6 +1083,8 @@ async function testRunAgentJobDropsPartialArtifactsOnFailure() {
   });
   assert.strictEqual(doneJob.status, 'done');
   assert.strictEqual(capturedLimits.runTimeoutMs, 123456, 'agentRunTimeoutMs must reach the kernel run limit');
+  assert.strictEqual(capturedLimits.maxToolCalls, 96, 'agentMaxToolCalls must reach the kernel limit');
+  assert.strictEqual(capturedLimits.maxToolActions, 128, 'agentMaxToolActions must reach the kernel limit');
   assert.deepStrictEqual(doneJob.data.artifacts.map(item => item.id), ['art_done']);
   assert.strictEqual(doneJob.pendingArtifacts.size, 0, 'completed jobs must not retain pending image buffers');
   assert.ok(doneJob.artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')), 'completed job metadata must not retain image buffers');

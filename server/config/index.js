@@ -30,6 +30,38 @@ const RAW_AGENT_RUN_TIMEOUT_MS = Number(
 const AGENT_RUN_TIMEOUT_MS = Number.isFinite(RAW_AGENT_RUN_TIMEOUT_MS) && RAW_AGENT_RUN_TIMEOUT_MS > 0
   ? Math.max(1000, Math.min(Math.floor(RAW_AGENT_RUN_TIMEOUT_MS), agentContract.AGENT_RUN_TIMEOUT_MAX_MS))
   : DEFAULT_AGENT_RUN_TIMEOUT_MS;
+
+const DEFAULT_AGENT_MAX_TOOL_CALLS = agentContract.AGENT_MAX_TOOL_CALLS;
+const DEFAULT_AGENT_MAX_TOOL_ACTIONS = agentContract.AGENT_MAX_TOOL_ACTIONS;
+const MAX_AGENT_TOOL_LIMIT = agentContract.AGENT_TOOL_LIMIT_MAX;
+
+function readEnvValue(...names) {
+  for (const name of names) {
+    const value = process.env[name];
+    if (value !== undefined && String(value).trim() !== '') return value;
+  }
+  return null;
+}
+
+function normalizeAgentToolLimit(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return null;
+  return Math.max(1, Math.min(Math.floor(number), MAX_AGENT_TOOL_LIMIT));
+}
+
+const configuredAgentMaxToolCalls = normalizeAgentToolLimit(
+  readEnvValue('CHATUI_AGENT_MAX_TOOL_CALLS', 'AGENT_MAX_TOOL_CALLS'),
+);
+const configuredAgentMaxToolActions = normalizeAgentToolLimit(
+  readEnvValue('CHATUI_AGENT_MAX_TOOL_ACTIONS', 'AGENT_MAX_TOOL_ACTIONS'),
+);
+const AGENT_MAX_TOOL_CALLS = configuredAgentMaxToolCalls
+  ?? configuredAgentMaxToolActions
+  ?? DEFAULT_AGENT_MAX_TOOL_CALLS;
+const AGENT_MAX_TOOL_ACTIONS = configuredAgentMaxToolActions
+  ?? configuredAgentMaxToolCalls
+  ?? DEFAULT_AGENT_MAX_TOOL_ACTIONS;
 const ALLOWED_PROXY_METHODS = new Set(['GET', 'POST']);
 const ALLOWED_PROXY_PATHS = [/^\/models\/?$/, /^\/chat\/completions\/?$/, /^\/responses\/?$/, /^\/images\/generations\/?$/, /^\/images\/edits\/?$/, /^\/openai\/image_edit\/?$/];
 const { DEFAULT_CONTEXT_WINDOW_TOKENS, normalizeContextWindowTokens } = require('../../shared/config/context-budget');
@@ -83,6 +115,8 @@ module.exports = {
   PLUGIN_TIMEOUT_MS,
   UPSTREAM_TIMEOUT_MS,
   AGENT_RUN_TIMEOUT_MS,
+  AGENT_MAX_TOOL_CALLS,
+  AGENT_MAX_TOOL_ACTIONS,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   CONTEXT_WINDOW_TOKENS,
   PROVIDER_CAPABILITIES,

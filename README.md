@@ -1021,6 +1021,7 @@ GET, POST
 | `CHATUI_PLUGINS_FILE` | `data/plugins.json` | HTTP/MCP 插件配置文件；该文件是部署数据，不提交、不打进镜像。生产可用只读挂载或 secret 路径覆盖 |
 | `CHATUI_AUTH_DB_FILE` | `data/chatui.sqlite` | 管理后台账户与会话的 SQLite 文件；该文件是部署数据，不提交、不打进镜像；删除后可重新引导首个管理员 |
 | `CHATUI_PLUGIN_TIMEOUT_MS` | `30000` | 单次 HTTP/MCP 插件工具调用超时，允许 1–120 秒 |
+| `CHATUI_AGENT_MAX_TOOL_CALLS` / `CHATUI_AGENT_MAX_TOOL_ACTIONS` | `64` / `64` | 单次模型回复 / 单个 Agent 任务最多工具调用或动作数，范围 1–256；只设置其中一个时两者同时采用该值；兼容别名 `AGENT_MAX_TOOL_CALLS` / `AGENT_MAX_TOOL_ACTIONS` |
 | `CHATUI_PRINCIPAL_SECRET` | 自动生成并持久化到 `data/chatui-principal-secret` | 匿名 principal Cookie 和 Job owner 的 HMAC 密钥；默认首次启动自动生成，后续重启复用。显式配置时至少 32 bytes，并优先于自动文件。不要提交、记录或暴露该值；多实例应共享同一密钥文件或显式配置同一值。 |
 | `CHATUI_PRINCIPAL_SECRET_FILE` | `data/chatui-principal-secret` | 自动生成 principal 密钥的持久化路径；仅在未显式设置 `CHATUI_PRINCIPAL_SECRET` 时使用。部署时应放在持久化数据卷中。 |
 | `CHATUI_TENANT_ID` | `default` | 部署级 tenant 边界，会参与 Cookie 签名和 Job owner 派生；不是客户端可声明的用户/租户字段。不同安全域应使用不同值。 |

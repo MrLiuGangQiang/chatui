@@ -379,7 +379,7 @@ function imageOnlyBatchTarget(calls) {
     ? total : 0;
 }
 
-function prepareToolCalls(calls, offeredTools, seenCallIds) {
+function prepareToolCalls(calls, offeredTools, seenCallIds, maxToolCalls = contract.AGENT_MAX_TOOL_CALLS) {
   const toolMap = new Map(offeredTools.map(tool => [tool.name, tool]));
   const prepared = [];
   for (const call of calls) {
@@ -413,7 +413,7 @@ function prepareToolCalls(calls, offeredTools, seenCallIds) {
       const { image_only, ...imageArgs } = identity;
       identity = imageArgs;
     }
-    if (prepared.length >= contract.AGENT_MAX_TOOL_CALLS) throw toolLimitError();
+    if (prepared.length >= maxToolCalls) throw toolLimitError();
     prepared.push({
       name,
       callId,
@@ -513,10 +513,15 @@ async function runAgentKernel({
   }
 
   const maxModelRounds = safeLimit(limits.maxModelRounds, contract.AGENT_MAX_MODEL_ROUNDS, contract.AGENT_MAX_MODEL_ROUNDS);
+  const maxToolCalls = safeLimit(
+    limits.maxToolCalls,
+    contract.AGENT_MAX_TOOL_CALLS,
+    contract.AGENT_TOOL_LIMIT_MAX,
+  );
   const maxToolActions = safeLimit(
     limits.maxToolActions ?? limits.maxToolCalls,
     contract.AGENT_MAX_TOOL_ACTIONS,
-    contract.AGENT_MAX_TOOL_ACTIONS,
+    contract.AGENT_TOOL_LIMIT_MAX,
   );
   const requestedTimeout = Number(limits.runTimeoutMs);
   const runTimeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
@@ -1196,7 +1201,7 @@ async function runAgentKernel({
         if (toolCalls >= maxToolActions) throw toolLimitError();
         throw kernelError(contract.AGENT_ERROR_MESSAGES.repeatedToolCall, 'AGENT_REPEATED_TOOL_CALL', 502);
       }
-      const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds);
+      const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds, maxToolCalls);
       // Only a consistently declared, image-only run may finish without a model reply.
       const batchTarget = imageOnlyBatchTarget(preparedCalls);
       if (round === 1) imageOnlyTarget = batchTarget;

@@ -905,6 +905,54 @@ async function testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget() {
   assert.ok(contract.AGENT_MAX_TRACE_STEPS >= 64, 'trace cap must keep room for multi-tool workflows');
 }
 
+async function testAgentKernelHonorsConfiguredToolCallLimits() {
+  const calls = Array.from({ length: 70 }, (_, index) => toolCall(`bulk_${index}`, 'lookup', { id: index }));
+  let turn = 0;
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '执行批量查询' }] }),
+    limits: { maxToolCalls: 80, maxToolActions: 80 },
+    driver: fakeDriver(async () => {
+      turn += 1;
+      if (turn === 1) return { text: '', functionCalls: calls, streamedText: false };
+      return { text: '批量查询完成', functionCalls: [], streamedText: false };
+    }),
+    toolRuntime: {
+      listTools() { return { functionTools: [tool('lookup')], providerTools: [] }; },
+      async execute({ args }) { return { content: `ok:${args.id}` }; },
+    },
+  });
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.toolCalls, 70, 'configured tool limits above the default must reach the kernel');
+  assert.strictEqual(result.rounds, 2);
+
+  let limitedTurn = 0;
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest(),
+      limits: { maxToolCalls: 2, maxToolActions: 10 },
+      driver: fakeDriver(async () => {
+        limitedTurn += 1;
+        if (limitedTurn === 1) {
+          return {
+            text: '',
+            functionCalls: [
+              toolCall('limit_1', 'lookup', { id: 1 }),
+              toolCall('limit_2', 'lookup', { id: 2 }),
+              toolCall('limit_3', 'lookup', { id: 3 }),
+            ],
+          };
+        }
+        return { text: '完成', functionCalls: [] };
+      }),
+      toolRuntime: {
+        listTools() { return { functionTools: [tool('lookup')], providerTools: [] }; },
+        async execute() { return { content: 'ok' }; },
+      },
+    }),
+    error => error?.code === 'AGENT_TOOL_LIMIT_EXCEEDED',
+  );
+}
+
 async function testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection() {
   let loaded = false;
   const rounds = [];
@@ -2369,6 +2417,7 @@ module.exports = [
   testAgentKernelRejectsReusedCallIdsBeforeExecutingAnyOfTheNextBatch,
   testAgentKernelEnforcesToolAndRoundLimits,
   testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget,
+  testAgentKernelHonorsConfiguredToolCallLimits,
   testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection,
   testAgentKernelLetsModelRecoverAfterRepeatedMcpSelection,
   testAgentKernelRecordsNativeWebSearchTrace,

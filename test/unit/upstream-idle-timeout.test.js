@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const { Readable } = require('stream');
+const { MockAgent, getGlobalDispatcher, setGlobalDispatcher, fetch: undiciFetch } = require('undici');
 const { createIdleTimeoutController, createUpstreamFetch, readUpstreamText, fetchWithValidatedRedirects } = require('../../server/jobs/common');
 const { createChatJobHandlers } = require('../../server/jobs/chat');
 
@@ -222,6 +223,40 @@ async function testResponseHeartbeatsDoNotExtendContentIdleTimeout() {
   assert.ok(Date.now() - startedAt < 160, 'the content idle timeout must fire before heartbeat-only streaming ends');
 }
 
+async function testManagedUpstreamUsesItsIdleBudgetForHeadersAndBodyAcrossRedirects() {
+  const calls = [];
+  const upstreamTimeoutMs = 614321;
+  const original = getGlobalDispatcher();
+  const mock = new MockAgent();
+  mock.disableNetConnect();
+  const upstream = mock.get('https://example.test');
+  upstream.intercept({ path: '/v1/responses' }).reply(307, '', { headers: { location: '/v1/next' } });
+  upstream.intercept({ path: '/v1/next' }).reply(200, 'ok');
+  try {
+    setGlobalDispatcher({
+      dispatch(options, handler) {
+        calls.push([options.path, options.headersTimeout, options.bodyTimeout]);
+        return mock.dispatch(options, handler);
+      },
+    });
+    await withPrivateFetch(undiciFetch, async () => {
+      const request = createUpstreamFetch('https://example.test/v1/responses', { method: 'GET', upstreamTimeoutMs });
+      try {
+        assert.strictEqual(await (await request.response).text(), 'ok');
+      } finally {
+        request.cleanup();
+      }
+    });
+  } finally {
+    setGlobalDispatcher(original);
+    await mock.close();
+  }
+  assert.deepStrictEqual(calls, [
+    ['/v1/responses', upstreamTimeoutMs, upstreamTimeoutMs],
+    ['/v1/next', upstreamTimeoutMs, upstreamTimeoutMs],
+  ]);
+}
+
 async function testCrossOriginRedirectsRejectCredentialsByDefault() {
   await assert.rejects(
     fetchWithValidatedRedirects('https://api.example.com/image.png', {
@@ -299,6 +334,7 @@ async function testSafeCrossOriginRedirectStripsCredentialHeaders() {
 
 module.exports = [
   testRapidChunksReuseOneIdleTimer,
+  testManagedUpstreamUsesItsIdleBudgetForHeadersAndBodyAcrossRedirects,
   testCrossOriginRedirectsRejectCredentialsByDefault,
   testUncredentialedCrossOriginRedirectsContinueWithSafeHeaders,
   testSafeCrossOriginRedirectStripsCredentialHeaders,

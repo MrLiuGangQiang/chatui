@@ -5,7 +5,10 @@ const { bindJobOwnerScope, jobOwnerScopeFromJob } = require('../security/job-own
 const { DEFAULT_TTL_MS, DEFAULT_RUNNING_TTL_MS } = require('./store');
 const contract = require('../../shared/agent-contract');
 
+const DEFAULT_STREAM_KEY = 'chatui:jobs:events:v1';
+const DEFAULT_COMMAND_STREAM_KEY = 'chatui:jobs:commands:v1';
 const DEFAULT_STREAM_MAX_LENGTH = 10000;
+const DEFAULT_COMMAND_STREAM_MAX_LENGTH = 1000;
 const DEFAULT_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 const DEFAULT_PUBLISH_DELAY_MS = 40;
 const DEFAULT_REMOTE_CACHE_ENTRIES = 1000;
@@ -177,8 +180,10 @@ function createRedisJobStateService({
   onUpdate = null,
   onDelete = null,
   onCommand = null,
+  hasLocalSubscriber = null,
   keyPrefix = 'chatui:jobs:v1',
-  streamKey = 'chatui:jobs:events:v1',
+  streamKey = DEFAULT_STREAM_KEY,
+  commandStreamKey = DEFAULT_COMMAND_STREAM_KEY,
   ttlMs = DEFAULT_TTL_MS,
   runningTtlMs = DEFAULT_RUNNING_TTL_MS,
   snapshotMaxBytes = DEFAULT_SNAPSHOT_BYTES,
@@ -186,6 +191,7 @@ function createRedisJobStateService({
   leaseMs = DEFAULT_LEASE_MS,
   leaseHeartbeatMs = DEFAULT_LEASE_HEARTBEAT_MS,
   streamMaxLength = DEFAULT_STREAM_MAX_LENGTH,
+  commandStreamMaxLength = DEFAULT_COMMAND_STREAM_MAX_LENGTH,
   snapshotCacheMaxEntries = DEFAULT_REMOTE_CACHE_ENTRIES,
   instanceId = crypto.randomUUID(),
   now = () => Date.now(),
@@ -207,10 +213,16 @@ function createRedisJobStateService({
     Math.floor(boundedLeaseMs / 2),
   ));
   const boundedStreamMaxLength = Math.max(1, Number(streamMaxLength) || DEFAULT_STREAM_MAX_LENGTH);
+  const boundedCommandStreamMaxLength = Math.max(
+    1,
+    Number(commandStreamMaxLength) || DEFAULT_COMMAND_STREAM_MAX_LENGTH,
+  );
   const boundedSnapshotCacheMaxEntries = Math.max(1, Number(snapshotCacheMaxEntries) || DEFAULT_REMOTE_CACHE_ENTRIES);
   let stopped = false;
   let readerLoop = null;
-  let lastStreamId = '$';
+  let lastEventStreamId = '$';
+  let lastCommandStreamId = '$';
+  let streamCursorsReady = false;
 
   function report(operation, error) {
     if (!errorLog || typeof errorLog.log !== 'function') return;
@@ -277,10 +289,13 @@ function createRedisJobStateService({
       return false;
     }
     const key = `${resolvedKind}:${id}`;
-    if (leaseTimers.has(key)) return true;
+    if (leaseTimers.get(key)?.job === job) return true;
+    clearLeaseTimer(resolvedKind, id);
     const timer = setTimeoutImpl(() => {
       leaseTimers.delete(key);
-      if (!stopped) void saveNow(job, { kind: resolvedKind, publish: false });
+      const slot = pendingSaves.get(key);
+      const latest = slot?.next?.job || slot?.active?.job || job;
+      if (!stopped && latest.status === 'running') void saveNow(latest, { kind: resolvedKind, publish: false });
     }, boundedLeaseHeartbeatMs);
     timer?.unref?.();
     leaseTimers.set(key, { job, kind: resolvedKind, timer });
@@ -307,10 +322,10 @@ function createRedisJobStateService({
     return { snapshot: compact, raw, dataOmitted: true };
   }
 
-  async function saveNow(job, { kind = '', publish = true } = {}) {
-    if (!job?.id || !await waitForReady()) return false;
+  async function writeSnapshot(job, slot, publish) {
     try {
-      const snapshot = buildJobSnapshot(job, kind || job.kind);
+      if (!await waitForReady() || stopped || slot.removing) return false;
+      const snapshot = buildJobSnapshot(job, slot.kind);
       const savedAt = now();
       snapshot.runnerInstanceId = instanceId;
       snapshot.leaseExpiresAt = snapshot.status === 'running' ? savedAt + boundedLeaseMs : null;
@@ -340,7 +355,9 @@ function createRedisJobStateService({
           String(snapshotTtl),
           raw,
         ));
+      if (stopped || slot.removing) return false;
       if (saved !== 1) {
+        cancelPendingSave(slot);
         clearLeaseTimer(savedSnapshot.kind, savedSnapshot.id);
         report('lease', Object.assign(new Error('Job lease ownership lost'), { code: 'JOB_LEASE_LOST' }));
         return false;
@@ -378,22 +395,79 @@ function createRedisJobStateService({
     }
   }
 
+  function saveSlot(kind, id) {
+    const key = `${kind}:${id}`;
+    let slot = pendingSaves.get(key);
+    if (!slot) {
+      slot = { key, kind, timer: null, active: null, next: null, removing: false };
+      pendingSaves.set(key, slot);
+    }
+    return slot;
+  }
+
+  function cancelPendingSave(slot) {
+    if (slot.timer !== null) clearTimeoutImpl(slot.timer);
+    slot.timer = null;
+    slot.next?.resolve(false);
+    slot.next = null;
+  }
+
+  async function drainSave(slot) {
+    if (slot.active || slot.timer !== null || !slot.next || slot.removing || stopped) return;
+    const current = slot.next;
+    slot.next = null;
+    slot.active = current;
+    const saved = await writeSnapshot(current.job, slot, current.publish);
+    slot.active = null;
+    current.resolve(saved);
+    if (slot.removing || stopped) return;
+    if (slot.next) void drainSave(slot);
+    else pendingSaves.delete(slot.key);
+  }
+
+  // Only serialize at dispatch. While Redis is busy, keep one reference to the
+  // latest state, not a promise chain or a copy of each growing response.
+  function queueSave(job, kind, publish, immediate) {
+    const resolvedKind = String(kind || job?.kind || '').trim();
+    if (stopped || !job?.id || !resolvedKind) return null;
+    const slot = saveSlot(resolvedKind, job.id);
+    if (slot.removing) return null;
+    const previous = slot.next || slot.active;
+    if (previous && previous.job !== job) {
+      if (jobOwnerScopeFromJob(previous.job) !== jobOwnerScopeFromJob(job)) return null;
+      if (previous.job.status !== 'running' && job.status === 'running') return null;
+    }
+    if (!slot.next) {
+      const next = { job, publish };
+      next.result = new Promise(resolve => { next.resolve = resolve; });
+      slot.next = next;
+      if (!immediate) {
+        slot.timer = setTimeoutImpl(() => {
+          slot.timer = null;
+          void drainSave(slot);
+        }, boundedPublishDelayMs);
+        slot.timer?.unref?.();
+      }
+    } else {
+      slot.next.job = job;
+      slot.next.publish ||= publish;
+    }
+    const result = slot.next.result;
+    if (immediate) {
+      if (slot.timer !== null) clearTimeoutImpl(slot.timer);
+      slot.timer = null;
+      void drainSave(slot);
+    }
+    return result;
+  }
+
+  async function saveNow(job, { kind = '', publish = true } = {}) {
+    return queueSave(job, kind, publish, true) || false;
+  }
+
   function schedule(job, { kind = '', flush = false } = {}) {
-    if (!ready() || !job?.id) return false;
-    const resolvedKind = String(kind || job.kind || '').trim();
-    if (!resolvedKind) return false;
-    const id = String(job.id);
-    const previous = pendingSaves.get(id);
-    if (previous?.timer) clearTimeoutImpl(previous.timer);
-    const delay = flush || job.status === 'done' || job.status === 'error' ? 0 : boundedPublishDelayMs;
-    const entry = { job, kind: resolvedKind, timer: null };
-    entry.timer = setTimeoutImpl(() => {
-      pendingSaves.delete(id);
-      void saveNow(entry.job, { kind: entry.kind });
-    }, delay);
-    entry.timer?.unref?.();
-    pendingSaves.set(id, entry);
-    return true;
+    const immediate = flush || job?.status === 'done' || job?.status === 'error';
+    return ready() && !!queueSave(job, kind, true, immediate);
   }
 
   async function markInterrupted(job, kind, snapshot, expectedRaw = '') {
@@ -480,13 +554,16 @@ function createRedisJobStateService({
   }
 
   async function remove(kind, id) {
-    if (!ready() || !kind || !id) return false;
-    const cacheKey = `${kind}:${id}`;
-    const pending = pendingSaves.get(String(id));
-    if (pending?.timer) clearTimeoutImpl(pending.timer);
-    pendingSaves.delete(String(id));
+    if (stopped || !kind || !id) return false;
+    const slot = saveSlot(kind, id);
+    if (slot.removing) return false;
+    slot.removing = true;
+    cancelPendingSave(slot);
     clearLeaseTimer(kind, id);
     try {
+      // An already submitted write must finish before this key can be deleted.
+      if (slot.active) await slot.active.result;
+      if (stopped || !ready()) return false;
       const removed = Number(await client.eval(
         REMOVE_JOB_SCRIPT,
         2,
@@ -498,7 +575,7 @@ function createRedisJobStateService({
         report('remove-lease', Object.assign(new Error('Job lease ownership lost'), { code: 'JOB_LEASE_LOST' }));
         return false;
       }
-      snapshots.delete(cacheKey);
+      snapshots.delete(slot.key);
       omittedSnapshots.delete(keyFor(kind, id));
       await client.xadd(
         streamKey,
@@ -510,6 +587,8 @@ function createRedisJobStateService({
     } catch (error) {
       report('remove', error);
       return false;
+    } finally {
+      pendingSaves.delete(slot.key);
     }
   }
 
@@ -567,8 +646,8 @@ function createRedisJobStateService({
     });
     try {
       await client.xadd(
-        streamKey,
-        'MAXLEN', '~', boundedStreamMaxLength,
+        commandStreamKey,
+        'MAXLEN', '~', boundedCommandStreamMaxLength,
         '*',
         'payload',
         JSON.stringify({
@@ -592,90 +671,111 @@ function createRedisJobStateService({
     return result;
   }
 
-  async function handleCommandMessage(message = {}) {
+  async function acknowledgeCommandEvent(context = {}) {
+    const ackStream = String(context?.stream || '').trim();
+    const ackId = String(context?.id || '').trim();
+    if (!ackStream || !ackId || !client || typeof client.xdel !== 'function') return false;
+    try {
+      await client.xdel(ackStream, ackId);
+      return true;
+    } catch (error) {
+      report('command-ack', error);
+      return false;
+    }
+  }
+
+  async function handleCommandMessage(message = {}, context = {}) {
     if (message.type === 'runner_command') {
       if (String(message.targetInstanceId || '') !== instanceId) return;
-      const commandId = String(message.commandId || '').trim();
-      if (!commandId) return;
-      const requestKey = commandKey(commandId, 'request');
-      const responseKey = commandKey(commandId, 'response');
-      let request = null;
       try {
-        const raw = await client.get(requestKey);
-        await client.del(requestKey);
-        if (raw) request = JSON.parse(String(raw));
-      } catch (error) {
-        report('command-consume', error);
-      }
-      let response;
-      if (!request || !request.name) {
-        response = {
-          ok: false,
-          error: serializeRunnerError(commandError('跨实例任务命令已过期。', 'JOB_RUNNER_COMMAND_EXPIRED', 409)),
-        };
-      } else if (typeof onCommand !== 'function') {
-        response = {
-          ok: false,
-          error: serializeRunnerError(commandError('当前实例不支持该任务命令。', 'JOB_RUNNER_COMMAND_UNAVAILABLE', 503)),
-        };
-      } else {
+        const commandId = String(message.commandId || '').trim();
+        if (!commandId) return;
+        const requestKey = commandKey(commandId, 'request');
+        const responseKey = commandKey(commandId, 'response');
+        let request = null;
         try {
-          response = { ok: true, value: await onCommand(String(request.name), request.payload ?? {}) };
+          const raw = await client.get(requestKey);
+          await client.del(requestKey);
+          if (raw) request = JSON.parse(String(raw));
         } catch (error) {
-          response = { ok: false, error: serializeRunnerError(error) };
+          report('command-consume', error);
         }
-      }
-      const ttl = Math.max(
-        1000,
-        Math.floor(Number(message.responseTtlMs) || (DEFAULT_COMMAND_TIMEOUT_MS + COMMAND_RESPONSE_TTL_SLACK_MS)),
-      );
-      try {
-        await client.set(responseKey, JSON.stringify(response), 'PX', ttl);
-        await client.xadd(
-          streamKey,
-          'MAXLEN', '~', boundedStreamMaxLength,
-          '*',
-          'payload',
-          JSON.stringify({
-            type: 'runner_command_result',
-            commandId,
-            targetInstanceId: String(message.sourceInstanceId || ''),
-            sourceInstanceId: instanceId,
-          }),
+        let response;
+        if (!request || !request.name) {
+          response = {
+            ok: false,
+            error: serializeRunnerError(commandError('跨实例任务命令已过期。', 'JOB_RUNNER_COMMAND_EXPIRED', 409)),
+          };
+        } else if (typeof onCommand !== 'function') {
+          response = {
+            ok: false,
+            error: serializeRunnerError(commandError('当前实例不支持该任务命令。', 'JOB_RUNNER_COMMAND_UNAVAILABLE', 503)),
+          };
+        } else {
+          try {
+            response = { ok: true, value: await onCommand(String(request.name), request.payload ?? {}) };
+          } catch (error) {
+            response = { ok: false, error: serializeRunnerError(error) };
+          }
+        }
+        const ttl = Math.max(
+          1000,
+          Math.floor(Number(message.responseTtlMs) || (DEFAULT_COMMAND_TIMEOUT_MS + COMMAND_RESPONSE_TTL_SLACK_MS)),
         );
-      } catch (error) {
-        report('command-response', error);
+        try {
+          await client.set(responseKey, JSON.stringify(response), 'PX', ttl);
+          await client.xadd(
+            commandStreamKey,
+            'MAXLEN', '~', boundedCommandStreamMaxLength,
+            '*',
+            'payload',
+            JSON.stringify({
+              type: 'runner_command_result',
+              commandId,
+              targetInstanceId: String(message.sourceInstanceId || ''),
+              sourceInstanceId: instanceId,
+            }),
+          );
+        } catch (error) {
+          report('command-response', error);
+        }
+      } finally {
+        await acknowledgeCommandEvent(context);
       }
       return;
     }
     if (message.type === 'runner_command_result') {
       if (String(message.targetInstanceId || '') !== instanceId) return;
-      const commandId = String(message.commandId || '').trim();
-      const pending = pendingCommands.get(commandId);
-      if (!pending) return;
-      pendingCommands.delete(commandId);
-      clearTimeoutImpl(pending.timer);
-      let raw = '';
       try {
-        raw = await client.get(pending.responseKey);
-        await client.del(pending.responseKey);
-      } catch (error) {
-        report('command-result-read', error);
+        const commandId = String(message.commandId || '').trim();
+        const pending = pendingCommands.get(commandId);
+        if (!pending) return;
+        pendingCommands.delete(commandId);
+        clearTimeoutImpl(pending.timer);
+        let raw = '';
+        try {
+          raw = await client.get(pending.responseKey);
+          await client.del(pending.responseKey);
+        } catch (error) {
+          report('command-result-read', error);
+        }
+        let response = null;
+        try { response = raw ? JSON.parse(String(raw)) : null; } catch {}
+        if (!response) {
+          pending.reject(commandError('跨实例任务响应已过期，请稍后重试。', 'JOB_RUNNER_COMMAND_EXPIRED', 409));
+          return;
+        }
+        if (response.ok) pending.resolve(response.value);
+        else pending.reject(deserializeRunnerError(response.error));
+      } finally {
+        await acknowledgeCommandEvent(context);
       }
-      let response = null;
-      try { response = raw ? JSON.parse(String(raw)) : null; } catch {}
-      if (!response) {
-        pending.reject(commandError('跨实例任务响应已过期，请稍后重试。', 'JOB_RUNNER_COMMAND_EXPIRED', 409));
-        return;
-      }
-      if (response.ok) pending.resolve(response.value);
-      else pending.reject(deserializeRunnerError(response.error));
     }
   }
 
-  async function handleStreamMessage(message = {}) {
+  async function handleStreamMessage(message = {}, context = {}) {
     if (message?.type === 'runner_command' || message?.type === 'runner_command_result') {
-      await handleCommandMessage(message);
+      await handleCommandMessage(message, context);
       return;
     }
     if (!message || message.deleted) {
@@ -685,8 +785,40 @@ function createRedisJobStateService({
       return;
     }
     if (message.instanceId && message.instanceId === instanceId) return;
-    const job = await load(message.kind, message.jobId);
-    if (job && typeof onUpdate === 'function') onUpdate(String(message.kind), job);
+    const kind = String(message.kind || '').trim();
+    const jobId = String(message.jobId || '').trim();
+    if (!kind || !jobId) return;
+    if (typeof hasLocalSubscriber === 'function') {
+      let hasLocal = true;
+      try { hasLocal = hasLocalSubscriber(kind, jobId) !== false; } catch (error) { report('subscriber-check', error); }
+      if (!hasLocal) return;
+    }
+    const job = await load(kind, jobId);
+    if (job && typeof onUpdate === 'function') onUpdate(kind, job);
+  }
+
+  async function resolveStreamCursor(target, key) {
+    if (!target || typeof target.xrevrange !== 'function') return '$';
+    try {
+      const entries = await target.xrevrange(key, '+', '-', 'COUNT', 1);
+      if (Array.isArray(entries) && entries.length) return String(entries[0][0]);
+      return '0-0';
+    } catch (error) {
+      report('stream-cursor', error);
+      return '$';
+    }
+  }
+
+  async function initializeStreamCursors() {
+    if (streamCursorsReady) return;
+    const [eventId, commandId] = await Promise.all([
+      resolveStreamCursor(reader, streamKey),
+      resolveStreamCursor(reader, commandStreamKey),
+    ]);
+    if (stopped) return;
+    lastEventStreamId = eventId;
+    lastCommandStreamId = commandId;
+    streamCursorsReady = true;
   }
 
   async function readLoop() {
@@ -696,15 +828,32 @@ function createRedisJobStateService({
         continue;
       }
       try {
-        const response = await reader.xread('BLOCK', 1000, 'COUNT', 100, 'STREAMS', streamKey, lastStreamId);
+        await initializeStreamCursors();
+        if (stopped) break;
+        const response = await reader.xread(
+          'BLOCK', 1000, 'COUNT', 100,
+          'STREAMS', streamKey, commandStreamKey,
+          lastEventStreamId, lastCommandStreamId,
+        );
         if (!response?.length) continue;
-        for (const [, entries] of response) {
+        if (stopped) break;
+        for (const [streamName, entries] of response) {
+          const sourceStream = String(streamName || '');
+          const isCommandStream = sourceStream === commandStreamKey;
+          if (!isCommandStream && sourceStream !== streamKey) continue;
           for (const [id, fields] of entries || []) {
-            lastStreamId = String(id);
+            if (stopped) break;
+            const entryId = String(id);
+            if (isCommandStream) lastCommandStreamId = entryId;
+            else lastEventStreamId = entryId;
             const values = Array.isArray(fields) ? fields : [];
             const payloadIndex = values.findIndex(value => value === 'payload');
             if (payloadIndex < 0 || payloadIndex + 1 >= values.length) continue;
-            try { await handleStreamMessage(JSON.parse(values[payloadIndex + 1])); } catch {}
+            let message = null;
+            try { message = JSON.parse(values[payloadIndex + 1]); } catch { continue; }
+            try {
+              await handleStreamMessage(message, { stream: sourceStream, id: entryId });
+            } catch {}
           }
         }
       } catch (error) {
@@ -722,9 +871,7 @@ function createRedisJobStateService({
 
   async function stop() {
     stopped = true;
-    for (const entry of pendingSaves.values()) {
-      if (entry?.timer) clearTimeoutImpl(entry.timer);
-    }
+    for (const slot of pendingSaves.values()) cancelPendingSave(slot);
     for (const entry of leaseTimers.values()) {
       if (entry?.timer) clearTimeoutImpl(entry.timer);
     }
@@ -757,6 +904,7 @@ function createRedisJobStateService({
 }
 
 module.exports = {
+  DEFAULT_COMMAND_STREAM_KEY,
   DEFAULT_LEASE_HEARTBEAT_MS,
   DEFAULT_LEASE_MS,
   DEFAULT_PUBLISH_DELAY_MS,

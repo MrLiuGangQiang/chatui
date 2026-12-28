@@ -4,6 +4,8 @@ const assert = require('assert');
 const { JSDOM } = require('jsdom');
 const contract = require('../../shared/agent-contract');
 const agentWorkflow = require('../../client/app/agent-workflow');
+const jobWorkflow = require('../../client/app/job-workflow');
+const agentService = require('../../client/services/agent-service');
 const formatting = require('../../client/app/formatting');
 const imageContextWorkflow = require('../../client/app/image-context-workflow');
 const reasoningWorkflow = require('../../client/app/reasoning-workflow');
@@ -2464,6 +2466,54 @@ async function testResumeAgentJobFinalizesWithoutRestarting() {
   assert.strictEqual(getCalls, 1, 'a live follower must not open a duplicate recovery stream');
 }
 
+async function testResumeAgentJobChecksTheSameJobWhenTheEventStreamFailsToOpen() {
+  const jobId = 'agentjob-resume-disconnected';
+  const requests = [];
+  let disconnected = false;
+  class DisconnectedEventSource {
+    constructor() {
+      queueMicrotask(() => {
+        disconnected = true;
+        this.onerror();
+      });
+    }
+    addEventListener() {}
+    close() {}
+  }
+  const fixture = makeFixture({ deps: {
+    // Browser composition supplies the service, not a standalone getAgentJob.
+    getAgentJob: undefined,
+    agentService,
+    agentPollIntervalMs: 0,
+    startAgentJob: () => assert.fail('recovery must never restart an accepted task'),
+    fetchImpl: async (url, options) => {
+      requests.push([options.method, url]);
+      return Response.json({
+        id: jobId,
+        status: disconnected ? 'done' : 'running',
+        data: { choices: [{ message: { content: disconnected ? '恢复后的回答' : '' } }] },
+      });
+    },
+    waitJobEvent: ({ url, onUpdate, ...options }) => jobWorkflow.waitJobEvent(url, onUpdate, {
+      ...options, EventSource: DisconnectedEventSource,
+    }),
+  } });
+  const { session, state, liveItem, calls } = fixture;
+  state.activeRuns.clear();
+  calls.persistedStorage.set(session.id, {
+    id: jobId, kind: 'agent', handoffAccepted: true, displayItemId: liveItem.id, responseIndex: 1,
+  });
+  const result = await agentWorkflow.createAgentWorkflow(fixture.deps).resumeAgentJob(session.id);
+  assert.deepStrictEqual(calls.errors.map(entry => entry.error.message), []);
+  assert.strictEqual(result.finalText, '恢复后的回答');
+  assert.ok(requests.length >= 2);
+  for (const request of requests) assert.deepStrictEqual(request, ['GET', '/api/agent-jobs/' + jobId]);
+  assert.strictEqual(calls.settled.at(-1)[1].outcome, 'completed');
+  assert.strictEqual(session.messages[1].content, result.finalText);
+  assert.strictEqual(calls.persistedStorage.has(session.id), false);
+  assert.deepStrictEqual(calls.disposedJobs, [['agent', jobId]]);
+}
+
 async function testResumeAgentJobPreservesStreamedOutput() {
   const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
   const node = dom.window.document.querySelector('.message');
@@ -4558,6 +4608,7 @@ module.exports = [
   testFinalizeArtifactCombinesAgentTextAndImage,
   testAgentDisplaysGeneratedImageBeforeJobCompletes,
   testResumeAgentJobFinalizesWithoutRestarting,
+  testResumeAgentJobChecksTheSameJobWhenTheEventStreamFailsToOpen,
   testResumeAgentJobPreservesStreamedOutput,
   testRunAgentTerminalFailureDisposesConsumedServerJob,
   testRunAgentFinalizesAllDeliveredImagesAfterJobDisappears,

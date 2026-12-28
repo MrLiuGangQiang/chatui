@@ -3,7 +3,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const http = require('../../client/core/http');
+const jobWorkflow = require('../../client/app/job-workflow');
 
 function appFunctionSource(source, name, nextName) {
   const start = source.indexOf(`function ${name}`);
@@ -38,7 +40,30 @@ function testRunErrorsAlwaysReachTheVisiblePageToast() {
   );
 }
 
+function testHiddenPagePersistsTerminalTimeoutsButIgnoresDisconnects() {
+  const source = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
+  const errors = [];
+  const showRunError = vm.runInNewContext(
+    appFunctionSource(source, 'isAbortLikeError', 'cleanupStalePendingDisplay') + ';showRunError',
+    {
+      state: { pageUnloading: true },
+      getJobWorkflow: () => jobWorkflow,
+      hasSuccessfulImageResult: () => false,
+      reportProblem() {},
+      toast() {},
+      updateSessionDisplayItem: (id, item, role, text, options) => errors.push([role, text, options.pending]),
+    },
+  );
+  showRunError('session', new DOMException('已停止', 'AbortError'), {});
+  showRunError('session', new TypeError('Failed to fetch'), {});
+  assert.strictEqual(errors.length, 0, 'ordinary unload errors should leave recovery available');
+  const timeout = jobWorkflow.makeTerminalJobError('任务运行时间过长，已停止。请缩小问题范围后重试。');
+  showRunError('session', timeout, {});
+  assert.deepStrictEqual(errors, [['error', timeout.message, false]], 'terminal status takes priority over abort-like wording');
+}
+
 module.exports = [
   testInvalidUploadedFileErrorHasActionableChinesePageMessage,
   testRunErrorsAlwaysReachTheVisiblePageToast,
+  testHiddenPagePersistsTerminalTimeoutsButIgnoresDisconnects,
 ];

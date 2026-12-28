@@ -1772,6 +1772,7 @@
     const deps = { ...injectedDeps };
     const state = deps.state || {};
     const agentService = { ...defaultAgentService, ...(deps.agentService || {}) };
+    const getAgentJob = deps.getAgentJob || agentService.getAgentJob;
     const fetcher = deps.fetchImpl || root?.fetch?.bind?.(root);
     const setTimeoutRef = deps.setTimeout || root?.setTimeout || setTimeout;
     const clearTimeoutRef = deps.clearTimeout || root?.clearTimeout || clearTimeout;
@@ -2769,8 +2770,8 @@
     async function waitForJob(jobId, context) {
       if (typeof deps.waitJobEvent !== 'function') throw new Error('任务事件服务不可用，请刷新页面后重试');
       const fetchImpl = resolveFetchImpl();
-      const pollJob = typeof deps.getAgentJob === 'function'
-        ? () => deps.getAgentJob({
+      const pollJob = typeof getAgentJob === 'function'
+        ? () => getAgentJob({
             jobId,
             signal: context.signal,
             fetchImpl,
@@ -2795,14 +2796,8 @@
       });
       if (context.lastJob?.status === 'done') return context.lastJob;
       if (context.lastJob?.status === 'error') throw terminalErrorFromJob(context.lastJob);
-      if (typeof deps.getAgentJob === 'function') {
-        const finalJob = await deps.getAgentJob({
-          jobId,
-          signal: context.signal,
-          fetchImpl,
-          parseResponseJson: deps.parseResponseJson,
-          normalizeError: deps.normalizeError,
-        });
+      if (pollJob) {
+        const finalJob = await pollJob();
         context.lastJob = finalJob;
         handleJobSnapshot(finalJob, context);
         if (finalJob?.status === 'done') return finalJob;
@@ -3653,9 +3648,8 @@
         let taskOutcome = '';
         let taskError = null;
         try {
-          const getJob = deps.getAgentJob || agentService.getAgentJob;
-          if (typeof getJob !== 'function') throw new Error('任务状态服务不可用，请刷新页面后重试');
-          const initial = await getJob({
+          if (typeof getAgentJob !== 'function') throw new Error('任务状态服务不可用，请刷新页面后重试');
+          const initial = await getAgentJob({
             jobId: snapshot.id,
             signal: context.signal,
             fetchImpl: context.fetchImpl,

@@ -2,8 +2,29 @@
 
 const assert = require('assert');
 const { bindJobOwnerScope, jobOwnerScopeFromJob } = require('../../server/security/job-ownership');
-const { createRedisJobStateService } = require('../../server/jobs/redis-state');
+const { createRedisJobStateService, DEFAULT_COMMAND_STREAM_KEY } = require('../../server/jobs/redis-state');
 const { makeRedisJobStateFake } = require('../helpers/redis-job-state-fake');
+
+async function waitFor(predicate, message = 'timed out waiting for condition', timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  throw new Error(message);
+}
+
+function withTimeout(promise, timeoutMs, message = 'timed out waiting for promise') {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
 
 function sampleJob(ownerScope, overrides = {}) {
   const job = {
@@ -116,6 +137,46 @@ async function testRedisJobStreamDispatchIgnoresOriginAndUpdatesRemoteInstance()
   assert.strictEqual(updates.length, 0, 'the origin instance must not echo its own Redis event into SSE');
   await service.handleStreamMessage({ kind: 'chat', jobId: job.id, instanceId: 'instance-a' });
   assert.deepStrictEqual(updates, [{ kind: 'chat', content: 'A' }]);
+}
+
+async function testRedisJobStreamSkipsSnapshotLoadWithoutLocalSubscriber() {
+  const redis = makeRedisJobStateFake();
+  const updates = [];
+  const checks = [];
+  let subscribed = false;
+  const service = createRedisJobStateService({
+    client: redis,
+    instanceId: 'instance-b',
+    onUpdate: (kind, job) => updates.push({ kind, content: job.data.choices[0].message.content }),
+    hasLocalSubscriber: (kind, id) => {
+      checks.push({ kind, id });
+      return subscribed;
+    },
+  });
+  const ownerScope = Buffer.alloc(32, 12).toString('base64url');
+  const job = sampleJob(ownerScope, { id: 'chatjob-no-subscriber-12345678' });
+  try {
+    await service.saveNow(job, { kind: 'chat' });
+    const get = redis.get.bind(redis);
+    let snapshotReads = 0;
+    redis.get = async key => {
+      snapshotReads += 1;
+      return get(key);
+    };
+    const message = { kind: 'chat', jobId: job.id, instanceId: 'instance-a' };
+    await service.handleStreamMessage(message);
+    assert.strictEqual(snapshotReads, 0, 'instances without local subscribers must not reload remote snapshots');
+    assert.strictEqual(updates.length, 0);
+    assert.deepStrictEqual(checks, [{ kind: 'chat', id: job.id }]);
+
+    subscribed = true;
+    await service.handleStreamMessage(message);
+    assert.ok(snapshotReads >= 1, 'instances with a local subscriber must reload the snapshot');
+    assert.deepStrictEqual(updates, [{ kind: 'chat', content: 'A' }]);
+    assert.strictEqual(checks.length, 2);
+  } finally {
+    await service.stop();
+  }
 }
 
 async function testSnapshotKeepsNullableMetricsNull() {
@@ -274,6 +335,7 @@ async function testRedisJobStatePersistsAgentResourceRequestMetadata() {
 async function testRedisJobStateRoutesRunnerCommandsAcrossInstances() {
   const redis = makeRedisJobStateFake();
   const commands = [];
+  const commandEntries = () => redis.streams.get(DEFAULT_COMMAND_STREAM_KEY) || [];
   const serviceA = createRedisJobStateService({ client: redis, instanceId: 'instance-a' });
   const serviceB = createRedisJobStateService({
     client: redis,
@@ -287,40 +349,317 @@ async function testRedisJobStateRoutesRunnerCommandsAcrossInstances() {
       throw error;
     },
   });
-  const waitForEvents = async count => {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      if (redis.events.length >= count) return;
-      await new Promise(resolve => setTimeout(resolve, 2));
+  let pending = null;
+  let failed = null;
+  try {
+    pending = serviceA.command('instance-b', 'echo', { value: 42 });
+    pending.catch(() => {});
+    await waitFor(() => commandEntries().length === 1, 'command was not published to the command stream');
+    assert.strictEqual(redis.events.length, 0, 'commands must not use the high-frequency job event stream');
+    const commandEntry = commandEntries()[0];
+    assert.strictEqual(commandEntry.payload.type, 'runner_command');
+
+    await serviceA.handleStreamMessage(commandEntry.payload, {
+      stream: DEFAULT_COMMAND_STREAM_KEY,
+      id: commandEntry.id,
+    });
+    assert.strictEqual(commandEntries().length, 1, 'non-target instances must not acknowledge commands');
+
+    await serviceB.handleStreamMessage(commandEntry.payload, {
+      stream: DEFAULT_COMMAND_STREAM_KEY,
+      id: commandEntry.id,
+    });
+    assert.strictEqual(commandEntries().length, 1, 'the target must replace its command with a result');
+    const resultEntry = commandEntries()[0];
+    assert.strictEqual(resultEntry.payload.type, 'runner_command_result');
+
+    await serviceB.handleStreamMessage(resultEntry.payload, {
+      stream: DEFAULT_COMMAND_STREAM_KEY,
+      id: resultEntry.id,
+    });
+    assert.strictEqual(commandEntries().length, 1, 'non-target instances must not acknowledge results');
+    await serviceA.handleStreamMessage(resultEntry.payload, {
+      stream: DEFAULT_COMMAND_STREAM_KEY,
+      id: resultEntry.id,
+    });
+    assert.deepStrictEqual(await pending, { value: 42 });
+    assert.deepStrictEqual(commands, [{ name: 'echo', payload: { value: 42 } }]);
+    assert.strictEqual(commandEntries().length, 0, 'processed command results must be acknowledged');
+
+    failed = serviceA.command('instance-b', 'fail', {});
+    const failedExpectation = assert.rejects(
+      failed,
+      error => error.code === 'TEST_COMMAND_FAILED' && error.statusCode === 409,
+    );
+    failed.catch(() => {});
+    await waitFor(() => commandEntries().length === 1, 'failed command was not published');
+    const failedCommand = commandEntries()[0];
+    await serviceB.handleStreamMessage(failedCommand.payload, {
+      stream: DEFAULT_COMMAND_STREAM_KEY,
+      id: failedCommand.id,
+    });
+    const failedResult = commandEntries()[0];
+    await serviceA.handleStreamMessage(failedResult.payload, {
+      stream: DEFAULT_COMMAND_STREAM_KEY,
+      id: failedResult.id,
+    });
+    await failedExpectation;
+    assert.strictEqual(commandEntries().length, 0);
+    assert.ok(redis.xdelCalls.every(call => call.stream === DEFAULT_COMMAND_STREAM_KEY));
+  } finally {
+    pending?.catch(() => {});
+    failed?.catch(() => {});
+    await serviceA.stop();
+    await serviceB.stop();
+  }
+}
+
+async function testRedisJobStateReadLoopConsumesDedicatedCommandStream() {
+  const redis = makeRedisJobStateFake();
+  const commands = [];
+  const serviceA = createRedisJobStateService({
+    client: redis,
+    reader: redis,
+    instanceId: 'instance-a',
+  });
+  const serviceB = createRedisJobStateService({
+    client: redis,
+    reader: redis,
+    instanceId: 'instance-b',
+    onCommand: async (name, payload) => {
+      commands.push({ name, payload });
+      return { value: payload.value };
+    },
+  });
+  let pending = null;
+  serviceA.start();
+  serviceB.start();
+  try {
+    await waitFor(
+      () => redis.xrevrangeCalls.length >= 4 && redis.xreadCalls.length >= 2,
+      'readers did not initialize both streams',
+    );
+    pending = serviceA.command('instance-b', 'echo', { value: 7 });
+    pending.catch(() => {});
+    assert.deepStrictEqual(
+      await withTimeout(pending, 1500, 'cross-instance command timed out'),
+      { value: 7 },
+    );
+    assert.deepStrictEqual(commands, [{ name: 'echo', payload: { value: 7 } }]);
+    await waitFor(
+      () => (redis.streams.get(DEFAULT_COMMAND_STREAM_KEY)?.length || 0) === 0,
+      'processed command stream entries were not acknowledged',
+    );
+    assert.strictEqual(redis.events.length, 0, 'command routing must not write to the job event stream');
+    assert.ok(redis.xdelCalls.length >= 2, 'both command and result entries must be acknowledged');
+    assert.ok(redis.xdelCalls.every(call => call.stream === DEFAULT_COMMAND_STREAM_KEY));
+  } finally {
+    pending?.catch(() => {});
+    await Promise.all([serviceA.stop(), serviceB.stop()]);
+  }
+}
+
+function slowJobWriter() {
+  const redis = makeRedisJobStateFake();
+  const timers = new Set();
+  let now = 0;
+  const service = createRedisJobStateService({
+    client: redis, instanceId: 'origin', publishDelayMs: 40, leaseHeartbeatMs: 500,
+    now: () => now,
+    setTimeoutImpl(callback, delay) {
+      const timer = { callback, due: now + delay };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeoutImpl(timer) { timers.delete(timer); },
+  });
+  async function advance(ms) {
+    now += ms;
+    for (const timer of [...timers]) {
+      if (timer.due <= now && timers.delete(timer)) timer.callback();
     }
-    throw new Error(`expected ${count} redis stream events`);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const job = sampleJob(Buffer.alloc(32, 5).toString('base64url'), { kind: 'agent', id: 'agentjob-stalled' });
+  const writes = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const evaluate = redis.eval.bind(redis);
+  redis.eval = async (script, count, ...args) => {
+    if (script.includes('JOB_SAVE_') && args[1] === service.keyFor(job.kind, job.id)) {
+      writes.push(JSON.parse(args[4]));
+      if (writes.length === 1) await gate;
+    }
+    return evaluate(script, count, ...args);
   };
+  return { job, redis, service, writes, timers, advance, release };
+}
 
-  const pending = serviceA.command('instance-b', 'echo', { value: 42 });
-  await waitForEvents(1);
-  await serviceB.handleStreamMessage(redis.events.at(-1));
-  await serviceA.handleStreamMessage(redis.events.at(-1));
-  assert.deepStrictEqual(await pending, { value: 42 });
-  assert.deepStrictEqual(commands, [{ name: 'echo', payload: { value: 42 } }]);
+async function testSlowRedisCoalescesProgressWithoutBlockingAnotherJob() {
+  const { job, redis, service, writes, advance, release } = slowJobWriter();
+  const remote = createRedisJobStateService({ client: redis, instanceId: 'remote' });
+  try {
+    for (let i = 1; i <= 75; i++) {
+      job.updatedAt += 60;
+      job.data.choices[0].message.content += 'x'.repeat(320);
+      assert.strictEqual(service.schedule(job), true);
+      await advance(60);
+    }
+    assert.strictEqual(writes.length, 1, 'slow Redis must not accumulate one full snapshot per update');
+    const other = sampleJob(jobOwnerScopeFromJob(job), { kind: 'agent', id: 'agentjob-next' });
+    assert.strictEqual(await service.saveNow(other), true, 'a different job must be able to claim its lease');
+    job.resourceRequest = { id: 'read-last', resourceIds: ['img_last'], createdAt: 10 };
+    service.schedule(job);
+    release();
+    await advance(40);
+    assert.strictEqual(writes.length, 2, 'only the latest pending state should follow the in-flight write');
+    const recovered = await remote.load('agent', job.id);
+    assert.strictEqual(recovered.updatedAt, job.updatedAt);
+    assert.deepStrictEqual(recovered.data, job.data);
+    assert.deepStrictEqual(recovered.resourceRequest, job.resourceRequest);
+    assert.strictEqual(jobOwnerScopeFromJob(recovered), jobOwnerScopeFromJob(job));
+    assert.strictEqual(redis.events.filter(event => event.jobId === job.id).length, 2);
+  } finally {
+    release();
+    await service.stop();
+    await remote.stop();
+  }
+}
 
-  const failed = serviceA.command('instance-b', 'fail', {});
-  await waitForEvents(3);
-  await serviceB.handleStreamMessage(redis.events.at(-1));
-  await serviceA.handleStreamMessage(redis.events.at(-1));
-  await assert.rejects(
-    failed,
-    error => error.code === 'TEST_COMMAND_FAILED' && error.statusCode === 409,
-  );
+async function testTerminalUpdatePreemptsPendingProgressAndWaitsForTheActiveWrite() {
+  for (const status of ['done', 'error']) {
+    const { job, redis, service, writes, advance, release, timers } = slowJobWriter();
+    try {
+      service.schedule(job);
+      await advance(40);
+      job.data.choices[0].message.content += 'B';
+      service.schedule(job);
+      job.status = status;
+      job.error = status === 'error' ? '已停止' : '';
+      job.data.choices[0].message.content += 'C';
+      service.schedule(job);
+      await advance(0);
+      assert.strictEqual(writes.length, 1);
+      release();
+      await advance(0);
+      assert.deepStrictEqual(writes.map(write => write.status), ['running', status]);
+      const saved = await service.load(job.kind, job.id);
+      assert.strictEqual(saved.data.choices[0].message.content, 'ABC');
+      assert.strictEqual(saved.error, job.error);
+      assert.strictEqual(redis.events.at(-1).status, status);
+      assert.ok(!redis.strings.has(service.leaseKeyFor(job.kind, job.id)));
+      assert.strictEqual(timers.size, 0, 'terminal jobs must not rearm a heartbeat');
+    } finally {
+      release();
+      await service.stop();
+    }
+  }
+}
 
-  await serviceA.stop();
-  await serviceB.stop();
+async function testRedisRemovalDiscardsPendingUpdatesAndCannotResurrectAnActiveWrite() {
+  const { job, redis, service, writes, advance, release, timers } = slowJobWriter();
+  try {
+    service.schedule(job);
+    await advance(40);
+    service.schedule(job);
+    const removal = service.remove(job.kind, job.id);
+    release();
+    assert.strictEqual(await removal, true);
+    await advance(1000);
+    assert.strictEqual(writes.length, 1);
+    assert.strictEqual(await service.load(job.kind, job.id), null);
+    assert.strictEqual(redis.events.at(-1).deleted, true);
+    assert.strictEqual(timers.size, 0);
+  } finally {
+    release();
+    await service.stop();
+  }
+}
+
+async function testRedisFlushAndHeartbeatCannotOverwriteTheLatestScheduledSnapshot() {
+  const { job, redis, service, writes, advance, release } = slowJobWriter();
+  try {
+    release();
+    assert.strictEqual(await service.saveNow(job), true);
+    const newer = sampleJob(jobOwnerScopeFromJob(job), { id: job.id, kind: job.kind, updatedAt: 3000 });
+    newer.data.choices[0].message.content = 'newest';
+    service.schedule(newer);
+    await advance(20);
+    service.schedule(newer);
+    await advance(20);
+    assert.strictEqual(writes.length, 2, 'new deltas must not keep postponing the first snapshot indefinitely');
+    await advance(500);
+    assert.strictEqual(writes.length, 3);
+    assert.strictEqual(redis.events.length, 2, 'heartbeats do not publish extra user updates');
+    assert.deepStrictEqual((await service.load(job.kind, job.id)).data, newer.data);
+
+    service.schedule(newer);
+    const latest = sampleJob(jobOwnerScopeFromJob(job), { id: job.id, kind: job.kind, updatedAt: 4000 });
+    assert.strictEqual(await service.saveNow(latest, { publish: false }), true);
+    assert.strictEqual(redis.events.length, 3, 'a silent flush must not suppress an already scheduled notification');
+    assert.strictEqual(redis.events.at(-1).updatedAt, latest.updatedAt);
+  } finally {
+    await service.stop();
+  }
+}
+
+async function testRedisFlushWaitsForItsOwnCommitAndRejectsForeignProgress() {
+  const { job, service, writes, advance, release } = slowJobWriter();
+  try {
+    const first = service.saveNow(job);
+    await advance(0);
+    job.updatedAt++;
+    service.schedule(job);
+    let settled = false;
+    const flush = service.saveNow(job).then(result => { settled = true; return result; });
+    const foreign = sampleJob(Buffer.alloc(32, 6).toString('base64url'), { kind: job.kind, id: job.id });
+    assert.strictEqual(service.schedule(foreign), false);
+    await advance(0);
+    assert.strictEqual(settled, false);
+    assert.strictEqual(writes.length, 1);
+    release();
+    assert.strictEqual(await first, true);
+    assert.strictEqual(await flush, true);
+    assert.deepStrictEqual(writes.map(write => write.updatedAt), [2000, 2001]);
+  } finally {
+    release();
+    await service.stop();
+  }
+}
+
+async function testRedisStopCancelsQueuedFlushWithoutRestartingTheWriter() {
+  const { job, service, writes, advance, release, timers } = slowJobWriter();
+  try {
+    const first = service.saveNow(job);
+    await advance(0);
+    const queued = service.saveNow(job);
+    await service.stop();
+    assert.strictEqual(await queued, false);
+    assert.strictEqual(service.schedule(job), false);
+    release();
+    await first;
+    await advance(1000);
+    assert.strictEqual(writes.length, 1);
+    assert.strictEqual(timers.size, 0);
+  } finally {
+    release();
+    await service.stop();
+  }
 }
 
 module.exports = [
+  testRedisFlushAndHeartbeatCannotOverwriteTheLatestScheduledSnapshot,
+  testRedisFlushWaitsForItsOwnCommitAndRejectsForeignProgress,
+  testRedisStopCancelsQueuedFlushWithoutRestartingTheWriter,
+  testSlowRedisCoalescesProgressWithoutBlockingAnotherJob,
+  testTerminalUpdatePreemptsPendingProgressAndWaitsForTheActiveWrite,
+  testRedisRemovalDiscardsPendingUpdatesAndCannotResurrectAnActiveWrite,
   testRedisJobStatePersistsOnlySharedPublicSnapshot,
   testRedisAgentClaimSurvivesNotificationFailureAfterLeaseCommit,
   testRedisJobStateLoadHydratesStableOwnedObject,
   testExpiredRunningLeaseBecomesTerminalInterruption,
   testRedisJobStreamDispatchIgnoresOriginAndUpdatesRemoteInstance,
+  testRedisJobStreamSkipsSnapshotLoadWithoutLocalSubscriber,
   testSnapshotKeepsNullableMetricsNull,
   testRemoteSnapshotCacheIsBounded,
   testRedisJobRemoveDeletesSnapshotAndPublishesDeletion,
@@ -329,4 +668,5 @@ module.exports = [
   testRedisJobStateAllowsOwnerToFinalizeIdempotently,
   testRedisJobStatePersistsAgentResourceRequestMetadata,
   testRedisJobStateRoutesRunnerCommandsAcrossInstances,
+  testRedisJobStateReadLoopConsumesDedicatedCommandStream,
 ];

@@ -380,7 +380,7 @@ function createWebSearchToolAdapter({
     return [{
       name: contract.AGENT_TOOL_NAMES.webSearch,
       title: '联网搜索',
-      description: '当用户需要查询最新、实时、公开新闻或外部事实时调用。把实体、时间范围、地区与限定条件合并为一个完整 query；同一任务只调用一次，不要拆成多次搜索，也不要用 MCP 的本地知识库或平台查询工具替代公共互联网搜索。',
+      description: '检索并核实公开互联网信息，返回摘要和来源。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -388,7 +388,7 @@ function createWebSearchToolAdapter({
             type: 'string',
             minLength: 1,
             maxLength: MAX_QUERY_CHARS,
-            description: '完整、具体的联网搜索问题；包含实体、时间、地区和限定条件，不要拆分为多次查询',
+            description: '将实体、时间范围、地区和限定条件合并为一个完整查询。',
           },
         },
         required: ['query'],

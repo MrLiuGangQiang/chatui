@@ -6,7 +6,8 @@ const contract = require('../../shared/agent-contract');
 const agentWorkflow = require('../../client/app/agent-workflow');
 const messageRecords = require('../../client/app/message-records');
 const { prepareAgentRequestForModel } = require('../../server/services/agent/document-text.service');
-const { buildAgentInput } = require('../../server/services/agent/responses-driver.service');
+const { AGENT_SYSTEM_PROMPT, buildAgentInput, buildTurnTools } = require('../../server/services/agent/responses-driver.service');
+const { createResourceToolAdapter } = require('../../server/services/agent/tools/resource.tool');
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const TERMINAL_DATA_URL = 'data:image/png;base64,iVBORw0KGgoVEVSTUlOQUw=';
@@ -312,8 +313,8 @@ async function testContextRecallAndSummaryKeepHistoricalFileAnchored() {
   );
   const input = buildAgentInput(serverRequest);
   const systemText = String(input[0]?.content || '');
-  const agentRuleIndex = systemText.indexOf('你是 ChatUI 的轻量任务编排内核');
-  const summaryIndex = systemText.indexOf('[较早历史结构化摘要]');
+  const agentRuleIndex = systemText.indexOf(AGENT_SYSTEM_PROMPT);
+  const summaryIndex = systemText.indexOf('<history_summary>\n[较早历史结构化摘要]');
   assert.ok(agentRuleIndex >= 0 && summaryIndex > agentRuleIndex,
     'runtime priority rules must precede the older-history summary');
   const current = input.at(-1);
@@ -687,7 +688,9 @@ async function testGeneratedImageFollowUpKeepsCanonicalAssistantTextAndHistoryMa
   assert.ok(!JSON.stringify(prepared.request).includes(TERMINAL_DATA_URL),
     'the lazy follow-up request must remain metadata-only until resource_read');
 
-  const intentInput = buildAgentInput(await prepareAgentRequestForModel(prepared.request));
+  const request = await prepareAgentRequestForModel(prepared.request);
+  const turnTools = buildTurnTools(createResourceToolAdapter({ resources: request.resources }).listTools());
+  const intentInput = buildAgentInput(request, { turnTools });
   const intentUsers = intentInput.filter(message => message.role === 'user');
   const generationUserText = JSON.stringify(intentUsers[1].content);
   const currentUserText = JSON.stringify(intentUsers.at(-1).content);

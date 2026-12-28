@@ -806,6 +806,21 @@ function makeImageJobRunner(captured) {
   };
 }
 
+function testImageToolsKeepBatchArgumentsInTheSchemaAndActionsInTheDescription() {
+  const descriptors = createImageToolAdapter({ request: makeRequest() }).listTools();
+  assert.deepStrictEqual(descriptors.map(item => item.name), ['image_generate', 'image_edit']);
+  for (const { description, inputSchema } of descriptors) {
+    assert.ok(description.length <= 200, 'avoid repeating the batch contract in each image tool description');
+    assert.ok(!description.includes('task_count') && !description.includes('image_only'));
+    const { count, task_count, image_only, prompts } = inputSchema.properties;
+    assert.match(count.description, /并发.*不得超过剩余额度/);
+    assert.ok(count.description.includes(`默认 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}`));
+    assert.match(task_count.description, /总数.*未指定.*count.*超限/);
+    assert.match(image_only.description, /纯图.*true.*超限.*false/);
+    assert.match(prompts.description, /数组长度必须等于 count.*跨批.*不能重复.*序号/);
+  }
+}
+
 async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls() {
   const captured = [];
   const resources = [];
@@ -834,18 +849,9 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
   assert.ok(editDescriptor.description.includes('仅当最后一条用户消息明确要求编辑图片时调用'));
   assert.ok(editDescriptor.description.includes('不得因历史消息或历史图片而调用'));
   for (const descriptor of [generateDescriptor, editDescriptor]) {
-    assert.ok(descriptor.description.includes('1-4'), 'image tool descriptions must state the per-call quantity range');
-    assert.ok(descriptor.description.includes('16'), 'image tool descriptions must state the per-task image limit');
-    assert.ok(descriptor.description.includes('prompts'), 'image tool descriptions must require per-image task descriptions');
-    assert.ok(descriptor.description.includes('不能重复'), 'image tool descriptions must forbid repeated concurrent prompts');
-    assert.ok(descriptor.description.includes(`如果用户要求的数量超过 ${contract.AGENT_IMAGE_TASK_MAX} 张`),
-      'image tool descriptions must make the over-limit rule explicit before the first call');
-    assert.ok(descriptor.description.includes(`必须告知“单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张”`));
-    assert.ok(descriptor.description.includes('不得在过程说明、计划或最终回答中承诺或描述超过'));
-    assert.ok(descriptor.description.includes('过程说明中的数量与批次必须与实际调用一致'));
-    assert.ok(descriptor.inputSchema.properties.count.description.includes('不得超过剩余额度'));
+    assert.strictEqual(descriptor.inputSchema.properties.count.minimum, 1);
+    assert.strictEqual(descriptor.inputSchema.properties.task_count.minimum, 1);
     assert.strictEqual(descriptor.inputSchema.properties.count.maximum, contract.AGENT_IMAGE_PER_CALL_MAX);
-    assert.ok(descriptor.description.includes('task_count'), 'image tool descriptions must identify the task total field');
     assert.strictEqual(descriptor.inputSchema.properties.task_count.maximum, contract.AGENT_IMAGE_TASK_MAX);
     assert.ok(descriptor.inputSchema.required.includes('task_count'),
       'image tool schemas must request the task total so the waiting panel can show it immediately');
@@ -922,8 +928,8 @@ function testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests() 
     }
     assert.throws(() => validateImageRunArgs({ ...args, image_only: 'true' }, mode),
       error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
-    assert.match(descriptor.description, /不要拆成多次 count=1 的串行调用/);
-    assert.match(descriptor.description, /不能重复/);
+    assert.match(descriptor.inputSchema.properties.count.description, /多张或多版本尽量合为一批/);
+    assert.match(descriptor.inputSchema.properties.prompts.description, /不能重复/);
     assert.match(descriptor.inputSchema.properties.count.description, /并发/);
     assert.match(descriptor.inputSchema.properties.prompts.description, /数组长度必须等于 count/);
   }
@@ -2117,6 +2123,7 @@ module.exports = [
   testMcpReconcilesRemovedToolsAfterReadyCatalogRefresh,
   testMcpFailsClosedWhenSelectedServerRemainsUnavailable,
   testMcpFailsClosedWhenAllSelectedToolsWereRemoved,
+  testImageToolsKeepBatchArgumentsInTheSchemaAndActionsInTheDescription,
   testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls,
   testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCredentials,
   testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem,

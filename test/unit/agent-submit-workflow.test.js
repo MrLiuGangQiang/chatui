@@ -3,6 +3,7 @@
 const assert = require('assert');
 const jobWorkflow = require('../../client/app/job-workflow');
 const submitWorkflow = require('../../client/app/submit-workflow');
+const { createSessionDisplayWorkflow } = require('../../client/app/session-display');
 require('../../client/app/app-context');
 require('../../client/features/messages/quote-preview');
 const taskState = require('../../client/core/task-state');
@@ -384,6 +385,47 @@ async function testAgentFailureFailsClosed() {
   }
 }
 
+async function testHiddenTerminalFailureCannotBeRestoredFromThePendingDisplay() {
+  const failure = jobWorkflow.makeTerminalJobError('模型服务响应超时，请稍后重试或检查 Endpoint。');
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      async runAgent(options) {
+        options.onDurableHandoff();
+        fixture.state.pageUnloading = true;
+        throw failure;
+      },
+    },
+  });
+  const { state, session, storage, deps, captured, events } = fixture;
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const display = createSessionDisplayWorkflow({
+      getState: () => state,
+      getActiveSession: () => session,
+      deriveSessionTitle: () => session.title,
+      localStorage: storage,
+    });
+    deps.showRunError = (id, error, item) => {
+      captured.errors.push(error);
+      display.updateSessionDisplayItem(id, item, 'error', error.message, { pending: false });
+    };
+    await submitWorkflow.createSubmitWorkflow(deps).onSubmit({ preventDefault() {} });
+    state.pageUnloading = false;
+    assert.strictEqual(jobWorkflow.loadDisplayAgentJob(session.id, state), null,
+      'returning to the page must not query a job already disposed after a terminal failure');
+    assert.deepStrictEqual(captured.errors, [failure]);
+    assert.strictEqual(events.at(-1).type, taskState.TASK_EVENTS.JOB_FAILED);
+    assert.strictEqual(captured.liveItem.pending, '');
+    assert.strictEqual(captured.liveItem.jobId, '');
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
 async function testAgentFailureBeforeHandoffCommitsTaskFailure() {
   const failure = new Error('无法保存任务恢复状态，请清理浏览器存储空间后重试');
   const fixture = createSubmitFixture({
@@ -646,6 +688,7 @@ module.exports = [
   testExplicitQuoteRefreshKeepsVisiblePreview,
   testEditResendPassesReplacementIndexToAgent,
   testAgentFailureFailsClosed,
+  testHiddenTerminalFailureCannotBeRestoredFromThePendingDisplay,
   testAgentFailureBeforeHandoffCommitsTaskFailure,
   testAgentSubmissionCancelledBeforeHandoffDoesNotCreateJob,
   testMissingAgentWorkflowFailsClosedWithoutLegacyFallback,

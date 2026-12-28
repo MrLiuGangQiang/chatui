@@ -1,6 +1,6 @@
 'use strict';
 
-const { Agent, ProxyAgent } = require('undici');
+const { Agent, ProxyAgent, getGlobalDispatcher } = require('undici');
 const { safeLog } = require('../logging/safe-log');
 const { assertResolvedUpstreamUrl, createPublicLookup, privateUpstreamAllowed } = require('../security/url-policy');
 
@@ -63,7 +63,9 @@ async function fetchWithValidatedRedirects(url, options = {}, {
   crossOriginRedirect = 'reject',
   assertUrlImpl = assertResolvedUpstreamUrl,
   dispatcherFor = upstreamDispatcher,
+  idleTimeoutMs,
 } = {}) {
+  const timeoutMs = Number(idleTimeoutMs);
   const initialUrl = new URL(String(url));
   let currentUrl = initialUrl;
   for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
@@ -92,7 +94,18 @@ async function fetchWithValidatedRedirects(url, options = {}, {
       headers: crossOrigin ? safeCrossOriginHeaders(options.headers) : options.headers,
     };
     const dispatcher = typeof dispatcherFor === 'function' ? dispatcherFor({ allowPrivate }) : null;
-    if (dispatcher) requestOptions.dispatcher = dispatcher;
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      // Fetch does not forward timeout options. Apply the managed idle budget at
+      // dispatch so Undici's five-minute defaults cannot end the request first.
+      const transport = dispatcher || requestOptions.dispatcher || getGlobalDispatcher();
+      requestOptions.dispatcher = {
+        dispatch(request, handler) {
+          return transport.dispatch({ ...request, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }, handler);
+        },
+      };
+    } else if (dispatcher) {
+      requestOptions.dispatcher = dispatcher;
+    }
     const response = await fetchImpl(currentUrl, requestOptions);
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');

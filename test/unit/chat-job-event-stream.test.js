@@ -385,6 +385,21 @@ async function testHiddenAgentStreamFailureResumesPollingWhenPageReturns() {
   }
 }
 
+async function testLateAgentPollCannotReplaceTerminalStreamFailure() {
+  const { FakeEventSource, instances } = fakeEventSource();
+  const statuses = [];
+  let finishPoll;
+  const waiting = jobWorkflow.waitJobEvent('/api/agent-jobs/agentjob-late/events', job => statuses.push(job.status), {
+    EventSource: FakeEventSource,
+    pollJob: () => new Promise(resolve => { finishPoll = resolve; }),
+  });
+  instances[0].emit('update', { status: 'error', error: { message: '模型服务响应超时' } });
+  await assert.rejects(waiting, { terminalJob: true, message: '模型服务响应超时' });
+  finishPoll({ status: 'running' });
+  await nextTurn();
+  assert.deepStrictEqual(statuses, ['error'], 'a stale poll must not restore a disposed job to running');
+}
+
 module.exports = [
   testDifferentSessionsUseDedicatedEventSources,
   testSameSessionJobReusesOneEventSource,
@@ -399,4 +414,5 @@ module.exports = [
   testDefaultChatJobPollingUsesServiceGet,
   testAgentRunningArtifactSnapshotUsesUpdateEventBranch,
   testHiddenAgentStreamFailureResumesPollingWhenPageReturns,
+  testLateAgentPollCannotReplaceTerminalStreamFailure,
 ];

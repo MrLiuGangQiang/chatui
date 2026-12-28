@@ -303,7 +303,10 @@ function createUpstreamFetch(url, { method, headers, body, job, upstreamTimeoutM
   idleTimeout.touch();
   const request = summarizeUpstreamRequest(url, { method, body, job });
   const upstreamHeaders = withChatuiUserAgent(headers);
-  const response = fetchWithValidatedRedirects(url, { method, headers: upstreamHeaders, body, signal: controller.signal }, { crossOriginRedirect })
+  const response = fetchWithValidatedRedirects(url, { method, headers: upstreamHeaders, body, signal: controller.signal }, {
+    crossOriginRedirect,
+    idleTimeoutMs: upstreamTimeoutMs,
+  })
     .catch(err => {
       safeLog('[upstream-request] failed', { ...request, ...readUpstreamErrorDetails(err) }, { always: true });
       throw err;

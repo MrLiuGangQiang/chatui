@@ -594,29 +594,37 @@ function createImageToolAdapter({
 
   function listTools() {
     const tools = [];
-    const imageOnly = {
-      type: 'boolean',
-      description: '本任务只需图片，交付 task_count 张即可结束时每批均填 true。还需文字、超限说明、其他操作或不确定时填 false。',
+    const batchProperties = {
+      prompts: {
+        type: 'array',
+        minItems: 1,
+        maxItems: MAX_IMAGE_COUNT,
+        items: { type: 'string', minLength: 1, maxLength: MAX_TASK_PROMPT_CHARS },
+        description: '逐图说明，数组长度必须等于 count。各项的主体、场景、视角、风格或修改内容须有实质差异，跨批次也不能重复或只改序号。',
+      },
+      count: {
+        type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT,
+        description: `本批并发张数，默认 ${DEFAULT_IMAGE_COUNT}；多张或多版本尽量合为一批，不得超过剩余额度。`,
+      },
+      task_count: {
+        type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS,
+        description: `本轮请求总数，各批一致。未指定时填 count，超限填 ${MAX_IMAGE_ARTIFACTS}。`,
+      },
+      image_only: {
+        type: 'boolean',
+        description: '纯图交齐即结束时每批填 true；还需文字、超限提示、后续操作或不确定时填 false。',
+      },
     };
     if (modeAllows('generate')) {
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageGenerate,
         title: '生成图片',
-        description: `仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。根据文本提示生成 1-${MAX_IMAGE_COUNT} 张图片。count 表示本次并发执行的独立图片任务数量；多张时必须在 prompts 中提供长度等于 count 的逐图任务说明（每项写清该张不同的主体、品种、场景、视角或风格，内容不能重复，也不能只改序号），严禁把同一个 prompt 并发重复 count 次；首次调用前先为 task_count 张规划互不重复的清单，跨批次也不得复用同一项。每次调用都必须按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的图片总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。用户没有明确指定尺寸/质量/格式时不要猜测，直接省略对应参数。图片结果会立即返回页面展示，服务端不保留图片；不要在同一次运行中再次编辑刚生成的图片。`,
+        description: '仅当最后一条用户消息明确要求生成图片时调用；不得因历史消息或历史图片而调用。结果直接展示，不可在同一次运行中再次编辑刚生成的图片。',
         inputSchema: {
           type: 'object',
           properties: {
-            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '单张图片共享的整体画风或基础约束；不要在这里写总数量、生成多张或某一张的具体主体，每张独立内容必须分别写进 prompts' },
-            prompts: {
-              type: 'array',
-              minItems: 1,
-              maxItems: MAX_IMAGE_COUNT,
-              items: { type: 'string', minLength: 1, maxLength: MAX_TASK_PROMPT_CHARS },
-              description: `逐图独立任务说明，数组长度必须等于 count；每项都要写清该张不同的主体、品种、场景、视角或风格，不能重复或只改序号。count>1 时绝不能只传同一个 prompt；跨批次也不得复用已执行过的任务说明`,
-            },
-            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次并发执行的独立图片任务数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；每个并发任务必须对应 prompts 中的一项独立任务；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
-            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
-            image_only: imageOnly,
+            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '共用画风和约束，不写数量；逐图内容填 prompts。' },
+            ...batchProperties,
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选尺寸，省略则使用配置默认值' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },
@@ -640,25 +648,16 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageEdit,
         title: '编辑图片',
-        description: `仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。只能编辑 PNG、JPEG、WebP、GIF 格式；资源清单中出现 BMP、SVG、AVIF、HEIC 或 HEIF 时只能查看，不得调用 image_edit，应直接说明需要转换为上述可编辑格式后重新上传。target_image_id 必须是当前运行资源清单中的图片资源 ID（由前端在本轮重新上传）；参考图、风格图和蒙版也只能使用清单中的 ID。每次调用生成 1-${MAX_IMAGE_COUNT} 张独立变体。count 表示本次并发执行的独立改图任务数量；多张时必须在 prompts 中提供长度等于 count 的逐图修改任务（每项写清该张不同的修改方向、场景、视角或风格，内容不能重复，也不能只改序号），严禁把同一个 prompt 并发重复 count 次；首次调用前先为 task_count 张规划互不重复的清单，跨批次也不得复用同一项。按用户要求用 count 明确本次数量（用户未指定时填 ${DEFAULT_IMAGE_COUNT} 张；用户明确或隐含要求多张、多版本时，应在一次调用中把 count 设为不超过剩余额度的并发批次数量，最多 ${MAX_IMAGE_COUNT} 张，不要拆成多次 count=1 的串行调用），同时必须提供 task_count 表示本轮用户要求的总数（1-${MAX_IMAGE_ARTIFACTS}，达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count）；单个 Agent 任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张，从首次调用前就按已生成 0 张开始计算，整体规划与每次调用都不得超过剩余额度。如果用户要求的数量超过 ${MAX_IMAGE_ARTIFACTS} 张，必须告知“单条消息最多生成 ${MAX_IMAGE_ARTIFACTS} 张”，只按上限规划，不得在过程说明、计划或最终回答中承诺或描述超过 ${MAX_IMAGE_ARTIFACTS} 张的总量。过程说明中的数量与批次必须与实际调用一致。同一轮的多张或多版本请求应优先在一次调用中并发执行；超过 ${MAX_IMAGE_COUNT} 张时按每批最多 ${MAX_IMAGE_COUNT} 张分批并发执行。`,
+        description: '仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。目标、参考、风格图和蒙版只用清单中的 ID，自动读取原图。仅支持 PNG、JPEG、WebP、GIF；其他格式请用户转换后重新上传。',
         inputSchema: {
           type: 'object',
           properties: {
-            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '单张改图共享的基准约束；不要在这里写总数量、生成多张或某一张的具体修改，每张不同的修改方向或风格必须分别写进 prompts' },
-            prompts: {
-              type: 'array',
-              minItems: 1,
-              maxItems: MAX_IMAGE_COUNT,
-              items: { type: 'string', minLength: 1, maxLength: MAX_TASK_PROMPT_CHARS },
-              description: `逐图独立改图任务说明，数组长度必须等于 count；每项都要写清该张不同的修改方向、场景、视角或风格，不能重复或只改序号。count>1 时绝不能只传同一个 prompt；跨批次也不得复用已执行过的任务说明`,
-            },
+            prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '共用修改要求和保留项，不写数量；逐图改动填 prompts。' },
+            ...batchProperties,
             target_image_id: { type: 'string', minLength: 1, maxLength: 128, description: '要修改的目标图片资源 ID' },
             reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '内容参考图片资源 ID，可省略' },
             style_reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '风格参考图片资源 ID，可省略' },
             mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略' },
-            count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_COUNT, description: `本次并发执行的独立改图任务数量，1-${MAX_IMAGE_COUNT}，用户未指定且未要求多张/多版本时填 ${DEFAULT_IMAGE_COUNT}；识别为多张或多版本请求时应填本轮可并发的批次数量（最多 ${MAX_IMAGE_COUNT}），不要拆成多次 count=1 串行调用；每个并发任务必须对应 prompts 中的一项独立任务；不得超过剩余额度（单任务累计最多 ${MAX_IMAGE_ARTIFACTS} 张）` },
-            task_count: { type: 'integer', minimum: 1, maximum: MAX_IMAGE_ARTIFACTS, description: `本轮用户要求的图片总数，1-${MAX_IMAGE_ARTIFACTS}；达到或超过 ${MAX_IMAGE_ARTIFACTS} 张时填 ${MAX_IMAGE_ARTIFACTS}，未指定时填本次 count。用于等待面板立即显示目标进度并规划本轮并发批次` },
-            image_only: imageOnly,
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选输出尺寸' },
             quality: { type: 'string', enum: capabilityRegistry.IMAGE_QUALITIES, description: '可选质量' },
             background: { type: 'string', enum: capabilityRegistry.IMAGE_BACKGROUNDS, description: '可选背景' },

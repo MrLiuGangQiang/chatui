@@ -101,6 +101,10 @@ function createApp({ principalSecretFile = '' } = {}) {
     onUpdate: (kind, job) => applyRemoteJobUpdate(kind, job),
     onDelete: (kind, id) => closeJobSubscribersForId(jobSubscribers, id),
     onCommand: (name, payload) => handleRunnerCommand(name, payload),
+    hasLocalSubscriber: (_kind, id) => {
+      const subscribers = jobSubscribers.get(String(id));
+      return !!(subscribers && subscribers.size);
+    },
   });
   const syncJob = (job, { flush = false } = {}) => {
     if (!job?.kind) return false;

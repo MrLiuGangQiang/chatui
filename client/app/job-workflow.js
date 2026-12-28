@@ -180,7 +180,18 @@
     return false;
   }
 
+  function isAbortLikeError(error) {
+    if (error?.terminalJob === true) return false;
+    if (error?.name === 'AbortError') return true;
+    const message = String(error?.message || error || '').toLowerCase();
+    return ['已停止', 'failed to fetch', 'fetch failed', 'networkerror', 'load failed',
+      'the network connection was lost', 'cancelled', 'canceled', '任务事件连接中断']
+      .some(fragment => message.includes(fragment));
+  }
+
   function shouldPreservePendingSubmitOnError(err, state = {}, run = {}) {
+    // A hidden page can still receive a terminal result. Its job is no longer resumable.
+    if (err?.terminalJob === true) return false;
     return !!state.pageUnloading || err?.preservePendingSubmit === true || (err?.name === 'AbortError' && !run.stopped);
   }
 
@@ -442,6 +453,7 @@
         }
       };
       const handleUpdate = (rawEvent, fromStream = false) => {
+        if (done) return;
         const event = normalizeCompactUpdate(rawEvent);
         if (!event || typeof event !== 'object' || !Object.keys(event).length) return;
         if (fromStream) {
@@ -545,7 +557,7 @@
     });
   }
 
-  const api = Object.freeze({ PENDING_SUBMIT_VERSION, readJsonStorage, saveJob, loadJob, clearJob, loadDisplayChatJob, loadLatestChatJob, loadDisplayAgentJob, loadLatestAgentJob, hasRecoverablePendingChatJob, pendingSubmitKey, makeSubmissionId, pendingSubmitDisplayId, normalizePendingSubmit, pendingSubmitHasRecoverableInput, findPendingSubmissionMessage, isPendingSubmissionCommitted, loadPendingSubmit, savePendingSubmit, mergePendingSubmit, clearPendingSubmit, isRecoverableJobSnapshot, isRecoverableAgentJobSnapshot, findPendingSubmitHandoffJob, shouldReplayAgentPendingSubmit, shouldPreservePendingSubmitOnError, makeTerminalJobError, waitJobEvent });
+  const api = Object.freeze({ PENDING_SUBMIT_VERSION, readJsonStorage, saveJob, loadJob, clearJob, loadDisplayChatJob, loadLatestChatJob, loadDisplayAgentJob, loadLatestAgentJob, hasRecoverablePendingChatJob, pendingSubmitKey, makeSubmissionId, pendingSubmitDisplayId, normalizePendingSubmit, pendingSubmitHasRecoverableInput, findPendingSubmissionMessage, isPendingSubmissionCommitted, loadPendingSubmit, savePendingSubmit, mergePendingSubmit, clearPendingSubmit, isRecoverableJobSnapshot, isRecoverableAgentJobSnapshot, findPendingSubmitHandoffJob, shouldReplayAgentPendingSubmit, isAbortLikeError, shouldPreservePendingSubmitOnError, makeTerminalJobError, waitJobEvent });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.ChatUIAppJobWorkflow = api;
   if (root?.window) root.window.ChatUIAppJobWorkflow = api;

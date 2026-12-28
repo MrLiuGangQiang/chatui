@@ -89,7 +89,8 @@ async function testCanonicalImageDispatchSendsOnlyTargetAndMaskBindings() {
   const savedJobs = [];
   const dispatches = [];
   const stopAfterDispatch = new Error('stop after dispatch capture');
-  let handoffs = 0;
+  const steps = [];
+  let uploadProgress;
   const state = {
     activeSessionId: 'session-mask',
     sessions: [{ id: 'session-mask', messages: [] }],
@@ -127,10 +128,12 @@ async function testCanonicalImageDispatchSendsOnlyTargetAndMaskBindings() {
     normalizeImageContextForStorage: contextApi.normalizeImageContextForStorage,
     restoreImageAttachmentsFromContext: contextApi.restoreImageAttachmentsFromContext,
     makeImageItemId: (reference, index) => `img_${reference}_${index}`,
-    makeClientImageJobId: () => 'imgjob-mask',
+    makeClientImageJobId: () => assert.fail('the edit already has a preallocated job id'),
     shouldSuppressRunUi: () => false,
     pendingFeedbackHtml: text => text,
-    updateLiveDisplay() {},
+    updateLiveDisplay(_sessionId, item, _role, _content, options) {
+      item.rawText = options.rawText;
+    },
     shouldFollowScroll: () => false,
     setInterval: () => 1,
     clearInterval() {},
@@ -148,12 +151,25 @@ async function testCanonicalImageDispatchSendsOnlyTargetAndMaskBindings() {
       routeReferenceId: item.routeReferenceId,
     })),
     saveImageJob: (sessionId, job) => {
+      steps.push('save:' + job.id);
       savedJobs.push({ sessionId, job: structuredClone(job) });
       return job;
     },
     clearImageJob() {},
     startImageGenerationJob: async (payload, config, jobId, options) => {
+      steps.push('start:' + jobId);
       dispatches.push({ payload, config, jobId, options: structuredClone({ ...options, signal: null, onUploadProgress: null }) });
+      assert.match(liveItem.rawText, /正在准备图片修改任务/);
+      uploadProgress = options.onUploadProgress;
+      uploadProgress(40);
+      assert.match(liveItem.rawText, /正在上传图片 40%/);
+      return { id: 'imgjob-accepted', createdAt: 123 };
+    },
+    waitImageGenerationJob: async jobId => {
+      steps.push('wait:' + jobId);
+      assert.match(liveItem.rawText, /正在修改图片/);
+      uploadProgress(100);
+      assert.match(liveItem.rawText, /正在修改图片/, 'late upload events must not overwrite the accepted job status');
       throw stopAfterDispatch;
     },
   });
@@ -171,7 +187,7 @@ async function testCanonicalImageDispatchSendsOnlyTargetAndMaskBindings() {
       sessionId: 'session-mask',
       clientJobId: 'imgjob-mask',
       submissionId: 'submit-mask',
-      onDurableHandoff: () => { handoffs += 1; },
+      onDurableHandoff: () => steps.push('handoff'),
     }),
     error => error === stopAfterDispatch,
   );
@@ -180,7 +196,12 @@ async function testCanonicalImageDispatchSendsOnlyTargetAndMaskBindings() {
   assert.deepStrictEqual(dispatches[0].options.files.map(item => item.data), ['payload:target-1']);
   assert.deepStrictEqual(dispatches[0].options.masks.map(item => item.data), ['payload:mask-1']);
   assert.ok(!JSON.stringify(dispatches[0]).includes('unselected-1'), 'an attachment outside the route contract must never reach the formal image request');
-  assert.strictEqual(handoffs, 1);
+  assert.deepStrictEqual(steps, ['save:imgjob-mask', 'handoff', 'start:imgjob-mask', 'save:imgjob-accepted', 'wait:imgjob-accepted']);
+  assert.strictEqual(state.followingImageJobs.size, 0);
+  assert.strictEqual(savedJobs[1].job.startedAt, 123);
+  assert.match(savedJobs[1].job.liveItemRawText, /正在修改图片/);
+  assert.deepStrictEqual(savedJobs[1].job.imageContext, savedJobs[0].job.imageContext);
+  assert.strictEqual(dispatches[0].options.mode, 'edit_image');
   assert.strictEqual(dispatches[0].payload.prompt, 'replace the sky', 'edit_image must preserve the explicit edit prompt without a global style suffix');
   assert.strictEqual(savedJobs[0].job.imageContext.masks.length, 1, 'the pre-handoff durable snapshot must retain the mask');
   assert.strictEqual(savedJobs[0].job.imageContext.masks[0].routeRole, 'mask');

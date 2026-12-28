@@ -34,13 +34,10 @@
       sessionId,
       config,
       promptFallback = '',
-      editInstruction = '',
       routePrompt = '',
-      originalPrompt = '',
       resolvedGoal = '',
       taskState = null,
       childJobId = '',
-      submissionId = '',
     } = {}) {
       if (typeof requireCanonicalImageExecution !== 'function') {
         throw new TypeError('image execution policy is unavailable');
@@ -103,36 +100,22 @@
         output_format: payload.output_format || 'auto',
       });
 
+      const contextFields = {
+        prompt,
+        routePrompt: routePrompt || promptFallback || prompt,
+        resolvedGoal: resolvedGoal || routePrompt || promptFallback || prompt,
+        mode: productMode,
+        target: executionTarget,
+        usePreviousImage: usesPriorInput,
+        selectedReferenceId,
+        selectedIndexes,
+        selectedImageIds,
+        attachments: persistedInputs,
+        masks: persistedMasks,
+      };
       const imageContext = typeof imagesService.createImageContext === 'function'
-        ? imagesService.createImageContext({
-            prompt,
-            routePrompt: routePrompt || promptFallback || prompt,
-            resolvedGoal: resolvedGoal || routePrompt || promptFallback || prompt,
-            taskState,
-            mode: productMode,
-            target: executionTarget,
-            usePreviousImage: usesPriorInput,
-            selectedReferenceId,
-            selectedIndexes,
-            selectedImageIds,
-            attachments: persistedInputs,
-            masks: persistedMasks,
-            makeImageItemId,
-          })
-        : {
-            prompt,
-            routePrompt: routePrompt || promptFallback || prompt,
-            resolvedGoal: resolvedGoal || routePrompt || promptFallback || prompt,
-            ...(taskState ? { taskState } : {}),
-            mode: productMode,
-            target: executionTarget,
-            usePreviousImage: usesPriorInput,
-            selectedReferenceId,
-            selectedIndexes,
-            selectedImageIds,
-            attachments: persistedInputs,
-            masks: persistedMasks,
-          };
+        ? imagesService.createImageContext({ ...contextFields, taskState, makeImageItemId })
+        : { ...contextFields, ...(taskState ? { taskState } : {}) };
 
       let files = [];
       let maskFiles = [];
@@ -161,22 +144,14 @@
           error.statusCode = 400;
           throw error;
         }
-        dispatchContract.assertPayloadMatchesDispatchContract(materializedContract, {
-          payload,
-          mode: 'edit_image',
-          files,
-          masks: maskFiles,
-          bindingEvidence,
-        });
-      } else {
-        dispatchContract.assertPayloadMatchesDispatchContract(materializedContract, {
-          payload,
-          mode: 'image',
-          files: [],
-          masks: [],
-          bindingEvidence,
-        });
       }
+      dispatchContract.assertPayloadMatchesDispatchContract(materializedContract, {
+        payload,
+        mode: productMode,
+        files,
+        masks: maskFiles,
+        bindingEvidence,
+      });
 
       const jobId = String(childJobId || (typeof makeClientImageJobId === 'function' ? makeClientImageJobId() : '') || '').trim();
       return {

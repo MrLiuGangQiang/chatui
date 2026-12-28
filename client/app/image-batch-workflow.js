@@ -2,27 +2,16 @@
 
 (function initChatUIImageBatchWorkflow(root) {
   const moduleRegistry = root?.[Symbol.for('chatui.module-registry.v1')];
-  const dispatchContract = moduleRegistry?.get('dispatchContract')
-    || root?.ChatUIDispatchContract
-    || (typeof require === 'function' ? require('../../shared/dispatch-contract') : {});
-  const imageExecutionModule = moduleRegistry?.get('imageExecution')
-    || root?.ChatUICoreImageExecution
-    || (typeof require === 'function' ? require('../core/image-execution') : {});
   const submitHelpers = root?.ChatUISubmitWorkflowHelpers
     || (typeof require === 'function' ? require('./submit-workflow.helpers') : {});
   const storageCore = root?.ChatUICoreStorage
     || (typeof require === 'function' ? require('../core/storage') : {});
   const jobsService = root?.ChatUIServices?.jobs
     || (typeof require === 'function' ? require('../services/job-service') : {});
-  const imagesService = root?.ChatUIServices?.images
-    || (typeof require === 'function' ? require('../services/image-generation-service') : {});
   const jobWorkflow = root?.ChatUIAppJobWorkflow
     || (typeof require === 'function' ? require('./job-workflow') : {});
   const imageTaskPreparation = moduleRegistry?.get('imageTaskPreparation')
     || (typeof require === 'function' ? require('./image-task-preparation') : {});
-  const { requireCanonicalImageExecution } = imageExecutionModule.createImageExecutionPolicy?.({ dispatchContract }) || {};
-  const buildImageRoleGuide = imageExecutionModule.buildImageRoleGuide || (() => '');
-  const buildImageRoleMap = imageExecutionModule.buildImageRoleMap || (() => []);
 
   const BATCH_STATUS_TEXT = Object.freeze({
     preparing: '\u6b63\u5728\u51c6\u5907\u56fe\u7247\u4efb\u52a1',
@@ -52,19 +41,13 @@
       ensureActiveRun,
       addActiveRunJob,
       setActiveOutputForSession,
-      shouldSuppressRunUi,
       pendingFeedbackHtml,
       renderImageBatchResult,
       patchImageBatchDisplayNode,
-      renderImageResultContext,
       updateSessionDisplayItem,
       persistSessionDisplay,
       findMessageNodeByDisplayItem,
-      updateMessage,
       moveImageActionsToMessageActions,
-      setImageContext,
-      clearPendingFeedback,
-      clearReasoning,
       normalizeImageContextForStorage,
       mergeImageResultContexts,
       imageResultToHtml,
@@ -73,12 +56,7 @@
       saveSessionMessages,
       cloneMessageList,
       playDoneSound,
-      getEffectiveImageStylePrompt,
-      buildImagePromptWithStylePrompt,
       persistImageAttachmentRefs: persistImageAttachmentRefsDep,
-      imageFilesToJobPayload,
-      restoreImageAttachmentsFromContext,
-      makeImageItemId,
       makeClientImageJobId,
       startImageBatchJob,
       getImageBatchJob,
@@ -89,9 +67,6 @@
       || root?.persistImageAttachmentRefs
       || root?.ChatUIAppImageContextWorkflow?.persistImageAttachmentRefs;
     const taskPreparation = imageTaskPreparation.createImageTaskPreparation?.({
-      imageExecutionPolicy: { requireCanonicalImageExecution },
-      buildImageRoleGuide,
-      buildImageRoleMap,
       ...deps,
       persistImageAttachmentRefs,
     });
@@ -104,36 +79,20 @@
       return typeof pendingFeedbackHtml === 'function' ? pendingFeedbackHtml(text) : text;
     }
 
-    function renderBatchCard(aggregate, complete = false) {
-      return typeof renderImageBatchResult === 'function'
-        ? renderImageBatchResult(aggregate.imageContext || {}, {
-            total: Number(aggregate.total || 0),
-            childContexts: Array.isArray(aggregate.childImageContexts) ? aggregate.childImageContexts : [],
-            slotStatuses: Array.isArray(aggregate.statuses) ? aggregate.statuses : [],
-            slotSizes: Array.isArray(aggregate.slotSizes) ? aggregate.slotSizes : [],
-            slotSize: aggregate.slotSize || 'auto',
-            statusHtml: renderBatchStatus(aggregate),
-            complete,
-          })
-        : renderBatchStatus(aggregate);
-    }
-
-    function patchBatchCard(node, aggregate, complete = false) {
-      if (typeof patchImageBatchDisplayNode !== 'function') return false;
-      return patchImageBatchDisplayNode(node, {
-        total: Number(aggregate.total || 0),
-        childContexts: Array.isArray(aggregate.childImageContexts) ? aggregate.childImageContexts : [],
-        imageContext: aggregate.imageContext || {},
-        slotStatuses: Array.isArray(aggregate.statuses) ? aggregate.statuses : [],
-        slotSizes: Array.isArray(aggregate.slotSizes) ? aggregate.slotSizes : [],
-        slotSize: aggregate.slotSize || 'auto',
+    function refreshBatchDisplay(sessionId, item, aggregate, complete, rawText = '', metaText = rawText) {
+      const options = {
+        total: aggregate.total,
+        childContexts: aggregate.childImageContexts,
+        slotStatuses: aggregate.statuses,
+        slotSizes: aggregate.slotSizes,
+        slotSize: aggregate.slotSize,
         statusHtml: renderBatchStatus(aggregate),
         complete,
-      });
-    }
-
-    function refreshBatchDisplay(sessionId, item, aggregate, complete, rawText = '', metaText = '') {
-      const html = renderBatchCard(aggregate, complete);
+      };
+      const imageContext = aggregate.imageContext || {};
+      const html = typeof renderImageBatchResult === 'function'
+        ? renderImageBatchResult(imageContext, options)
+        : options.statusHtml;
       updateSessionDisplayItem(sessionId, item, 'assistant', html, {
         html: true,
         rawText,
@@ -145,7 +104,9 @@
       if (sessionId === state.activeSessionId) {
         const node = findMessageNodeByDisplayItem(item);
         if (node) {
-          patchBatchCard(node, aggregate, complete);
+          if (typeof patchImageBatchDisplayNode === 'function') {
+            patchImageBatchDisplayNode(node, { ...options, imageContext });
+          }
           if (typeof moveImageActionsToMessageActions === 'function' && node.querySelector?.('img.generated-thumb')) {
             moveImageActionsToMessageActions(node, { complete });
           }
@@ -162,15 +123,13 @@
         config: context.config,
         promptFallback: item.prompt,
         routePrompt: item.prompt,
-        originalPrompt: item.prompt,
         taskState: item.taskState || null,
         childJobId: context.childJobId,
-        submissionId: context.submissionId,
       });
+      const label = String(item.label || item.task?.label || '').trim();
       return {
         ...prepared,
-        label: String(item.label || item.task?.label || '').trim(),
-        imageContextText: prepared.imageContextText,
+        label,
         durableJob: {
           id: prepared.jobId,
           prompt: prepared.styledPrompt,
@@ -186,7 +145,7 @@
           liveItemRawText: '',
           submissionId: context.submissionId || '',
           batchId: context.batchId || '',
-          label: String(item.label || item.task?.label || '').trim(),
+          label,
         },
       };
     }
@@ -297,17 +256,6 @@
         throw error;
       }
 
-      const aggregate = {
-        total: items.length,
-        completed: 0,
-        failed: 0,
-        statuses: items.map(() => BATCH_STATUS_TEXT.preparing),
-        slotSizes: items.map(item => String(item?.dispatchContract?.arguments?.size || 'auto').trim() || 'auto'),
-        slotSize: 'auto',
-        imageContext: null,
-        childImageContexts: Array(items.length).fill(null),
-      };
-      const childContexts = Array(items.length).fill(null);
       const prepared = [];
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index];
@@ -325,10 +273,27 @@
         }));
       }
 
-      aggregate.slotSizes = prepared.map(child => String(child?.dispatchContract?.arguments?.size || child?.size || 'auto').trim() || 'auto');
-      const commonSlotSize = aggregate.slotSizes.length && aggregate.slotSizes.every(size => size === aggregate.slotSizes[0])
-        ? aggregate.slotSizes[0] : 'auto';
-      aggregate.slotSize = commonSlotSize;
+      const slotSizes = prepared.map(child => String(child.dispatchContract?.arguments?.size || child.size || 'auto').trim() || 'auto');
+      const aggregate = {
+        total: prepared.length,
+        completed: 0,
+        failed: 0,
+        statuses: prepared.map(() => BATCH_STATUS_TEXT.preparing),
+        slotSizes,
+        slotSize: slotSizes.length && slotSizes.every(size => size === slotSizes[0]) ? slotSizes[0] : 'auto',
+        imageContext: null,
+        childImageContexts: Array(prepared.length).fill(null),
+      };
+      const childContexts = Array(prepared.length).fill(null);
+      const mergeChildContexts = () => {
+        let mergedContext = {};
+        if (typeof mergeImageResultContexts === 'function') {
+          for (const context of childContexts) {
+            if (context && typeof context === 'object') mergedContext = mergeImageResultContexts(mergedContext, context);
+          }
+        }
+        return normalizeImageContextForStorage(mergedContext);
+      };
 
       const previousIndex = submitHelpers.loadImageBatchIndex?.(root.localStorage, sessionId);
       if (previousIndex) {
@@ -340,7 +305,7 @@
         submissionId,
         sessionId,
         startedAt: Date.now(),
-        children: prepared.map((child, index) => ({
+        children: prepared.map(child => ({
           jobId: child.jobId,
           prompt: child.prompt,
           label: child.label || '',
@@ -353,22 +318,19 @@
       if (!submitHelpers.saveImageBatchIndex?.(root.localStorage, sessionId, batchIndexRecord)) {
         throw new Error('\u65e0\u6cd5\u4fdd\u5b58\u591a\u56fe\u4efb\u52a1\u6062\u590d\u72b6\u6001\uff0c\u8bf7\u6e05\u7406\u6d4f\u89c8\u5668\u5b58\u50a8\u7a7a\u95f4\u540e\u91cd\u8bd5');
       }
-      for (const child of prepared) {
-        const key = submitHelpers.imageBatchChildKey(sessionId, child.jobId);
-        const saved = storageCore.safeSetJsonStorage?.(root.localStorage, key, child.durableJob) ? child.durableJob : null;
-        if (!saved || !saved.payload) {
-          submitHelpers.clearImageBatchIndex?.(root.localStorage, sessionId);
-          for (const writtenChild of prepared) {
-            submitHelpers.clearImageBatchChild?.(root.localStorage, sessionId, writtenChild.jobId);
-          }
-          throw new Error('\u65e0\u6cd5\u4fdd\u5b58\u5b8c\u6574\u7684\u56fe\u7247\u4efb\u52a1\u6062\u590d\u6570\u636e\uff0c\u672a\u5411\u4e0a\u6e38\u53d1\u9001\u8bf7\u6c42');
-        }
-      }
-
       const clearBatchRecoveryState = () => {
         submitHelpers.clearImageBatchIndex?.(root.localStorage, sessionId);
         prepared.forEach(child => submitHelpers.clearImageBatchChild?.(root.localStorage, sessionId, child.jobId));
       };
+      for (const child of prepared) {
+        const key = submitHelpers.imageBatchChildKey(sessionId, child.jobId);
+        const saved = storageCore.safeSetJsonStorage?.(root.localStorage, key, child.durableJob) ? child.durableJob : null;
+        if (!saved || !saved.payload) {
+          clearBatchRecoveryState();
+          throw new Error('\u65e0\u6cd5\u4fdd\u5b58\u5b8c\u6574\u7684\u56fe\u7247\u4efb\u52a1\u6062\u590d\u6570\u636e\uff0c\u672a\u5411\u4e0a\u6e38\u53d1\u9001\u8bf7\u6c42');
+        }
+      }
+
       const disposeServerBatch = async () => {
         if (typeof disposeImageBatchJob !== 'function') return;
         try { await disposeImageBatchJob({ batchId: batchJobId }); } catch {}
@@ -378,7 +340,7 @@
         await disposeServerBatch();
       };
 
-      const started = await startImageBatchJob({
+      await startImageBatchJob({
         config,
         batchId: batchJobId,
         submissionId,
@@ -429,19 +391,12 @@
         processedTasks.add(index);
         aggregate.statuses[index] = BATCH_STATUS_TEXT.done;
         aggregate.completed = processedTasks.size;
-        let liveMerged = {};
-        if (typeof mergeImageResultContexts === 'function') {
-          for (const context of childContexts) {
-            if (context && typeof context === 'object') liveMerged = mergeImageResultContexts(liveMerged, context);
-          }
-        }
-        aggregate.imageContext = normalizeImageContextForStorage(liveMerged);
+        aggregate.imageContext = mergeChildContexts();
         refreshBatchDisplay(
           sessionId,
           batchParent,
           aggregate,
           false,
-          `已完成 ${aggregate.completed}/${aggregate.total} 张图片`,
           `已完成 ${aggregate.completed}/${aggregate.total} 张图片`,
         );
         return true;
@@ -475,7 +430,6 @@
                 aggregate,
                 false,
                 `正在生成 ${aggregate.completed}/${aggregate.total} 张图片`,
-                `正在生成 ${aggregate.completed}/${aggregate.total} 张图片`,
               );
             }
           },
@@ -491,13 +445,7 @@
       for (let index = 0; index < tasks.length; index += 1) {
         await processCompletedTask(tasks[index], index);
       }
-      let mergedContext = {};
-      if (typeof mergeImageResultContexts === 'function') {
-        for (const context of childContexts) {
-          if (context && typeof context === 'object') mergedContext = mergeImageResultContexts(mergedContext, context);
-        }
-      }
-      mergedContext = normalizeImageContextForStorage(mergedContext);
+      const mergedContext = mergeChildContexts();
       aggregate.imageContext = mergedContext;
       const complete = aggregate.completed >= aggregate.total && aggregate.failed === 0;
       const metaText = complete
@@ -541,8 +489,7 @@
         session.messages = cloneMessageList(sessionMessages);
         if (sessionId === state.activeSessionId) state.messages = cloneMessageList(session.messages);
         await saveSessionMessages(sessionId, session.messages);
-        clearBatchRecoveryState();
-        await disposeServerBatch();
+        await cleanupTerminalBatch();
         playDoneSound?.();
         onInterfaceCompleted?.({ sessionId, submissionId, jobId: batchJobId, jobKind: 'image_batch' });
       } else {

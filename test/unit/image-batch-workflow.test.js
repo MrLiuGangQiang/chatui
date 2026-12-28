@@ -130,6 +130,31 @@ async function testRunImageBatchDispatchesOneServerCallAndCommitsMergedResult() 
   }
 }
 
+async function testIncompleteBatchSnapshotPreventsDispatchAndClearsWrittenChildren() {
+  const previousLocalStorage = globalThis.localStorage;
+  const storage = memoryStorage();
+  globalThis.localStorage = storage;
+  try {
+    const { deps, session, parent, startCalls } = makeDeps();
+    const setItem = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key === submitHelpers.imageBatchChildKey(session.id, 'imgjob-client-2')) throw new Error('quota exceeded');
+      setItem(key, value);
+    };
+    const workflow = imageBatchWorkflow.createImageBatchWorkflow(deps);
+    await assert.rejects(workflow.runImageBatch(session.id, {
+      items: [fixtureItem('a cat'), fixtureItem('a dog')],
+      batchParent: parent,
+    }), /无法保存完整的图片任务恢复数据/);
+    assert.strictEqual(startCalls.length, 0);
+    assert.strictEqual(submitHelpers.loadImageBatchIndex(storage, session.id), null);
+    assert.strictEqual(submitHelpers.loadImageBatchChild(storage, session.id, 'imgjob-client-1'), null);
+  } finally {
+    if (previousLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousLocalStorage;
+  }
+}
+
 async function testRunImageBatchClearsRecoveryStateOnTerminalFailure() {
   const previousLocalStorage = globalThis.localStorage;
   globalThis.localStorage = memoryStorage();
@@ -207,6 +232,11 @@ async function testRunImageBatchRendersEachCompletedChildBeforeBatchTerminal() {
   globalThis.localStorage = memoryStorage();
   try {
     const fixture = makeDeps({ parentStatus: 'done' });
+    const patched = [];
+    fixture.deps.findMessageNodeByDisplayItem = () => ({});
+    fixture.deps.patchImageBatchDisplayNode = (_node, options) => {
+      patched.push(imageResultWorkflow.renderImageBatchResult(options.imageContext, options));
+    };
     const runningTasks = [
       { id: 'imgjob-1', status: 'done', data: { data: [{ url: 'https://img.example/1.png' }] }, error: null },
       { id: 'imgjob-2', status: 'running', data: null, error: null },
@@ -231,6 +261,8 @@ async function testRunImageBatchRendersEachCompletedChildBeforeBatchTerminal() {
       responseIndex: '1',
       pollIntervalMs: 0,
     });
+    assert.deepStrictEqual(patched, fixture.displayUpdates.map(update => update.markup),
+      'the live card and stored display must render the same slots at every stage');
     const firstCompletedUpdate = fixture.displayUpdates.findIndex(update => update.markup.includes('data-image-id="cat"'));
     assert.ok(firstCompletedUpdate >= 0, 'the first completed image must render before the terminal batch update');
     const finalUpdate = fixture.displayUpdates.findIndex(update => update.markup.includes('data-image-id="dog"'));
@@ -414,6 +446,7 @@ function testBatchWorkflowProvidesPersistenceFallbackToTaskPreparation() {
 
 module.exports = [
   testRunImageBatchDispatchesOneServerCallAndCommitsMergedResult,
+  testIncompleteBatchSnapshotPreventsDispatchAndClearsWrittenChildren,
   testRunImageBatchClearsRecoveryStateOnTerminalFailure,
   testRunImageBatchKeepsRecoveryStateOnTransientWaitFailure,
   testWaitImageBatchJobRejectsMissingStatusResponse,

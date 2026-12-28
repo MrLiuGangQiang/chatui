@@ -412,8 +412,6 @@ function testSubmitWorkflowOnlyHandsOffAgentJobs() {
     'forced image regeneration must forward the same preallocated job id');
   assert.match(image, /clientImageJobId\s*=\s*prepared\.jobId\s*\|\|\s*t\.clientJobId\s*\|\|\s*makeClientImageJobId\(\)/,
     'image generation and editing must reuse the durable preallocated job id');
-  assert.strictEqual((image.match(/const e\s*=\s*clientImageJobId;/g) || []).length, 2,
-    'generation and edit must both reuse the durable preallocated image job id');
 }
 
 function testTerminalPreflightCommitsBeforeOwnerClear() {
@@ -439,7 +437,7 @@ function testTerminalManagedJobErrorsReleaseRecoveryOwners() {
   const image = fs.readFileSync(path.join(__dirname, '../../client/app/image-workflow.js'), 'utf8');
   const resume = fs.readFileSync(path.join(__dirname, '../../client/app/job-resume-workflow.js'), 'utf8');
   assert.ok(chat.includes('if(e?.terminalJob){f&&clearChatJob(i);throw e}'), 'terminal chat failures must not leave an auto-resuming failed job');
-assert.match(image, /const rejectedBeforeJob\s*=\s*!p\s*&&\s*statusCode\s*>=\s*400\s*&&\s*statusCode\s*<\s*500/,
+  assert.match(image, /const rejectedBeforeJob\s*=\s*!managedJobId\s*&&\s*statusCode\s*>=\s*400\s*&&\s*statusCode\s*<\s*500/,
     'pre-job 4xx responses must be distinguishable from ambiguous transport failures');
   assert.match(image, /const terminalJobFailure\s*=\s*e\?\.terminalJob\s*===?\s*true/,
     'terminal job errors must be classified before rendering');

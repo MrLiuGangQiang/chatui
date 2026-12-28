@@ -81,7 +81,7 @@ async function testCanonicalPlanPromptWinsOverSelectorTokensAndPersistsAsExecuti
     persistImageAttachmentRefs: async attachments => attachments,
     normalizeImageContextForStorage: value => value,
     makeImageItemId: (_referenceId, ordinal) => `image-${ordinal}`,
-    makeClientImageJobId: () => 'imgjob-prompt-authority',
+    makeClientImageJobId: () => assert.fail('generation already has a preallocated job id'),
     shouldSuppressRunUi: () => false,
     pendingFeedbackHtml: text => `<p class="pending-image-feedback">${text}</p>`,
     addMessage: (role, content, options = {}) => {
@@ -100,6 +100,10 @@ async function testCanonicalPlanPromptWinsOverSelectorTokensAndPersistsAsExecuti
     },
     clearImageJob: noop,
     startImageGenerationJob: async (payload, _config, id, options) => {
+      assert.strictEqual(id, 'imgjob-prompt-authority');
+      assert.match(liveItem.rawText, /正在生成图片/, 'generation starts without an upload phase');
+      assert.strictEqual(options.onUploadProgress, undefined);
+      assert.strictEqual(captures.savedJobs.length, 1);
       captures.payload = payload;
       captures.startOptions = options;
       return { id, createdAt: 1 };
@@ -153,7 +157,8 @@ async function testCanonicalPlanPromptWinsOverSelectorTokensAndPersistsAsExecuti
     'result image context must persist the executed prompt, not the selector token');
   assert.strictEqual(captures.completionPrompt, resolvedPrompt,
     'the completion message must persist the executed prompt');
-  assert.ok(captures.savedJobs.every(job => job.prompt === resolvedPrompt));
+  assert.strictEqual(captures.savedJobs.length, 2);
+  assert.ok(captures.savedJobs.every(job => job.id === 'imgjob-prompt-authority' && job.mode === 'image' && job.prompt === resolvedPrompt));
   assert.strictEqual(state.messages[0].content, `[image generated] ${resolvedPrompt}`);
   assert.strictEqual(JSON.parse(state.messages[0].imageContext).prompt, resolvedPrompt);
   assert.ok(!JSON.stringify(state.messages).includes(selectorTokens));

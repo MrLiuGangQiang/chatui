@@ -10,8 +10,6 @@
   } = imageExecutionModule;
   const executionStatus = root?.[Symbol.for('chatui.module-registry.v1')]?.get('executionStatus')
     || (typeof require === 'function' ? require('./execution-status') : {});
-  const storageCore = root?.ChatUICoreStorage
-    || (typeof require === 'function' ? require('../core/storage') : {});
   const imageTaskPreparation = moduleRegistry?.get('imageTaskPreparation')
     || (typeof require === 'function' ? require('./image-task-preparation') : {});
 
@@ -53,14 +51,7 @@
       || (typeof require === "function" ? require("../../shared/dispatch-contract") : {});
 
     const imageExecutionPolicy = imageExecutionModule.createImageExecutionPolicy({ dispatchContract });
-    const { requireCanonicalImageExecution } = imageExecutionPolicy;
-
-    const taskPreparation = imageTaskPreparation.createImageTaskPreparation?.({
-      imageExecutionPolicy: { requireCanonicalImageExecution },
-      buildImageRoleGuide,
-      buildImageRoleMap,
-      ...deps,
-    });
+    const taskPreparation = imageTaskPreparation.createImageTaskPreparation?.({ imageExecutionPolicy, ...deps });
 
     function isRecoverableJobSnapshot(savedJob, expectedJob) {
       const validator = root?.ChatUIAppJobWorkflow?.isRecoverableJobSnapshot;
@@ -92,14 +83,13 @@
         };
         // Execution bindings stay in the dispatch contract and media payload.
         // They are not user-facing result metadata.
-        const pendingImageFeedback = status => pendingFeedbackHtml(status);
         const pendingImageCard = status => typeof renderImageBatchResult === 'function'
           ? renderImageBatchResult({}, { total: 1, childContexts: [null], slotStatuses: [String(status || '正在生成图片')] })
-          : pendingImageFeedback(status);
+          : pendingFeedbackHtml(status);
         const saveDurableImageJob = job => saveImageJob(n, job);
         const clearDurableImageJob = () => clearImageJob(n);
-        const canonicalExecution = requireCanonicalImageExecution(executionContract, t.executionMedia),
-          executionBindingEvidence = dispatchContract.bindingEvidenceFromMedia(t.executionMedia || {}),
+        imageExecutionPolicy.requireCanonicalImageExecution(executionContract, t.executionMedia);
+        const executionBindingEvidence = dispatchContract.bindingEvidenceFromMedia(t.executionMedia || {}),
           n = t.sessionId || state.activeSessionId,
           a = ensureActiveRun(n);
         dispatchContract.assertBindingEvidence(executionContract, executionBindingEvidence);
@@ -245,7 +235,7 @@
             if (shouldSuppressRunUi(n, a.token)) return;
             const seconds = Math.floor((performance.now() - r) / 1e3);
             const status = statusText(`${label} 已等待 ${seconds} 秒`);
-            const html = pendingImageCard(statusText(`${label} 已等待 ${seconds} 秒`));
+            const html = pendingImageCard(status);
             n === state.activeSessionId && d?.isConnected && updateMessage(d, html, {
               html: !0,
               rawText: status,
@@ -268,42 +258,34 @@
           sessionId: n,
           config: s,
           promptFallback: String(t.originalPrompt || e || '').trim(),
-          editInstruction: t.editInstruction,
           routePrompt: t.routePrompt,
-          originalPrompt: t.originalPrompt,
           resolvedGoal: t.resolvedGoal,
           taskState: t.taskState,
           childJobId: t.clientJobId,
-          submissionId: t.submissionId || '',
         });
-        const E = prepared.prompt,
-          g = prepared.styledPrompt,
-          u = prepared.payload,
-          materializedDispatchContract = prepared.dispatchContract;
-        const q = {};
-        let p = "",
-          completionJobId = "",
-          A = new Set(),
-          durableHandoffDone = !1;
+        const headers = {};
+        let clientImageJobId = '';
+        let managedJobId = '';
+        const followedJobIds = new Set();
+        const followImageJob = jobId => {
+          addActiveRunJob(n, 'image', jobId);
+          followedJobIds.add(jobId);
+          state.followingImageJobs.add(jobId);
+        };
         const completeDurableHandoff = () => {
-          if (durableHandoffDone) return;
-          durableHandoffDone = !0;
           try {
             t.onDurableHandoff?.();
           } catch (e) {
             console.warn("durable image handoff callback failed", e);
           }
         };
-        let interfaceCompleted = !1;
         const notifyInterfaceCompleted = () => {
-          if (interfaceCompleted) return;
-          interfaceCompleted = !0;
           try {
             t.onInterfaceCompleted?.({
               sessionId: n,
               submissionId: t.submissionId || "",
-              jobId: completionJobId || p,
-              managedJobId: p,
+              jobId: clientImageJobId || managedJobId,
+              managedJobId,
               jobKind: "image",
             });
           } catch (e) {
@@ -312,233 +294,119 @@
         };
         try {
           const {
-            mode: productMode,
-            files: F,
-            masks: M,
-            imageContext: I,
-            imageContextText: S,
+            mode, prompt, payload, imageContext,
             usesPriorInput: h,
             isReferenceGeneration: isRefGen,
             selectedIndexes = [],
           } = prepared;
-          const requiresImageEdit = productMode === 'edit_image';
-
-          let x;
-          const R = t.replaceAssistantIndex,
-            clientImageJobId = prepared.jobId || t.clientJobId || makeClientImageJobId();
-          completionJobId = clientImageJobId;
-          if (
-            (c &&
-              ((c.imageContext = S),
-              (c.jobId = clientImageJobId),
-              persistSessionDisplay(n)),
-            n === state.activeSessionId && d?.isConnected &&
-              !shouldSuppressRunUi(n, a.token) &&
-              (clearPendingFeedback?.(d),
-              clearReasoning?.(d),
-              (d.dataset.jobId = clientImageJobId),
-              setImageContext(d, I)),
-            (!requiresImageEdit && startImageGenerationStatus()),
-            requiresImageEdit)
-          ) {
-            const e = clientImageJobId;
-            (addActiveRunJob(n, "image", e),
-              A.add(e),
-              state.followingImageJobs.add(e));
-            const durableImageJob = {
-                id: e,
-                prompt: g,
-                payload: u,
-                mode: "edit_image",
-                requestPurpose: "final_execution",
-                dispatchContract: materializedDispatchContract,
-                bindingEvidence: executionBindingEvidence,
-                imageContext: I,
-                startedAt: Date.now(),
-                displayItemId: c?.id || "",
-                responseIndex:
-                  "" !== c?.responseIndex && void 0 !== c?.responseIndex
-                    ? c.responseIndex
-                    : R,
-                liveItemRawText: c?.rawText || "",
-                submissionId: t.submissionId || "",
-              },
-              savedImageJob = t.skipDurableSnapshot ? durableImageJob : saveDurableImageJob(durableImageJob);
-            if (!t.skipDurableSnapshot && !isRecoverableJobSnapshot(savedImageJob, durableImageJob)) {
-              clearDurableImageJob();
-              throw new Error(
-                "\u65e0\u6cd5\u4fdd\u5b58\u5b8c\u6574\u7684\u56fe\u7247\u4efb\u52a1\u6062\u590d\u6570\u636e\uff0c\u672a\u5411\u4e0a\u6e38\u53d1\u9001\u8bf7\u6c42\u3002\u8bf7\u6e05\u7406\u6d4f\u89c8\u5668\u5b58\u50a8\u7a7a\u95f4\u540e\u91cd\u8bd5",
-              );
-            }
-            completeDurableHandoff();
-            T = performance.now();
-            const i = await startImageGenerationJob(u, s, e, {
-              mode: "edit_image",
-              requestPurpose: "final_execution",
-              dispatchContract: materializedDispatchContract,
-              bindingEvidence: executionBindingEvidence,
-              submissionId: t.submissionId || "",
-              files: F,
-              masks: M,
-              signal: a.abortController.signal,
-              headers: q,
-              sessionId: n,
-              onUploadProgress: (e) => {
-                if (!imageStatusPhase.beginUpload() || shouldSuppressRunUi(n, a.token)) return;
-                const t = statusText(`正在上传图片 ${e}%`);
-                n === state.activeSessionId && d?.isConnected &&
-                  updateMessage(d, pendingImageCard(t), {
-                    html: !0,
-                    rawText: t,
-                    skipSave: !0,
-                  });
-                updateLiveDisplay(n, c, "assistant", pendingImageCard(t), {
-                  html: !0,
-                  rawText: t,
-                  pending: !0,
-                  runToken: a.token,
-                  noScroll: !shouldFollowScroll(),
-                });
-              },
-            });
-            startImageGenerationStatus();
-            (t.skipDurableSnapshot || saveDurableImageJob({
-              id: i.id,
-              prompt: g,
-              payload: u,
-              mode: "edit_image",
-              requestPurpose: "final_execution",
-              dispatchContract: materializedDispatchContract,
-              bindingEvidence: executionBindingEvidence,
-              imageContext: I,
-              startedAt: i.createdAt || Date.now(),
-              displayItemId: c?.id || "",
-              responseIndex:
-                "" !== c?.responseIndex && void 0 !== c?.responseIndex
-                  ? c.responseIndex
-                  : R,
-              liveItemRawText: c?.rawText || "",
-              submissionId: t.submissionId || "",
-            }),
-              (p = i.id),
-              addActiveRunJob(n, "image", i.id),
-              A.add(i.id),
-              state.followingImageJobs.add(i.id),
-              (x = await waitImageGenerationJob(i.id, () => {}, {
-                signal: a.abortController.signal,
-              })));
-          } else {
-            const e = clientImageJobId;
-            (addActiveRunJob(n, "image", e),
-              A.add(e),
-              state.followingImageJobs.add(e));
-            dispatchContract.assertPayloadMatchesDispatchContract(materializedDispatchContract, {
-               payload: u,
-               mode: "image",
-               files: [],
-               masks: [],
-               bindingEvidence: executionBindingEvidence,
-             });
-             const durableImageJob = {
-                id: e,
-                prompt: g,
-                payload: u,
-                mode: "image",
-                requestPurpose: "final_execution",
-                dispatchContract: materializedDispatchContract,
-                bindingEvidence: executionBindingEvidence,
-                imageContext: I,
-                startedAt: Date.now(),
-                displayItemId: c?.id || "",
-                responseIndex:
-                  "" !== c?.responseIndex && void 0 !== c?.responseIndex
-                    ? c.responseIndex
-                    : R,
-                liveItemRawText: c?.rawText || "",
-                submissionId: t.submissionId || "",
-              },
-              savedImageJob = t.skipDurableSnapshot ? durableImageJob : saveDurableImageJob(durableImageJob);
-            if (!t.skipDurableSnapshot && !isRecoverableJobSnapshot(savedImageJob, durableImageJob)) {
-              clearDurableImageJob();
-              throw new Error(
-                "\u65e0\u6cd5\u4fdd\u5b58\u5b8c\u6574\u7684\u56fe\u7247\u4efb\u52a1\u6062\u590d\u6570\u636e\uff0c\u672a\u5411\u4e0a\u6e38\u53d1\u9001\u8bf7\u6c42\u3002\u8bf7\u6e05\u7406\u6d4f\u89c8\u5668\u5b58\u50a8\u7a7a\u95f4\u540e\u91cd\u8bd5",
-              );
-            }
-            completeDurableHandoff();
-            T = performance.now();
-            startImageGenerationStatus();
-            const imageJob = await startImageGenerationJob(u, s, e, {
-              requestPurpose: "final_execution",
-              dispatchContract: materializedDispatchContract,
-              bindingEvidence: executionBindingEvidence,
-              submissionId: t.submissionId || "",
-              signal: a.abortController.signal,
-              headers: q,
-              sessionId: n,
-            });
-            (t.skipDurableSnapshot || saveDurableImageJob({
-              id: imageJob.id,
-              prompt: g,
-              payload: u,
-              mode: "image",
-              requestPurpose: "final_execution",
-              dispatchContract: materializedDispatchContract,
-              bindingEvidence: executionBindingEvidence,
-              imageContext: I,
-              startedAt: imageJob.createdAt || Date.now(),
-              displayItemId: c?.id || "",
-              responseIndex:
-                "" !== c?.responseIndex && void 0 !== c?.responseIndex
-                  ? c.responseIndex
-                  : R,
-              liveItemRawText: c?.rawText || "",
-              submissionId: durableImageJob.submissionId || "",
-            }),
-              (p = imageJob.id),
-              addActiveRunJob(n, "image", imageJob.id),
-              A.add(imageJob.id),
-              state.followingImageJobs.add(imageJob.id),
-              (x = await waitImageGenerationJob(imageJob.id, () => {}, {
-                signal: a.abortController.signal,
-              })));
+          const requiresImageEdit = mode === 'edit_image';
+          const fallbackResponseIndex = t.replaceAssistantIndex;
+          clientImageJobId = prepared.jobId || t.clientJobId || makeClientImageJobId();
+          c.imageContext = prepared.imageContextText;
+          c.jobId = clientImageJobId;
+          persistSessionDisplay(n);
+          if (n === state.activeSessionId && d?.isConnected && !shouldSuppressRunUi(n, a.token)) {
+            clearPendingFeedback?.(d);
+            clearReasoning?.(d);
+            d.dataset.jobId = clientImageJobId;
+            setImageContext(d, imageContext);
           }
-          serverJobTerminal = !!x && (x.status === 'done' || x.status === 'completed');
-          const C =
-              h && selectedIndexes.length
-                ? normalizeLastGeneratedImage(i.lastGeneratedImage)
-                : null,
-            v = formatElapsed(jobDurationMs(x) ?? performance.now() - (T || r)),
-            b = await imageResultToHtml(x, v, {
-              prompt: E,
-              routePrompt: t.originalPrompt || I.routePrompt || "",
-              resolvedGoal: I.resolvedGoal || t.resolvedGoal || E,
-              taskState: I.taskState || t.taskState || null,
-              sessionId: n,
-              headers: q,
+          if (!requiresImageEdit) startImageGenerationStatus();
+          followImageJob(clientImageJobId);
+          if (!requiresImageEdit) {
+            dispatchContract.assertPayloadMatchesDispatchContract(prepared.dispatchContract, {
+              payload, mode, files: [], masks: [], bindingEvidence: executionBindingEvidence,
             });
-          if (h && selectedIndexes.length)
-            mergeSelectedGeneratedImages(n, selectedIndexes, E, C);
-          const w = window.ChatUIServices?.images?.buildImageCompletionMessage
-            ? window.ChatUIServices.images.buildImageCompletionMessage({
-                prompt: E,
-                mode: h || (!isRefGen && "edit_image" === I.mode) ? "edit_image" : "image",
+          }
+
+          const protocol = {
+            requestPurpose: 'final_execution',
+            dispatchContract: prepared.dispatchContract,
+            bindingEvidence: executionBindingEvidence,
+            submissionId: t.submissionId || '',
+          };
+          // Read the live card again after acceptance: upload progress may have changed it.
+          const jobSnapshot = (id, startedAt) => ({
+            id,
+            prompt: prepared.styledPrompt,
+            payload,
+            mode,
+            ...protocol,
+            imageContext,
+            startedAt: startedAt || Date.now(),
+            displayItemId: c.id,
+            responseIndex: c.responseIndex !== '' && c.responseIndex !== undefined
+              ? c.responseIndex : fallbackResponseIndex,
+            liveItemRawText: c.rawText || '',
+          });
+          const durableImageJob = jobSnapshot(clientImageJobId);
+          const savedImageJob = t.skipDurableSnapshot ? durableImageJob : saveDurableImageJob(durableImageJob);
+          if (!t.skipDurableSnapshot && !isRecoverableJobSnapshot(savedImageJob, durableImageJob)) {
+            clearDurableImageJob();
+            throw new Error('无法保存完整的图片任务恢复数据，未向上游发送请求。请清理浏览器存储空间后重试');
+          }
+          completeDurableHandoff();
+          T = performance.now();
+          const options = { ...protocol, signal: a.abortController.signal, headers, sessionId: n };
+          if (requiresImageEdit) {
+            options.mode = mode;
+            options.files = prepared.files;
+            options.masks = prepared.masks;
+            options.onUploadProgress = percent => {
+              if (!imageStatusPhase.beginUpload() || shouldSuppressRunUi(n, a.token)) return;
+              const status = statusText(`正在上传图片 ${percent}%`);
+              const html = pendingImageCard(status);
+              if (n === state.activeSessionId && d?.isConnected) {
+                updateMessage(d, html, { html: true, rawText: status, skipSave: true });
+              }
+              updateLiveDisplay(n, c, 'assistant', html, {
+                html: true,
+                rawText: status,
+                pending: true,
+                runToken: a.token,
+                noScroll: !shouldFollowScroll(),
+              });
+            };
+          }
+          const imageJob = await startImageGenerationJob(payload, s, clientImageJobId, options);
+          if (requiresImageEdit) startImageGenerationStatus();
+          if (!t.skipDurableSnapshot) saveDurableImageJob(jobSnapshot(imageJob.id, imageJob.createdAt));
+          managedJobId = imageJob.id;
+          followImageJob(managedJobId);
+          const result = await waitImageGenerationJob(managedJobId, () => {}, {
+            signal: a.abortController.signal,
+          });
+          serverJobTerminal = result?.status === 'done' || result?.status === 'completed';
+          const previousImage = h && selectedIndexes.length
+            ? normalizeLastGeneratedImage(i.lastGeneratedImage)
+            : null;
+          const elapsed = formatElapsed(jobDurationMs(result) ?? performance.now() - (T || r));
+          const rendered = await imageResultToHtml(result, elapsed, {
+            prompt,
+            routePrompt: t.originalPrompt || imageContext.routePrompt || '',
+            resolvedGoal: imageContext.resolvedGoal || t.resolvedGoal || prompt,
+            taskState: imageContext.taskState || t.taskState || null,
+            sessionId: n,
+            headers,
+          });
+          if (h && selectedIndexes.length) mergeSelectedGeneratedImages(n, selectedIndexes, prompt, previousImage);
+          const resultMode = h || (!isRefGen && imageContext.mode === 'edit_image') ? 'edit_image' : 'image';
+          const completionText = window.ChatUIServices?.images?.buildImageCompletionMessage
+            ? window.ChatUIServices.images.buildImageCompletionMessage({ prompt, mode: resultMode })
+            : h ? `[图片编辑完成] ${prompt}` : `[图片生成完成] ${prompt}`;
+          const resultImageContext = rendered.imageContext
+            ? normalizeImageContextForStorage({
+                ...rendered.imageContext,
+                mode: resultMode,
+                target: 'previous',
+                usePreviousImage: true,
               })
-            : h
-              ? `[图片编辑完成] ${E}`
-              : `[图片生成完成] ${E}`;
-          const childResultImageContext = b.imageContext
-              ? normalizeImageContextForStorage({
-                  ...b.imageContext,
-                  mode: h || (!isRefGen && "edit_image" === I.mode) ? "edit_image" : "image",
-                  target: "previous",
-                  usePreviousImage: !0,
-                })
-              : I;
-          const resultImageContext = childResultImageContext;
-          const resultHtml = b.html;
-          const resultRaw = b.raw;
-          const resultMetaText = b.metaText || `RT ${v}`;
-          const resultImageContextText = JSON.stringify(resultImageContext);
+            : imageContext;
+          const resultDetails = {
+            rawText: `${rendered.raw}\n耗时：${elapsed}`,
+            imageContext: JSON.stringify(resultImageContext),
+            metaText: rendered.metaText || `RT ${elapsed}`,
+          };
           // A live node may detach or reject rich media while IndexedDB
           // persistence and the canonical save are in flight. Check the final
           // DOM at commit time instead of trusting the pre-save connectivity
@@ -566,7 +434,9 @@
           const completionMessages = cloneMessageList(
             n === state.activeSessionId ? state.messages : (i.messages || []),
           );
-          const imageUserIndex = Number.isFinite(t.replaceAssistantIndex)
+          const replacing = Number.isFinite(t.replaceAssistantIndex);
+          const displayIndex = replacing ? t.replaceAssistantIndex : completionMessages.length;
+          const imageUserIndex = replacing
             ? Math.max(0, t.replaceAssistantIndex - 1)
             : completionMessages.length - (t.userAlreadyAdded ? 1 : 0);
           const imageUser = completionMessages[imageUserIndex]?.role === 'user'
@@ -575,172 +445,96 @@
           const imageIdentityApi = root?.ChatUIAppSessionPersistence || {};
           const imageAssistantIdentityBase = imageIdentityApi.createMessageTurnIdentity?.({
             sessionId: n,
-            submissionId: t.submissionId || p || `image-${imageUserIndex}`,
+            submissionId: t.submissionId || managedJobId || `image-${imageUserIndex}`,
             role: 'assistant',
-            sequence: Number.isFinite(t.replaceAssistantIndex) ? t.replaceAssistantIndex : completionMessages.length,
+            sequence: displayIndex,
           }) || {
-            id: `message:${n}:${t.submissionId || p || imageUserIndex}:assistant`,
-            turnId: imageUser?.turnId || `turn:${n}:${t.submissionId || p || imageUserIndex}`,
+            id: `message:${n}:${t.submissionId || managedJobId || imageUserIndex}:assistant`,
+            turnId: imageUser?.turnId || `turn:${n}:${t.submissionId || managedJobId || imageUserIndex}`,
           };
           const imageAssistantIdentity = {
             ...imageAssistantIdentityBase,
             ...(imageUser?.id ? { replyToMessageId: imageUser.id } : {}),
           };
-          if (c) {
-            c.messageId ||= imageAssistantIdentity.id;
-            c.turnId ||= imageAssistantIdentity.turnId;
-            c.replyToMessageId ||= imageAssistantIdentity.replyToMessageId || '';
+          c.messageId ||= imageAssistantIdentity.id;
+          c.turnId ||= imageAssistantIdentity.turnId;
+          c.replyToMessageId ||= imageAssistantIdentity.replyToMessageId || '';
+
+          const active = n === state.activeSessionId;
+          const displayOptions = { html: true, ...resultDetails, pending: false, responseIndex: displayIndex };
+          if (active) {
+            updateSessionDisplayItem(n, c, 'assistant', rendered.html, { ...displayOptions });
+            if (n === state.activeSessionId && d?.isConnected) {
+              updateMessage(d, rendered.html, {
+                html: true,
+                preserveLiveMedia: true,
+                rawText: resultDetails.rawText,
+                responseIndex: displayIndex,
+                metaText: resultDetails.metaText,
+              });
+              setImageContext(d, resultImageContext);
+            }
           }
-          if (n === state.activeSessionId) {
-            const s = Number.isFinite(t.replaceAssistantIndex)
-              ? t.replaceAssistantIndex
-              : completionMessages.length;
-            (c &&
-              updateSessionDisplayItem(n, c, "assistant", b.html, {
-                html: !0,
-                rawText: `${b.raw}\n耗时：${v}`,
-                pending: !1,
-                responseIndex: s,
-                imageContext: resultImageContextText,
-                metaText: b.metaText || `RT ${v}`,
-              }),
-              n === state.activeSessionId && d?.isConnected
-                ? (updateMessage(d, b.html, {
-                    html: !0,
-                    preserveLiveMedia: !0,
-                    rawText: `${b.raw}\n耗时：${v}`,
-                    responseIndex: s,
-                    metaText: b.metaText || `RT ${v}`,
-                  }),
-                  setImageContext(d, resultImageContext))
-                : c
-                  ? c
-                  : appendSessionDisplayMessage(n, "assistant", b.html, {
-                    html: !0,
-                    rawText: `${b.raw}\n耗时：${v}`,
-                    pending: !1,
-                    responseIndex: s,
-                    imageContext: resultImageContextText,
-                    metaText: b.metaText || `RT ${v}`,
-                  }),
-              t.userAlreadyAdded ||
-                completionMessages.push({
-                  role: "user",
-                  content: t.originalPrompt || e,
-                  rawText: t.originalPrompt || e,
-                  messageIndex: completionMessages.length,
-                }),
-              Number.isFinite(t.replaceAssistantIndex) &&
-              "assistant" === completionMessages[t.replaceAssistantIndex]?.role
-                ? (completionMessages[t.replaceAssistantIndex] = {
-                    ...completionMessages[t.replaceAssistantIndex],
-                    role: "assistant",
-                    ...imageAssistantIdentity,
-                    content: w,
-                    html: b.html,
-                    rawText: `${b.raw}\n耗时：${v}`,
-                    responseIndex: t.replaceAssistantIndex,
-                    messageId: imageAssistantIdentity.id,
-                    turnId: imageAssistantIdentity.turnId,
-                    replyToMessageId: imageAssistantIdentity.replyToMessageId || '',
-                    imageContext: resultImageContextText,
-                    kind: I.mode,
-                    imageJobId: p || "",
-                    displayItemId: c?.id || "",
-                    metaText: b.metaText || `RT ${v}`,
-                  })
-                : Number.isFinite(t.replaceAssistantIndex)
-                  ? completionMessages.splice(t.replaceAssistantIndex, 0, {
-                      role: "assistant",
-                      ...imageAssistantIdentity,
-                      content: w,
-                      html: b.html,
-                      rawText: `${b.raw}\n耗时：${v}`,
-                      responseIndex: t.replaceAssistantIndex,
-                      imageContext: resultImageContextText,
-                      kind: I.mode,
-                      imageJobId: p || "",
-                      displayItemId: c?.id || "",
-                      metaText: b.metaText || `RT ${v}`,
-                    })
-                  : completionMessages.push({
-                      role: "assistant",
-                      content: w,
-                      html: b.html,
-                      rawText: `${b.raw}\n耗时：${v}`,
-                      responseIndex: Number.isFinite(t.replaceAssistantIndex)
-                        ? t.replaceAssistantIndex
-                        : completionMessages.length,
-                      imageContext: resultImageContextText,
-                      kind: I.mode,
-                      imageJobId: p || "",
-                      displayItemId: c?.id || "",
-                      metaText: b.metaText || `RT ${v}`,
-                    }),
-              await saveSessionMessages(n, completionMessages),
-              c &&
-                updateSessionDisplayItem(n, c, "assistant", b.html, {
-                  html: !0,
-                  rawText: `${b.raw}\n耗时：${v}`,
-                  pending: !1,
-                  responseIndex: Number.isFinite(t.replaceAssistantIndex)
-                    ? t.replaceAssistantIndex
-                    : s,
-                  imageContext: resultImageContextText,
-                  metaText: b.metaText || `RT ${v}`,
-                }),
-              c &&
-                updateLiveDisplay(n, c, "assistant", b.html, {
-                  html: !0,
-                  rawText: `${b.raw}\n耗时：${v}`,
-                  pending: !1,
-                  responseIndex: Number.isFinite(t.replaceAssistantIndex)
-                    ? t.replaceAssistantIndex
-                    : s,
-                  imageContext: resultImageContextText,
-                  metaText: b.metaText || `RT ${v}`,
-                  noScroll: !0,
-                  preserveLiveMedia: !0,
-                }),
-              renderCompletionAfterCommit());
-          } else
-            (t.userAlreadyAdded ||
-              completionMessages.push({
-                role: "user",
-                content: t.originalPrompt || e,
-                rawText: t.originalPrompt || e,
-                messageIndex: completionMessages.length,
-                ...(imageIdentityApi.createMessageTurnIdentity?.({ sessionId: n, submissionId: t.submissionId || p || `image-${completionMessages.length}`, role: 'user', sequence: completionMessages.length }) || {}),
-              }),
-              completionMessages.push({
-                role: "assistant",
-                ...imageAssistantIdentity,
-                content: w,
-                html: b.html,
-                rawText: `${b.raw}\n耗时：${v}`,
-                responseIndex: Number.isFinite(t.replaceAssistantIndex)
-                  ? t.replaceAssistantIndex
-                  : completionMessages.length,
-                imageContext: resultImageContextText,
-                kind: I.mode,
-                metaText: b.metaText || `RT ${v}`,
-              }),
-              await saveSessionMessages(n, completionMessages),
-              replaceLastSessionDisplayMessage(n, "assistant", b.html, {
-                html: !0,
-                rawText: `${b.raw}\n耗时：${v}`,
-                imageContext: resultImageContextText,
-                metaText: b.metaText || `RT ${v}`,
-              }));
-          const completedIndex = Number.isFinite(t.replaceAssistantIndex)
-            ? t.replaceAssistantIndex
-            : Number(c?.responseIndex);
+          if (!t.userAlreadyAdded) {
+            const userIdentity = active ? null : imageIdentityApi.createMessageTurnIdentity?.({
+              sessionId: n,
+              submissionId: t.submissionId || managedJobId || `image-${completionMessages.length}`,
+              role: 'user',
+              sequence: completionMessages.length,
+            });
+            completionMessages.push({
+              role: 'user',
+              content: t.originalPrompt || e,
+              rawText: t.originalPrompt || e,
+              messageIndex: completionMessages.length,
+              ...userIdentity,
+            });
+          }
+          const assistantMessage = {
+            role: 'assistant',
+            content: completionText,
+            html: rendered.html,
+            ...resultDetails,
+            responseIndex: replacing ? t.replaceAssistantIndex : completionMessages.length,
+            kind: imageContext.mode,
+          };
+          if (active) {
+            assistantMessage.imageJobId = managedJobId || '';
+            assistantMessage.displayItemId = c.id;
+          }
+          if (active && replacing) {
+            const index = t.replaceAssistantIndex;
+            const reply = { ...imageAssistantIdentity, ...assistantMessage };
+            if (completionMessages[index]?.role === 'assistant') {
+              completionMessages[index] = {
+                ...completionMessages[index],
+                ...reply,
+                messageId: imageAssistantIdentity.id,
+                replyToMessageId: imageAssistantIdentity.replyToMessageId || '',
+              };
+            } else {
+              completionMessages.splice(index, 0, reply);
+            }
+          } else {
+            completionMessages.push(active ? assistantMessage : { ...imageAssistantIdentity, ...assistantMessage });
+          }
+          await saveSessionMessages(n, completionMessages);
+          if (active) {
+            updateSessionDisplayItem(n, c, 'assistant', rendered.html, { ...displayOptions });
+            updateLiveDisplay(n, c, 'assistant', rendered.html, {
+              ...displayOptions, noScroll: true, preserveLiveMedia: true,
+            });
+            renderCompletionAfterCommit();
+          } else {
+            replaceLastSessionDisplayMessage(n, 'assistant', rendered.html, { html: true, ...resultDetails });
+          }
+          const completedIndex = replacing ? t.replaceAssistantIndex : Number(c.responseIndex);
           reconcileSuccessfulImageResult(
             n,
             c,
             {
-              id: p,
-              displayItemId: c?.id || "",
+              id: managedJobId,
+              displayItemId: c.id,
               responseIndex: Number.isFinite(completedIndex)
                 ? completedIndex
                 : void 0,
@@ -751,7 +545,7 @@
           (t.skipDurableSnapshot || clearDurableImageJob(), notifyInterfaceCompleted(), playDoneSound());
         } catch (e) {
           const statusCode = Number(e?.statusCode || e?.status || 0);
-          const rejectedBeforeJob = !p && statusCode >= 400 && statusCode < 500;
+          const rejectedBeforeJob = !managedJobId && statusCode >= 400 && statusCode < 500;
           const terminalJobFailure = e?.terminalJob === true;
           if (terminalJobFailure) serverJobTerminal = true;
           const renderFailure = rejectedBeforeJob || terminalJobFailure;
@@ -765,7 +559,6 @@
               e.userMessage = message;
               e.message = message;
             }
-            if (!c) throw e;
             try {
               updateSessionDisplayItem(n, c, 'error', message, {
                 rawText: message,
@@ -787,10 +580,9 @@
           }
           throw e;
         } finally {
-          (p && serverJobTerminal ? releaseTerminalServerJob(p) : Promise.resolve(),
-            A.forEach((e) => state.followingImageJobs.delete(e)),
-            p && state.followingImageJobs.delete(p),
-            l && clearInterval(l));
+          if (serverJobTerminal) releaseTerminalServerJob(managedJobId);
+          for (const id of followedJobIds) state.followingImageJobs.delete(id);
+          if (l) clearInterval(l);
         }
       }
     }

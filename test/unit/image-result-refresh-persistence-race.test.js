@@ -31,7 +31,7 @@ function copyMessages(messages = []) {
   return messages.map(message => ({ ...message }));
 }
 
-async function testImageCompletionCommitsIntoLatestCanonicalArrayAfterSessionResync() {
+async function completeImageDuringSessionChange(changeSession) {
   const session = {
     id: 'session-image-refresh-race',
     messages: [{ role: 'user', content: 'draw a blue lighthouse', rawText: 'draw a blue lighthouse', messageIndex: '0' }],
@@ -136,15 +136,20 @@ async function testImageCompletionCommitsIntoLatestCanonicalArrayAfterSessionRes
       };
     },
     updateSessionDisplayItem,
+    replaceLastSessionDisplayMessage(sessionId, role, content, options) {
+      assert.strictEqual(sessionId, session.id);
+      updateSessionDisplayItem(sessionId, liveItem, role, content, options);
+    },
     updateMessage: noop,
     setImageContext: noop,
     cloneMessageList: copyMessages,
-    saveSessionMessages: async (_sessionId, incoming) => {
+    saveSessionMessages: async (sessionId, incoming) => {
+      assert.strictEqual(sessionId, session.id);
       session.messages = sessionPersistence.compactAdjacentDuplicateMessages([
         ...copyMessages(session.messages),
         ...copyMessages(incoming),
       ]);
-      state.messages = copyMessages(session.messages);
+      if (state.activeSessionId === session.id) state.messages = copyMessages(session.messages);
       // Simulate a focus/pageshow session resync that rebuilds the active DOM
       // while the canonical image save is in flight. The pre-save connectivity
       // snapshot was true, but the original live node is now detached.
@@ -170,11 +175,16 @@ async function testImageCompletionCommitsIntoLatestCanonicalArrayAfterSessionRes
   await resultPreparationReached;
   assert.strictEqual(liveItem.responseIndex, '1',
     'a pending image result created after an existing user turn must be anchored to that turn before completion');
-  // A session checkpoint/switch re-projects the active canonical history to a
-  // new array while the image result is still being persisted to IndexedDB.
-  state.messages = copyMessages(session.messages);
+  changeSession(state, session);
   releaseResultPreparation();
   await completion;
+  return { state, session, liveItem, renderCalls };
+}
+
+async function testImageCompletionCommitsIntoLatestCanonicalArrayAfterSessionResync() {
+  const { session, renderCalls } = await completeImageDuringSessionChange((state, original) => {
+    state.messages = copyMessages(original.messages);
+  });
 
   const completed = session.messages.find(message => message.role === 'assistant');
   assert.ok(completed, 'the completed image must be committed to the canonical session after a working-array replacement');
@@ -182,6 +192,23 @@ async function testImageCompletionCommitsIntoLatestCanonicalArrayAfterSessionRes
     'the canonical completion must retain the durable image descriptor used after refresh');
   assert.strictEqual(renderCalls, 1,
     'a detached live image node must be replaced by one canonical active-session render after commit');
+}
+
+async function testImageCompletionAfterSwitchOnlyUpdatesTheOriginalSession() {
+  const other = { id: 'other-session', messages: [{ role: 'user', content: 'another question' }] };
+  const { state, session, liveItem, renderCalls } = await completeImageDuringSessionChange(state => {
+    state.sessions.push(other);
+    state.activeSessionId = other.id;
+    state.messages = copyMessages(other.messages);
+  });
+  assert.deepStrictEqual(state.messages, other.messages);
+  assert.strictEqual(renderCalls, 0);
+  assert.deepStrictEqual(session.messages.map(message => message.role), ['user', 'assistant']);
+  const reply = session.messages[1];
+  assert.strictEqual(reply.responseIndex, '1');
+  assert.strictEqual(reply.id, liveItem.messageId);
+  assert.strictEqual(reply.imageContext, liveItem.imageContext);
+  assert.strictEqual(JSON.parse(reply.imageContext).attachments[0].src, 'indexeddb://generated-refresh-result');
 }
 
 async function testLiveNodeDetachedDuringCanonicalSaveFallsBackToCanonicalRender() {
@@ -464,6 +491,7 @@ function testMarkerOnlyCompletionDoesNotDiscardRecoverablePendingImageProjection
 
 module.exports = [
   testImageCompletionCommitsIntoLatestCanonicalArrayAfterSessionResync,
+  testImageCompletionAfterSwitchOnlyUpdatesTheOriginalSession,
   testLiveNodeDetachedDuringCanonicalSaveFallsBackToCanonicalRender,
   testMarkerOnlyCompletionCannotWinCanonicalImageMerge,
   testReconciliationRequiresCanonicalDurableImageAndKeepsRichWinner,

@@ -892,7 +892,8 @@ async function testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget() {
   });
 
   assert.ok(contract.AGENT_MAX_MODEL_ROUNDS >= 20, 'default round budget must cover legitimate multi-step MCP workflows');
-  assert.ok(contract.AGENT_MAX_TOOL_CALLS >= 19, 'default tool budget must cover legitimate multi-step MCP workflows');
+  assert.strictEqual(contract.AGENT_MAX_TOOL_CALLS, 64, 'default tool-call budget must allow 64 tool calls per run');
+  assert.strictEqual(contract.AGENT_MAX_TOOL_ACTIONS, 64, 'default tool-action budget must allow 64 tool actions per run');
   assert.strictEqual(result.status, 'done');
   assert.strictEqual(result.rounds, 20);
   assert.strictEqual(result.toolCalls, 19);

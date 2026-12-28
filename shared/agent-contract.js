@@ -13,8 +13,8 @@
   const AGENT_TRACE_VERSION = 'agent_trace.v1';
   // Bounded budget: covers multi-step MCP and 2000 tools in 128-tool batches without allowing loops.
   const AGENT_MAX_MODEL_ROUNDS = 24;
-  const AGENT_MAX_TOOL_CALLS = 32;
-  const AGENT_MAX_TOOL_ACTIONS = 32;
+  const AGENT_MAX_TOOL_CALLS = 64;
+  const AGENT_MAX_TOOL_ACTIONS = 64;
   const AGENT_WEB_SEARCH_MAX_CALLS = 1;
   const AGENT_MCP_TOOL_BATCH_SIZE = 128;
   const AGENT_READY_TOOL_NAME = 'chatui_ready_to_answer';

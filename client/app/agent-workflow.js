@@ -1335,6 +1335,18 @@
       .trim();
   }
 
+  function mergeAgentReasoning(streamedValue, finalValue) {
+    const streamed = cleanAgentText(streamedValue);
+    const final = cleanAgentText(finalValue);
+    if (!streamed) return final;
+    if (!final) return streamed;
+    const streamedComparable = streamed.replace(/\s+/g, ' ');
+    const finalComparable = final.replace(/\s+/g, ' ');
+    if (streamedComparable.includes(finalComparable)) return streamed;
+    if (finalComparable.includes(streamedComparable)) return final;
+    return `${streamed}\n${final}`;
+  }
+
   function appendBudgetedSection(base = '', section = '', maxChars = MAX_MESSAGE_CHARS, { minChars = 24 } = {}) {
     const current = String(base || '');
     const next = String(section || '').trim();
@@ -2843,9 +2855,11 @@
     async function finalizeSuccess(finalJob, context, options = {}) {
       const finalMessage = finalJob?.data?.choices?.[0]?.message || {};
       const finalText = cleanAgentText(options.finalText !== undefined ? options.finalText : finalMessage.content || '');
-      const finalReasoning = cleanAgentText(options.finalReasoning !== undefined
+      const streamedReasoning = cleanAgentText(context.lastReasoning || context.liveItem?.reasoningText || '');
+      const resolvedFinalReasoning = cleanAgentText(options.finalReasoning !== undefined
         ? options.finalReasoning
         : (finalMessage.reasoning_content || finalMessage.reasoning || ''));
+      const finalReasoning = mergeAgentReasoning(streamedReasoning, resolvedFinalReasoning);
       const elapsedText = formatDurationText(finalJob, context);
       const artifactResult = options.artifactResult || await resolveArtifactImages(finalJob, context);
 
@@ -2969,16 +2983,18 @@
         context.outputVisible = true;
         dismissLiveWaitingSurface(context);
         if (finalReasoning && typeof deps.updateReasoning === 'function') {
-          deps.updateReasoning(node, finalReasoning, {
-            done: true,
-            allowPendingDone: true,
-            restoreHistory: true,
-            keepReasoning: true,
-            forceDisplay: true,
-            followActive: false,
-            forceScroll: false,
-            skipScroll: true,
-          });
+          if (!context.reasoningDone || finalReasoning !== context.lastReasoning) {
+            deps.updateReasoning(node, finalReasoning, {
+              done: true,
+              allowPendingDone: true,
+              restoreHistory: true,
+              keepReasoning: true,
+              forceDisplay: true,
+              followActive: false,
+              forceScroll: false,
+              skipScroll: true,
+            });
+          }
           context.reasoningDone = true;
         } else if (typeof deps.clearReasoning === 'function') {
           deps.clearReasoning(node);

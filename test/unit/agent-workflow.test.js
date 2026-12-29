@@ -4698,6 +4698,79 @@ async function testAgentWaitingTraceMeasuresStepDurations() {
   }
 }
 
+async function testAgentFinalizationKeepsStreamedReasoningWhenTerminalSnapshotOmitsIt() {
+  const dom = new JSDOM('<!doctype html><div id="messages"><article class="message assistant"><div class="bubble"><div class="content markdown-body"></div></div></article></div>');
+  const node = dom.window.document.querySelector('.message');
+  const fixture = makeFixture({ node });
+  fixture.state.reasoningMode = true;
+  const reasoning = reasoningWorkflow.createReasoningWorkflow({
+    state: fixture.state,
+    document: dom.window.document,
+    renderMarkdown: value => '<p>' + formatting.escapeHtml(String(value || '')) + '</p>',
+    bindInlineCopyButtons: () => {},
+    commitStreamingOutput: () => true,
+    scrollToActiveOutput: () => {},
+  });
+  fixture.deps.updateReasoning = reasoning.updateReasoning;
+  fixture.deps.clearReasoning = reasoning.clearReasoning;
+  let finalDisplayOptions = null;
+  fixture.deps.updateSessionDisplayItem = (sessionId, item, role, content, options = {}) => {
+    item.role = role;
+    item.rawText = options.rawText ?? content;
+    item.pending = options.pending ? '1' : '';
+    item.reasoningText = options.reasoning || '';
+    item.keepReasoning = !!options.keepReasoning && !!item.reasoningText;
+    finalDisplayOptions = { ...options };
+  };
+  const runningTrace = {
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '正在处理你的请求',
+    steps: [{ id: 'stage-understand', stage: 'understand', status: 'running', summary: '理解你的需求' }],
+  };
+  const snapshot = (message, status = 'running', trace = runningTrace) => ({
+    id: 'agentjob-reasoning-final',
+    status,
+    agentTrace: trace,
+    data: { choices: [{ message }] },
+    metrics: { durationMs: 120 },
+  });
+  let streamedPanel = null;
+  fixture.deps.startAgentJob = async () => snapshot({ content: '', reasoning_content: '' });
+  fixture.deps.waitJobEvent = async ({ onUpdate }) => {
+    onUpdate(snapshot({ content: '', reasoning_content: '先分析构图' }));
+    streamedPanel = node.querySelector('.reasoning-panel');
+    assert.ok(streamedPanel, 'streaming reasoning must render before completion');
+    const finalJob = snapshot(
+      { content: '图片已生成', reasoning_content: '' },
+      'done',
+      { ...runningTrace, status: 'ready', steps: [] },
+    );
+    onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const result = await agentWorkflow.createAgentWorkflow(fixture.deps).runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-reasoning-final',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: node,
+  });
+
+  assert.strictEqual(result.ok, true);
+  const panel = node.querySelector('.reasoning-panel');
+  assert.strictEqual(panel, streamedPanel, 'terminal snapshots without reasoning must keep the streamed reasoning panel');
+  assert.strictEqual(panel.dataset.collapsed, '1', 'the preserved reasoning panel must collapse as completed');
+  assert.match(panel.querySelector('.reasoning-content')?.textContent || '', /先分析构图/);
+  assert.strictEqual(finalDisplayOptions?.reasoning, '先分析构图',
+    'canonical display state must retain the streamed reasoning text');
+  assert.strictEqual(fixture.liveItem.reasoningText, '先分析构图');
+  assert.strictEqual(fixture.liveItem.agentReasoningDone, true);
+  dom.window.close();
+}
+
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testAgentKeepsTheFirstDisplayedImageWhenLaterWorkFails,
@@ -4724,6 +4797,7 @@ module.exports = [
   testAgentWorkflowClearsProvisionalTextAfterTextResetRevision,
   testAgentWorkflowKeepsProcessNarrationInCardAndNeverResurrectsWaitingSurface,
   testAgentStreamsReasoningAndDoesNotReinsertItAtCompletion,
+  testAgentFinalizationKeepsStreamedReasoningWhenTerminalSnapshotOmitsIt,
   testAgentReasoningStartsWhenFirstDeltaFollowsToolExecution,
   testAgentReasoningChunksKeepWaitingTraceDomStable,
   testAgentLiveImageHostSurvivesTextStreamingAndCompletion,

@@ -82,6 +82,25 @@ function testCompletedReasoningCollapsesAndCanBeReopened() {
   fixture.dispose();
 }
 
+function testCompletedReasoningPanelKeepsFullBubbleWidthBesideSingleImage() {
+  const fixture = createReasoningFixture(
+    '<div class="content"><div class="generated-image-grid generated-image-batch-grid"><div class="generated-image-batch-slot"><img class="generated-thumb" alt="poster"></div></div></div>',
+  );
+  const bubble = fixture.message.querySelector('.bubble');
+  const content = fixture.message.querySelector('.content');
+
+  fixture.workflow.updateReasoning(fixture.message, 'step one', { done: true });
+  assert.strictEqual(fixture.dom.window.getComputedStyle(bubble).width, '100%',
+    'a completed reasoning panel must keep the message bubble at the available width beside a single image');
+  assert.strictEqual(fixture.dom.window.getComputedStyle(content).width, 'fit-content',
+    'the image content itself must remain shrink-wrapped inside the full-width bubble');
+
+  fixture.workflow.forceRemoveReasoning(fixture.message);
+  assert.strictEqual(fixture.dom.window.getComputedStyle(bubble).width, 'fit-content',
+    'a single image without reasoning must keep its compact bubble width');
+  fixture.dispose();
+}
+
 function testDismissingIntentTraceRemovesTheWaitingSurfaceState() {
   const fixture = createReasoningFixture(
     '<details class="intent-reasoning-trace intent-waiting-surface is-running" open><summary><span class="intent-reasoning-title is-current-status">正在处理 已等待 122 秒</span></summary><div class="intent-reasoning-steps"></div></details>',
@@ -550,6 +569,7 @@ function testExpandedWaitingTimelineIsReadableAcrossSkins() {
 module.exports = [
   testLiveReasoningPanelUsesADistinctTintedSurface,
   testCompletedReasoningCollapsesAndCanBeReopened,
+  testCompletedReasoningPanelKeepsFullBubbleWidthBesideSingleImage,
   testDismissingIntentTraceRemovesTheWaitingSurfaceState,
   testLiveReasoningPanelKeepsOriginalOrderBeforeProcessTimeline,
   testLiveReasoningBodyStaysBoundedAndFollowsLatestChunk,

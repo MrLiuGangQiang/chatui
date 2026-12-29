@@ -4171,6 +4171,14 @@ body{
 .message.user .content:has(.user-attachment-preview-grid){
   margin-left:auto!important;
 }
+/* Reasoning shares the bubble with image results; keep the panel full-width without widening image-only bubbles. */
+.message.assistant .bubble:has(> .reasoning-panel):has(.generated-image-grid),
+.message.error .bubble:has(> .reasoning-panel):has(.generated-image-grid),
+.message.assistant .content:has(> .reasoning-panel):has(.generated-image-grid),
+.message.error .content:has(> .reasoning-panel):has(.generated-image-grid){
+  width:100%!important;
+  max-width:100%!important;
+}
 
 @media (max-width:840px){
   :root{--ds-chat-column:calc(100vw - 24px)!important;}

@@ -8,6 +8,7 @@ const { normalizeBaseUrl } = require('../security/url-policy');
 const { DEFAULT_UPSTREAM_BASE_URL } = require('../config');
 const { normalizeExtraHeaders } = require('../proxy/headers');
 const { publicJob, respondJobError } = require('./common');
+const { mergeReasoningText } = require('./reasoning');
 const { JOB_RESPONSE_HEADERS, sendJobNotFound } = require('./http-contract');
 const { pathSegments, getJobIdFromUrl } = require('./job-url');
 const {
@@ -579,7 +580,7 @@ async function runAgentJob(job, {
     releasePrivateJobData(job);
     if (!signal.aborted) {
       message.content = String(result?.text ?? message.content);
-      message.reasoning_content = String(result?.reasoning ?? message.reasoning_content);
+      message.reasoning_content = mergeReasoningText(message.reasoning_content, result?.reasoning);
       job.agentTrace = contract.normalizeTrace({
         ...(result?.trace || job.agentTrace),
         status: 'ready',

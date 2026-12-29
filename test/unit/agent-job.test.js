@@ -1482,8 +1482,99 @@ async function testAgentJobHandlersDoNotRunLosingRedisClaim() {
   assert.strictEqual(agentJobs.has(jobId), false, 'a losing local placeholder must not shadow the persisted winner');
 }
 
+async function testRunAgentJobPreservesStreamedReasoningWhenFinalResultIsEmpty() {
+  const job = createAgentJob('agentjob-reasoning-empty', {
+    request: makeRequest({ capabilities: { webSearch: false, images: true, mcp: { enabled: false } } }),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+  });
+  const liveReasoning = [];
+  const result = await runAgentJob(job, {
+    notifyJob(current) {
+      liveReasoning.push(current.data?.choices?.[0]?.message?.reasoning_content || '');
+    },
+    createDriver: () => fakeDriver(({ onReasoningDelta }) => {
+      onReasoningDelta('先分析构图');
+      return {
+        text: '',
+        reasoning: '',
+        streamedText: true,
+        streamedReasoning: true,
+        functionCalls: [{
+          callId: 'img_reasoning_empty',
+          name: 'image_generate',
+          arguments: JSON.stringify({ prompt: '猫', count: 1, task_count: 1, image_only: true }),
+        }],
+      };
+    }),
+    createRuntime: options => ({
+      listTools: createAgentToolRuntime(options).listTools,
+      execute() {
+        const image = { id: 'art_reasoning_empty', kind: 'image', mime: 'image/png', filename: 'cat.png', byteLength: 4 };
+        options.artifacts.push(image);
+        return { content: 'ok', artifacts: [image] };
+      },
+    }),
+  });
+
+  assert.strictEqual(result.status, 'done', result.error);
+  assert.ok(liveReasoning.includes('先分析构图'), 'the live agent job must expose streamed reasoning');
+  assert.strictEqual(result.data.choices[0].message.reasoning_content, '先分析构图',
+    'terminal finalization must not overwrite streamed reasoning with an empty final result');
+}
+
+async function testRunAgentJobKeepsEarlierRoundReasoningAtCompletion() {
+  let round = 0;
+  const job = createAgentJob('agentjob-reasoning-rounds', {
+    request: makeRequest({ capabilities: { webSearch: false, images: true, mcp: { enabled: false } } }),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+  });
+  const result = await runAgentJob(job, {
+    createDriver: () => fakeDriver(({ onReasoningDelta }) => {
+      round += 1;
+      if (round === 1) {
+        onReasoningDelta('先分析构图');
+        return {
+          text: '',
+          reasoning: '先分析构图',
+          streamedText: true,
+          streamedReasoning: true,
+          functionCalls: [{
+            callId: 'img_reasoning_rounds',
+            name: 'image_generate',
+            arguments: JSON.stringify({ prompt: '猫', count: 1, task_count: 1, image_only: false }),
+          }],
+        };
+      }
+      onReasoningDelta('\n再整理说明');
+      return {
+        text: '图片已生成',
+        reasoning: '再整理说明',
+        streamedText: true,
+        streamedReasoning: true,
+        functionCalls: [],
+      };
+    }),
+    createRuntime: options => ({
+      listTools: createAgentToolRuntime(options).listTools,
+      execute() {
+        const image = { id: 'art_reasoning_rounds', kind: 'image', mime: 'image/png', filename: 'cat.png', byteLength: 4 };
+        options.artifacts.push(image);
+        return { content: 'ok', artifacts: [image] };
+      },
+    }),
+  });
+
+  assert.strictEqual(result.status, 'done', result.error);
+  assert.strictEqual(result.data.choices[0].message.reasoning_content, '先分析构图\n再整理说明',
+    'completion must preserve reasoning accumulated from earlier tool rounds');
+}
+
 module.exports = [
   testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot,
+  testRunAgentJobPreservesStreamedReasoningWhenFinalResultIsEmpty,
+  testRunAgentJobKeepsEarlierRoundReasoningAtCompletion,
   testRunAgentJobShowsImagePlanInProgressBeforeTheToolCallIsKnown,
   testRunAgentJobAppliesTextResetBeforeReplacementAnswer,
   testRunAgentJobKeepsToolNarrationInTraceAndNeverClearsBody,

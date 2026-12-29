@@ -180,9 +180,40 @@ function testCanonicalHistoryRestoresPersistedReasoning() {
   );
 }
 
+async function testChatRetryPreservesStreamedReasoningWhenFinalSnapshotOmitsIt() {
+  let attempts = 0;
+  const fixture = createPersistentReasoningWorkflow({
+    overrides: {
+      streamManagedChatCompletions: async (payload, config, jobId, onChunk) => {
+        attempts += 1;
+        if (attempts === 1) {
+          onChunk({ reasoning: '先核对答案', content: '', firstTokenMs: 8 });
+          throw new Error('temporary stream failure');
+        }
+        return { reasoning: '', content: 'final answer', firstTokenMs: 8, durationMs: 20 };
+      },
+    },
+  });
+
+  await fixture.workflow.sendChat('Question', [], null, {
+    sessionId: fixture.session.id,
+    requestPurpose: 'final_execution',
+    dispatchContract: makeDispatchContract({ operation: 'plain_chat', prompt: 'Question' }),
+    bindingEvidence: [],
+  });
+  await Promise.resolve();
+
+  assert.strictEqual(attempts, 2, 'the retry path must execute once after the transient failure');
+  assert.strictEqual(fixture.session.messages.at(-1).reasoning_content, '先核对答案',
+    'chat retry completion must retain reasoning already streamed before the failure');
+  assert.ok(fixture.reasoningCalls.some(call => call.content === '先核对答案' && call.done === true),
+    'the completed chat message must keep its reasoning panel after retry');
+}
+
 module.exports = [
   testCompletedReasoningPersistsInCanonicalHistory,
   testStreamingReasoningCheckpointsForRefreshRecovery,
+  testChatRetryPreservesStreamedReasoningWhenFinalSnapshotOmitsIt,
   testReasoningRendererPersistsAndRestoresMarkdown,
   testCanonicalHistoryRestoresPersistedReasoning,
 ];

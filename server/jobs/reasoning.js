@@ -37,4 +37,25 @@ function normalizeContentText(value) {
   return String(value || '');
 }
 
-module.exports = { normalizeReasoningText, normalizeContentText };
+function mergeReasoningText(...values) {
+  let merged = '';
+  for (const value of values) {
+    const next = normalizeReasoningText(value).trim();
+    if (!next) continue;
+    if (!merged) {
+      merged = next;
+      continue;
+    }
+    const mergedComparable = merged.replace(/\s+/g, ' ');
+    const nextComparable = next.replace(/\s+/g, ' ');
+    if (mergedComparable.includes(nextComparable)) continue;
+    if (nextComparable.includes(mergedComparable)) {
+      merged = next;
+      continue;
+    }
+    merged = `${merged}\n${next}`;
+  }
+  return merged;
+}
+
+module.exports = { normalizeReasoningText, mergeReasoningText, normalizeContentText };

@@ -3,10 +3,17 @@
 
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  if (root?.ChatUICore?.registerModule) {
-    try { root.ChatUICore.registerModule('fileInputs', api); }
-    catch (err) {
-      if (!/already registered/i.test(String(err?.message || err))) throw err;
+  if (root) {
+    const FILE_INPUTS_SYMBOL = Symbol.for('chatui.shared.file-inputs.v1');
+    try {
+      Object.defineProperty(root, FILE_INPUTS_SYMBOL, {
+        value: api,
+        configurable: true,
+        enumerable: false,
+        writable: false,
+      });
+    } catch {
+      root[FILE_INPUTS_SYMBOL] = api;
     }
   }
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function createChatUIFileInputs() {

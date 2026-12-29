@@ -174,7 +174,7 @@ function summarizeTools(tools = [], options = {}) {
     count: tools.length,
     names: tools.slice(0, 50).map(t => {
       if (!t || typeof t !== 'object') return '';
-      return String(t.function?.name || t.type || '');
+      return String(t.function?.name || t.name || t.type || '');
     }).filter(Boolean),
   };
 }

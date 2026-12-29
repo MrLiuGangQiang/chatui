@@ -327,17 +327,88 @@ function testConfigSelectPortalsMenuAndCommitsFirstOptionActivation() {
   }
 }
 
+function testConfigSelectStaysOpenDuringUnrelatedStreamingScroll() {
+  const dom = new JSDOM(`
+    <div id="messages"><div class="message"></div></div>
+    <div id="configModal" class="modal show">
+      <div class="config-dialog">
+        <div class="config-grid">
+          <label>
+            <span>聊天模型</span>
+            <select id="chatModel">
+              <option value="chat-a">chat-a</option>
+              <option value="chat-b">chat-b</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+  `, { url: 'https://chatui.example/' });
+  const { window } = dom;
+  const document = window.document;
+  try {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    const workflow = customSelect.createCustomSelectWorkflow({
+      getElement: id => document.getElementById(id),
+      document,
+      window,
+    });
+    workflow.enhanceConfigSelects(['chatModel']);
+    const select = document.getElementById('chatModel');
+    const wrapper = select.closest('.custom-select');
+    const trigger = wrapper.querySelector('.custom-select-trigger');
+    const menu = wrapper.querySelector('.custom-select-menu');
+    trigger.getBoundingClientRect = () => ({ left: 120, right: 380, top: 162, bottom: 200, width: 260, height: 38 });
+    menu.getBoundingClientRect = () => ({ left: 120, right: 380, top: 208, bottom: 408, width: 260, height: 200 });
+
+    trigger.dispatchEvent(new window.Event('pointerdown', { bubbles: true, cancelable: true }));
+    const option = menu.querySelector('[data-value="chat-b"]');
+    option.focus();
+    assert.strictEqual(wrapper.classList.contains('open'), true);
+    assert.strictEqual(document.activeElement, option, 'portaled options must be focusable');
+
+    document.getElementById('messages').dispatchEvent(new window.Event('scroll'));
+    assert.strictEqual(wrapper.classList.contains('open'), true,
+      'streaming scroll behind the modal must not close the settings dropdown');
+    assert.strictEqual(document.activeElement, option,
+      'streaming scroll must not steal focus from the dropdown option');
+
+    document.querySelector('.config-grid').dispatchEvent(new window.Event('scroll'));
+    assert.strictEqual(wrapper.classList.contains('open'), false,
+      'scrolling the dropdown owner container must still close it');
+  } finally {
+    dom.window.close();
+  }
+}
+
 function testIndexConfigExposesDedicatedAgentModelSelector() {
   const root = path.join(__dirname, '..', '..');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.match(index, /<span>Agent 模型<\/span>\s*<select id="agentModel"><\/select>/);
+  assert.match(index, /<label class="model-config-row-label" for="chatModel">聊天模型<\/label>\s*<div class="model-config-switch">\s*<select id="chatModel" aria-label="聊天模型"><\/select>\s*<select id="defaultChatReasoningType"/,
+    'the original chat model row must include its own inline reasoning selector');
+  assert.match(index, /<label class="model-config-row-label" for="agentModel">Agent 模型<\/label>\s*<div class="model-config-switch">\s*<select id="agentModel" aria-label="Agent 模型"><\/select>\s*<select id="defaultAgentReasoningType"/,
+    'the original Agent model row must include its own inline reasoning selector');
+  assert.ok(index.includes('<option value="follow" data-level="follow" selected>跟随聊天</option>'),
+    'Agent reasoning must offer follow-chat and select it by default');
+  assert.ok(!index.includes('id="defaultReasoningType"'), 'the separate default reasoning row must stay removed');
   assert.ok(!index.includes('id="searchModel"'), 'local search model selector must stay removed');
   assert.ok(!index.includes('搜索模型'), 'search model must be configured in the admin console');
   const flatTheme = fs.readFileSync(path.join(root, 'styles/flat-theme.css'), 'utf8');
-  assert.match(flatTheme, /#configModal \.model-config-layout\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)!important/,
-    'the conversation and image model groups should sit side by side');
+  assert.match(flatTheme, /#configModal \.config-primary-grid\{[^}]*grid-template-columns:minmax\(0,\.88fr\) minmax\(0,1\.12fr\)!important/,
+    'the original connection and model card proportions must be preserved');
+  assert.match(flatTheme, /#configModal \.model-config-layout\{[^}]*grid-template-columns:minmax\(0,1\.12fr\) minmax\(0,\.88fr\)!important/,
+    'the image group may shift slightly right to give the inline reasoning controls room');
+  assert.match(flatTheme, /#configModal \.image-model-group\{[^}]*border-left:1px solid var\(--config-line\)!important/,
+    'the side-by-side image group must keep a visible section divider');
   assert.match(flatTheme, /#configModal \.model-config-group\{[^}]*grid-template-columns:minmax\(0,1fr\)!important/,
     'chat and Agent selectors should stack without an empty third column');
+  assert.match(flatTheme, /#configModal \.model-config-row\{[^}]*grid-template-columns:minmax\(0,1fr\)!important/,
+    'each original model label must sit above its inline model-and-reasoning switch');
+  assert.match(flatTheme, /#configModal \.model-config-switch\{[^}]*display:flex!important/,
+    'model and reasoning selectors must share one inline switch');
+  assert.match(flatTheme, /#configModal \.model-config-switch>\.custom-select:first-child \.custom-select-trigger,[\s\S]*?border-right:0!important;[\s\S]*?border-radius:8px 0 0 8px!important/,
+    'model and reasoning selectors must render as one segmented control');
   assert.ok(!/#configModal \.model-config-layout\{[^}]*grid-template-columns:repeat\(3,/.test(flatTheme));
   assert.ok(!/#configModal \.model-config-group\{[^}]*grid-template-columns:repeat\(3,/.test(flatTheme));
   assert.ok(index.includes('id="chatModel"'), 'chat model selector must remain available as the Agent fallback');
@@ -346,8 +417,29 @@ function testIndexConfigExposesDedicatedAgentModelSelector() {
 
 function testConfigCustomSelectEnhancesAgentModelControl() {
   const dom = new JSDOM(`
-    <select id="chatModel"><option value="chat-main">chat-main</option></select>
-    <select id="agentModel"><option value="chat-main">chat-main</option></select>
+    <div class="model-config-row">
+      <label class="model-config-row-label" for="chatModel">聊天模型</label>
+      <div class="model-config-switch">
+        <select id="chatModel" aria-label="聊天模型"><option value="chat-main">chat-main</option></select>
+        <select id="defaultChatReasoningType" data-menu-title="思考强度" aria-label="聊天模型默认思考强度">
+          <option value="none" data-level="none">不思考</option>
+          <option value="low" data-level="low">低</option>
+          <option value="high" data-level="high">高</option>
+        </select>
+      </div>
+    </div>
+    <div class="model-config-row">
+      <label class="model-config-row-label" for="agentModel">Agent 模型</label>
+      <div class="model-config-switch">
+        <select id="agentModel" aria-label="Agent 模型"><option value="chat-main">chat-main</option></select>
+        <select id="defaultAgentReasoningType" data-menu-title="思考强度" aria-label="Agent 模型默认思考强度">
+          <option value="follow" data-level="follow">跟随聊天</option>
+          <option value="none" data-level="none">不思考</option>
+          <option value="medium" data-level="medium">中</option>
+          <option value="xhigh" data-level="xhigh">超高</option>
+        </select>
+      </div>
+    </div>
   `);
   const workflow = customSelect.createCustomSelectWorkflow({
     getElement: id => dom.window.document.getElementById(id),
@@ -357,6 +449,48 @@ function testConfigCustomSelectEnhancesAgentModelControl() {
   workflow.enhanceConfigSelects();
   assert.ok(dom.window.document.getElementById('agentModel').closest('.custom-select'),
     'Agent model selector must use the same custom select treatment as chat and image models');
+  for (const id of ['defaultChatReasoningType', 'defaultAgentReasoningType']) {
+    assert.ok(dom.window.document.getElementById(id).closest('.custom-select'),
+      `${id} must use the same custom select treatment as model selectors`);
+  }
+  const chatModelTrigger = dom.window.document
+    .getElementById('chatModel')
+    .closest('.custom-select')
+    .querySelector('.custom-select-trigger');
+  assert.strictEqual(chatModelTrigger.getAttribute('aria-label'), '聊天模型',
+    'the custom select trigger must preserve the model row label');
+  const agentDefaultTrigger = dom.window.document
+    .getElementById('defaultAgentReasoningType')
+    .closest('.custom-select')
+    .querySelector('.custom-select-trigger');
+  assert.strictEqual(agentDefaultTrigger.getAttribute('aria-label'), 'Agent 模型默认思考强度',
+    'the custom select trigger must preserve the reasoning selector accessible name');
+  assert.strictEqual(agentDefaultTrigger.querySelector('.custom-select-main-text')?.textContent, '跟随聊天',
+    'the compact Agent trigger must show the Chinese follow-chat label');
+  const agentDefaultMenu = dom.window.document
+    .getElementById('defaultAgentReasoningType')
+    .closest('.custom-select')
+    .querySelector('.custom-select-menu');
+  assert.strictEqual(agentDefaultMenu.querySelector('.custom-select-menu-title')?.textContent, '思考强度',
+    'the reasoning dropdown must expose its section title');
+  assert.deepStrictEqual(
+    [...agentDefaultMenu.querySelectorAll('.custom-select-option')].map(item => ({
+      zh: item.querySelector('.custom-select-main-text')?.textContent,
+      level: item.querySelector('.custom-select-option-level')?.textContent,
+    })),
+    [
+      { zh: '跟随聊天', level: 'follow' },
+      { zh: '不思考', level: 'none' },
+      { zh: '中', level: 'medium' },
+      { zh: '超高', level: 'xhigh' },
+    ],
+    'reasoning menu options must show both Chinese labels and real English effort levels',
+  );
+  assert.strictEqual(
+    dom.window.document.getElementById('defaultAgentReasoningType').closest('.custom-select').querySelector('.custom-select-trigger .custom-select-option-level'),
+    null,
+    'the compact trigger must stay Chinese-only while the menu shows the English level',
+  );
   assert.strictEqual(dom.window.document.getElementById('searchModel'), null);
 }
 
@@ -368,6 +502,7 @@ module.exports = [
   testModelCoreClassifiesExplicitInferredAndUnknownCapabilities,
   testBrowserModelFacadeKeepsUnknownModelsAvailableToBothSelectors,
   testConfigSelectPortalsMenuAndCommitsFirstOptionActivation,
+  testConfigSelectStaysOpenDuringUnrelatedStreamingScroll,
   testIndexConfigExposesDedicatedAgentModelSelector,
   testConfigCustomSelectEnhancesAgentModelControl,
   testAgentModelDropdownFloatsWithoutExpandingConfigGridOverflow,

@@ -17,8 +17,9 @@
       hasImageStylePromptOverride: false,
       chatModel: '',
       promptDraft: '',
-      reasoningMode: false,
-      reasoningType: 'none',
+      // Unset until first activation; an explicit false belongs to this session.
+      reasoningMode: undefined,
+      reasoningType: '',
       createdAt: now(),
       updatedAt: now(),
       snapshotUpdatedAt: 0,

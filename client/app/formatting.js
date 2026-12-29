@@ -3,6 +3,8 @@
 
   const executionStatus = root?.[Symbol.for('chatui.module-registry.v1')]?.get('executionStatus')
     || (typeof require === 'function' ? require('./execution-status') : {});
+  const markdown = root?.[Symbol.for('chatui.module-registry.v1')]?.get('markdownRenderer')
+    || (typeof require === 'function' ? require('./markdown/markdown-engine') : null);
 
   function formatElapsed(ms) {
     if (Number.isFinite(ms) && ms < 1000) return ms > 0 && ms < 1 ? '<1ms' : `${Math.max(0, Math.round(ms))}ms`;
@@ -319,7 +321,38 @@
     );
   }
 
-  function liveToolOutputHtml(step = {}) {
+  let traceEngine = null;
+  const previewInputs = new WeakMap();
+
+  function renderTraceMarkdown(text) {
+    if (!text) return '';
+    if (!traceEngine && markdown?.hasCriticalMarkdownPlugins?.() !== false) {
+      // Keep the answer engine untouched. Process text cannot inject markup or
+      // trigger image downloads, and streaming code needs no auto-highlighting.
+      traceEngine = markdown?.createMarkdownEngine?.();
+      if (traceEngine) {
+        traceEngine.md.set({ html: false, highlight: null });
+        traceEngine.md.renderer.rules.image = (tokens, index) => escapeHtml(tokens[index].content);
+      }
+    }
+    return traceEngine ? traceEngine.render(text).trim() : escapeHtml(text);
+  }
+
+  function updateTracePreviewText(body, text) {
+    if (!body || previewInputs.get(body) === text) return;
+    const html = renderTraceMarkdown(text);
+    if (body.innerHTML !== html) body.innerHTML = html;
+    if (traceEngine) previewInputs.set(body, text);
+  }
+
+  function tracePreviewHtml(text, key, extraClass = '') {
+    const field = key === 'progress' ? 'data-intent-progress-text="true"' : 'class="intent-reasoning-live-text"';
+    return `<div class="intent-reasoning-preview${extraClass}" data-trace-preview="${escapeAttr(key)}">`
+      + `<div ${field}>${renderTraceMarkdown(text)}</div>`
+      + '<button type="button" aria-expanded="false" hidden></button></div>';
+  }
+
+  function liveToolOutputHtml(step = {}, index = 0) {
     if (String(step?.capability || '') !== 'web_search' && !hasLiveToolOutput(step)) return '';
     const liveText = typeof step?.liveText === 'string' ? step.liveText : '';
     const liveReasoning = typeof step?.liveReasoning === 'string' ? step.liveReasoning : '';
@@ -331,11 +364,10 @@
     return `<div class="intent-reasoning-step-live" data-live-tool-output="true"${liveHidden}>`
       + `<div class="intent-reasoning-live-block" data-live-field="reasoning"${reasoningHidden}>`
       + `<span class="intent-reasoning-live-label">思考</span>`
-      + `<div class="intent-reasoning-live-text">${escapeHtml(liveReasoning)}</div>`
+      + tracePreviewHtml(liveReasoning, `reasoning:${step.id || index}`)
       + `</div>`
       + `<div class="intent-reasoning-live-block" data-live-field="text"${textHidden}>`
-      + `<span class="intent-reasoning-live-label">搜索输出</span>`
-      + `<div class="intent-reasoning-live-text">${escapeHtml(liveText)}</div>`
+      + tracePreviewHtml(liveText, `text:${step.id || index}`)
       + `</div>`
       + `<div class="intent-reasoning-live-sources" data-live-field="sources"${sourcesHidden}>已获取 ${liveSourceCount} 个来源</div>`
       + `</div>`;
@@ -359,13 +391,12 @@
     const progressStepIndex = progressText
       ? steps.findIndex(step => String(step?.stage || '') === 'understand' || String(step?.id || '') === 'stage-understand')
       : -1;
-    const progressBody = progressText ? escapeHtml(progressText) : '';
-    const stepProgressHtml = progressText
-      ? `<span class="intent-reasoning-progress-text intent-reasoning-step-progress" data-intent-progress-text="true">${progressBody}</span>`
+    const progressClass = progressStepIndex < 0 ? '' : ' intent-reasoning-step-progress';
+    const progressHtml = progressText
+      ? tracePreviewHtml(progressText, 'progress', ` intent-reasoning-progress-text${progressClass}`)
       : '';
-    const outerProgressHtml = progressText && progressStepIndex < 0
-      ? `<div class="intent-reasoning-progress-text" data-intent-progress-text="true">${progressBody}</div>`
-      : '';
+    const stepProgressHtml = progressStepIndex >= 0 ? progressHtml : '';
+    const outerProgressHtml = progressStepIndex < 0 ? progressHtml : '';
     const stepSummaries = [];
     const rows = steps.map((step, index) => {
       const status = ['running', 'completed', 'failed', 'pending'].includes(String(step?.status || ''))
@@ -376,7 +407,7 @@
       const isRunning = status === 'running';
       const hasProgress = progressStepIndex === index;
       const hasLive = hasLiveToolOutput(step);
-      const liveOutput = liveToolOutputHtml(step);
+      const liveOutput = liveToolOutputHtml(step, index);
       const marker = isRunning ? intentReasoningRunningMarker() : intentReasoningMarker(status);
       const statusText = stepStatusLabel(status);
       const durationValue = traceStepDurationMs(step, renderedAt);
@@ -465,24 +496,100 @@
     return changed;
   }
 
+  const previewSources = new WeakMap();
+  const expandedPositions = new WeakMap();
+
+  function resizeTracePreviews(entries, observer) {
+    for (const { target } of entries) {
+      if (target.isConnected) syncTracePreview(target);
+      else observer.unobserve(target);
+    }
+  }
+
+  function bindTracePreview(panel, body, toggle) {
+    // A tool status change replaces the timeline, but the live host survives.
+    const host = panel.closest('.agent-live-trace') || panel.closest('.intent-reasoning-trace') || panel;
+    const key = panel.dataset.tracePreview;
+    if (!expandedPositions.has(host)) expandedPositions.set(host, new Map());
+    const positions = expandedPositions.get(host);
+    const source = { key, positions };
+    previewSources.set(panel, source);
+    if (!traceEngine && markdown?.ensureMarkdownReady) {
+      markdown.ensureMarkdownReady({ await: true }).then(ready => {
+        if (!ready || !panel.isConnected || previewInputs.has(body)) return;
+        updateTracePreviewText(body, body.textContent);
+        syncTracePreview(panel);
+      });
+    }
+    panel.addEventListener('click', event => {
+      if (toggle.hidden || event.target.closest?.('a, input, label')) return;
+      if (positions.has(key)) {
+        if (event.target !== toggle) return;
+        positions.delete(key);
+      } else {
+        positions.set(key, null);
+      }
+      syncTracePreview(panel);
+      toggle.focus({ preventScroll: true });
+    });
+    body.addEventListener('scroll', () => {
+      if (!body.isConnected || !positions.has(key)) return;
+      // null follows new output; an explicit offset belongs to the reader.
+      const atEnd = body.scrollHeight - body.clientHeight - body.scrollTop <= 2;
+      positions.set(key, atEnd ? null : body.scrollTop);
+    });
+    const Observer = panel.ownerDocument.defaultView?.ResizeObserver;
+    if (Observer) new Observer(resizeTracePreviews).observe(panel);
+    return source;
+  }
+
+  function syncTracePreview(panel) {
+    const body = panel.firstElementChild;
+    const toggle = panel.lastElementChild;
+    if (!body || !toggle) return;
+    const source = previewSources.get(panel) || bindTracePreview(panel, body, toggle);
+    const expanded = source.positions.has(source.key);
+    const changed = source.expanded !== expanded;
+    if (changed) {
+      source.expanded = expanded;
+      panel.classList.toggle('is-expanded', expanded);
+      toggle.setAttribute('aria-expanded', String(expanded));
+      if (expanded) body.tabIndex = 0;
+      else body.removeAttribute('tabindex');
+    }
+    const height = body.clientHeight;
+    const overflow = height > 0 && body.scrollHeight > height + 1;
+    const label = expanded ? '收起' : overflow ? '展开' : '';
+    if (toggle.textContent !== label) toggle.textContent = label;
+    if (toggle.hidden === Boolean(label)) toggle.hidden = !label;
+    const position = source.positions.get(source.key);
+    if (expanded && position !== null) {
+      if (changed) body.scrollTop = position;
+    } else if (overflow) body.scrollTop = body.scrollHeight;
+    else if (changed) body.scrollTop = 0;
+    if (expanded && changed) {
+      const steps = panel.closest('.intent-reasoning-steps');
+      if (steps) scrollTraceItemIntoView(steps, panel);
+    }
+  }
+
   function scrollIntentReasoningToCurrent(node) {
     const steps = node?.classList?.contains?.('intent-reasoning-steps')
       ? node
       : node?.querySelector?.('.intent-reasoning-steps');
-    const progress = node?.classList?.contains?.('intent-reasoning-progress-text')
-      ? node
-      : node?.querySelector?.('.intent-reasoning-progress-text');
-    if (progress) {
-      const progressScrollHeight = Number(progress.scrollHeight) || 0;
-      const progressClientHeight = Number(progress.clientHeight) || 0;
-      if (progressScrollHeight > progressClientHeight) progress.scrollTop = progressScrollHeight;
-    }
-    if (!steps) return Boolean(progress);
+    const previews = node?.matches?.('[data-trace-preview]')
+      ? [node] : node?.querySelectorAll?.('[data-trace-preview]') || [];
+    for (const panel of previews) syncTracePreview(panel);
+    if (!steps) return previews.length > 0;
+    if (steps.querySelector?.('.intent-reasoning-preview.is-expanded')) return false;
     if (!steps.classList?.contains?.('is-scrollable')) return false;
+    return scrollTraceItemIntoView(steps, steps.querySelector?.('.intent-reasoning-step.is-current'));
+  }
+
+  function scrollTraceItemIntoView(steps, current) {
     const scrollHeight = Number(steps.scrollHeight) || 0;
     const clientHeight = Number(steps.clientHeight) || 0;
     const maxScroll = Math.max(0, scrollHeight - clientHeight);
-    const current = steps.querySelector?.('.intent-reasoning-step.is-current');
     if (!current || clientHeight <= 0) {
       steps.scrollTop = maxScroll;
       return true;
@@ -652,6 +759,7 @@
     currentTraceStep,
     traceStepDurationMs,
     intentReasoningHtml,
+    updateTracePreviewText,
     updateIntentReasoningDurations,
     hasLiveToolOutput,
     liveToolOutputHtml,

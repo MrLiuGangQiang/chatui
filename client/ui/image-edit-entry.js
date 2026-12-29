@@ -13,8 +13,7 @@
     + '.image-edit-entry{position:absolute;top:6px;right:6px;z-index:2;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:none;border-radius:999px;background:rgba(255,255,255,.24);color:#fff;box-shadow:0 2px 10px rgba(15,23,42,.28);cursor:pointer;backdrop-filter:blur(12px) saturate(170%);-webkit-backdrop-filter:blur(12px) saturate(170%);transition:transform .15s ease,box-shadow .15s ease,background .15s ease}'
     + '.image-edit-entry:hover{transform:translateY(-1px) scale(1.1);background:rgba(255,255,255,.36);box-shadow:0 4px 14px rgba(15,23,42,.36)}'
     + '.image-edit-entry:focus-visible{outline:2px solid #fff;outline-offset:2px}'
-    + '.image-edit-entry svg{width:16px;height:16px;flex:none;overflow:visible}'
-    + '.image-preview-edit{right:140px}';
+    + '.image-edit-entry svg{width:16px;height:16px;flex:none;overflow:visible}';
 
   function ensureImageEditStyle(documentRef) {
     if (!documentRef?.head || documentRef.getElementById?.(IMAGE_EDIT_STYLE_ID)) return;
@@ -51,7 +50,7 @@
     entry.title = '\u7f16\u8f91\u56fe\u7247';
     entry.setAttribute('aria-label', '\u7f16\u8f91\u56fe\u7247');
     entry.innerHTML = previewVariant
-      ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${PENCIL_PATH}"/><path d="${WAVE_PATH}"/></svg>`
+      ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${PENCIL_PATH}"/><path d="${WAVE_PATH}"/></svg><span class="image-preview-action-label">编辑</span>`
       : colorfulEditIcon();
     return entry;
   }

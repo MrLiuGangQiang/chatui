@@ -515,6 +515,11 @@ function testExpandedWaitingTimelineIsReadableAcrossSkins() {
     assert.strictEqual(detailStyle.whiteSpace, 'normal');
     assert.notStrictEqual(progressStyle.display, 'none');
     assert.notStrictEqual(progressTextStyle.display, 'none');
+    const previewStyle = dom.window.getComputedStyle(progressText.querySelector('[data-intent-progress-text]'));
+    assert.ok(!previewStyle.height || previewStyle.height === 'auto', 'short narration must only occupy its actual lines');
+    assert.strictEqual(previewStyle.maxHeight, '2lh', 'the narration must stop growing at two lines');
+    assert.strictEqual(previewStyle.overflow, 'hidden');
+    assert.ok(parseFloat(progressTextStyle.lineHeight) < 1.5, 'the compact preview must use tight line spacing');
     const understandRow = trace.querySelector('.intent-reasoning-step.has-progress');
     assert.ok(understandRow, 'the understand row must own the narration in every skin');
     assert.strictEqual(understandRow.querySelector('.intent-reasoning-step-title').textContent, '理解需求');

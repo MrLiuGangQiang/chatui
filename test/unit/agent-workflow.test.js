@@ -9,6 +9,7 @@ const agentService = require('../../client/services/agent-service');
 const formatting = require('../../client/app/formatting');
 const imageContextWorkflow = require('../../client/app/image-context-workflow');
 const reasoningWorkflow = require('../../client/app/reasoning-workflow');
+const { captureReasoningRequestSettings } = require('../../client/app/chat-workflow');
 const imageResultReconciliation = require('../../client/app/image-result-reconciliation');
 const { buildAgentInput } = require('../../server/services/agent/responses-driver.service');
 
@@ -355,6 +356,63 @@ async function testBuildAgentRequestIncludesResourcesAndMCPCapabilities() {
     allowedToolIds: [],
     clientTokens: {},
   }, 'an empty per-connection selection must disable MCP without a global toggle');
+}
+
+async function testBuildAgentRequestUsesDedicatedAgentReasoningDefault() {
+  const fixture = makeFixture({
+    deps: { captureReasoningRequestSettings },
+  });
+  fixture.state.defaultChatReasoningType = 'xhigh';
+  fixture.state.defaultAgentReasoningType = 'follow';
+  const workflow = agentWorkflow.createAgentWorkflow(fixture.deps);
+
+  const followed = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '请回答',
+    rawPromptText: '请回答',
+    currentUserMessageIndex: 0,
+    responseIndex: 1,
+  });
+  assert.strictEqual(followed.request.options.reasoningEnabled, true);
+  assert.strictEqual(followed.request.options.reasoningEffort, 'xhigh',
+    'Agent follow-chat must resolve to the chat default reasoning effort');
+
+  fixture.state.defaultAgentReasoningType = 'low';
+  const prepared = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '请回答',
+    rawPromptText: '请回答',
+    currentUserMessageIndex: 0,
+    responseIndex: 1,
+  });
+  assert.strictEqual(prepared.request.options.reasoningEnabled, true);
+  assert.strictEqual(prepared.request.options.reasoningEffort, 'low',
+    'an explicit Agent default must override follow-chat');
+
+  fixture.session.reasoningMode = false;
+  fixture.session.reasoningType = 'none';
+  const explicitOff = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '请回答',
+    rawPromptText: '请回答',
+    currentUserMessageIndex: 0,
+    responseIndex: 1,
+  });
+  assert.strictEqual(explicitOff.request.options.reasoningEnabled, false,
+    'an explicit session choice must override the Agent model default');
+  assert.strictEqual(explicitOff.request.options.reasoningEffort, 'none');
+
+  fixture.session.reasoningMode = true;
+  fixture.session.reasoningType = 'high';
+  const explicitHigh = await workflow.buildAgentRequest({
+    sessionId: fixture.session.id,
+    promptText: '请回答',
+    rawPromptText: '请回答',
+    currentUserMessageIndex: 0,
+    responseIndex: 1,
+  });
+  assert.strictEqual(explicitHigh.request.options.reasoningEnabled, true);
+  assert.strictEqual(explicitHigh.request.options.reasoningEffort, 'high');
 }
 
 async function testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride() {
@@ -3178,6 +3236,37 @@ async function testRunAgentPreservesDeliveredImagesWhenRestartedJobWasIncomplete
   assert.strictEqual(fixture.calls.persistedStorage.has(fixture.session.id), false);
 }
 
+async function testAgentKeepsTheFirstDisplayedImageWhenLaterWorkFails() {
+  for (const missing of [false, true]) {
+    const fixture = makeFixture();
+    const jobId = 'agentjob-one-of-sixteen';
+    const artifact = { id: 'art_img_1', filename: 'first.png', mime: 'image/png', kind: 'image', byteLength: 3 };
+    fixture.deps.imageResultToHtml = async ({ images }) => ({
+      html: '<div class=generated-image-grid></div>', imageContext: { attachments: images },
+    });
+    fixture.deps.waitJobEvent = async ({ onUpdate }) => {
+      onUpdate({
+        id: jobId, status: 'running', data: { artifacts: [artifact] },
+        agentTrace: { status: 'running', steps: [{
+          id: 'image', stage: 'execute_capability', capability: 'image', status: 'running',
+          requestedCount: 4, requestedTotal: 16, taskLimit: 16,
+        }] },
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.strictEqual(fixture.calls.persistedImages.length, 1);
+      throw Object.assign(new Error('后续任务失败'), missing ? { statusCode: 404 } : { terminalJob: true });
+    };
+    await assert.rejects(agentWorkflow.createAgentWorkflow(fixture.deps).runAgent({
+      jobId, sessionId: fixture.session.id, promptText: '生成十六张海报', responseIndex: 1,
+      liveItem: fixture.liveItem, assistantNode: fixture.node,
+    }), /后续任务失败/);
+    const saved = fixture.session.messages.find(message => message.role === 'assistant');
+    assert.ok(saved?.imageContext, 'already downloaded images must survive a later error');
+    assert.strictEqual(JSON.parse(saved.imageContext).attachments.length, 1);
+    assert.match(saved.metaText, /1\/16/);
+  }
+}
+
 async function testConcurrentAgentSessionsKeepLiveOutputIsolated() {
   const dom = new JSDOM('<!doctype html><div id="messages" data-session-id="session-a"></div>');
   const document = dom.window.document;
@@ -3659,6 +3748,13 @@ async function testAgentWorkflowStreamsSearchOutputInsideLiveToolCard() {
   const node = dom.window.document.querySelector('.message');
   const bubble = node.querySelector('.bubble');
   const contentNode = node.querySelector('.content');
+  const proto = dom.window.HTMLElement.prototype;
+  Object.defineProperties(proto, {
+    clientHeight: { configurable: true, get() { return this.classList.contains('intent-reasoning-live-text') ? 36 : 0; } },
+    scrollHeight: { configurable: true, get() {
+      return this.classList.contains('intent-reasoning-live-text') ? this.textContent.length * 24 : 0;
+    } },
+  });
   const fixture = makeFixture({
     node,
     deps: {
@@ -3711,7 +3807,7 @@ async function testAgentWorkflowStreamsSearchOutputInsideLiveToolCard() {
   const nextLiveTrace = {
     ...liveTrace,
     steps: liveTrace.steps.map(step => step.id === searchStep.id
-      ? { ...step, liveText: '实时结果继续。', liveSourceCount: 2 }
+      ? { ...step, liveText: '实时**结果继续**。', liveSourceCount: 2 }
       : step),
   };
   const completedTrace = {
@@ -3749,6 +3845,11 @@ async function testAgentWorkflowStreamsSearchOutputInsideLiveToolCard() {
     assert.ok(liveText, 'the live card must contain the streaming search output');
     assert.ok(bubble.querySelector('.intent-reasoning-steps.has-live-output'), 'the live timeline must expand to show streaming search output');
     assert.strictEqual(liveText.textContent, '实时结果');
+    assert.strictEqual(liveText.scrollTop, liveText.scrollHeight, 'a long first snapshot must show the newest result');
+    const searchToggle = liveText.parentElement.querySelector('button');
+    assert.strictEqual(searchToggle.textContent, '展开');
+    assert.strictEqual(searchToggle.getAttribute('aria-expanded'), 'false');
+    liveText.scrollTop = 0;
     assert.match(liveHost.textContent, /先核对来源/);
     assert.match(liveHost.textContent, /1 个来源/);
     assert.strictEqual(liveHost.querySelectorAll('.intent-reasoning-step').length, 3,
@@ -3764,11 +3865,36 @@ async function testAgentWorkflowStreamsSearchOutputInsideLiveToolCard() {
       liveText,
       'live search text must update in place instead of replacing its node',
     );
+    assert.strictEqual(liveText.querySelector('strong')?.textContent, '结果继续');
     assert.strictEqual(liveText.textContent, '实时结果继续。');
+    const emphasis = liveText.querySelector('strong');
+    options.onUpdate(snapshot(nextLiveTrace, ''));
+    assert.strictEqual(liveText.querySelector('strong'), emphasis, 'unchanged Markdown must keep its DOM on repeated snapshots');
+    assert.strictEqual(liveText.scrollTop, liveText.scrollHeight, 'a compact preview must follow new chunks');
     assert.match(sameHost.textContent, /2 个来源/);
 
     options.onUpdate(snapshot(completedTrace, ''));
     assert.ok(bubble.querySelector('.agent-live-trace'), 'completed search output must stay visible while the final answer is being composed');
+    const completedOutput = liveHost.querySelector('[data-live-field=text] .intent-reasoning-live-text');
+    assert.strictEqual(completedOutput.querySelector('strong')?.textContent, '结果继续');
+    assert.strictEqual(completedOutput.scrollTop, completedOutput.scrollHeight, 'completion must not jump back to the first line');
+    completedOutput.click();
+    const toggle = completedOutput.parentElement.querySelector('button');
+    assert.strictEqual(toggle.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(toggle.textContent, '收起');
+    assert.strictEqual(completedOutput.scrollTop, completedOutput.scrollHeight, 'opening a long result must reveal the latest lines');
+    assert.strictEqual(dom.window.document.querySelector('dialog'), null);
+    assert.strictEqual(liveHost.querySelector('[data-live-field=reasoning] button').getAttribute('aria-expanded'), 'false');
+    completedOutput.scrollTop = 24;
+    completedOutput.dispatchEvent(new dom.window.Event('scroll'));
+    options.onUpdate(snapshot({ ...completedTrace, progressText: '正在核对搜索结果。' }, ''));
+    const restored = liveHost.querySelector('[data-live-field=text] .intent-reasoning-live-text');
+    const restoredToggle = restored.parentElement.querySelector('button');
+    assert.strictEqual(restoredToggle.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(restored.scrollTop, 24, 'new steps must not interrupt reading earlier results');
+    assert.strictEqual(dom.window.document.activeElement, restoredToggle, 'the active action must keep focus across tool redraws');
+    restoredToggle.click();
+    assert.strictEqual(restored.scrollTop, restored.scrollHeight, 'collapsing must resume following the latest output');
     assert.strictEqual(contentNode.textContent, '');
 
     options.onUpdate(snapshot(readyTrace, '最终回答。'));
@@ -4574,8 +4700,10 @@ async function testAgentWaitingTraceMeasuresStepDurations() {
 
 module.exports = [
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
+  testAgentKeepsTheFirstDisplayedImageWhenLaterWorkFails,
   testAgentWaitingTraceMeasuresStepDurations,
   testBuildAgentRequestIncludesResourcesAndMCPCapabilities,
+  testBuildAgentRequestUsesDedicatedAgentReasoningDefault,
   testAgentRequestDefersMcpDirectoryLoadingToBackend,
   testBuildAgentRequestUsesDedicatedAgentModelAndPreservesSessionOverride,
   testBuildAgentRequestKeepsMoreThanLegacyMcpLimits,

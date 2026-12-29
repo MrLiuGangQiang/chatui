@@ -527,14 +527,35 @@
               <div class="model-group-head">
                 <strong>对话模型</strong>
               </div>
-              <label>
-                <span>聊天模型</span>
-                <select id="chatModel"></select>
-              </label>
-              <label>
-                <span>Agent 模型</span>
-                <select id="agentModel"></select>
-              </label>
+              <div class="model-config-row">
+                <label class="model-config-row-label" for="chatModel">聊天模型</label>
+                <div class="model-config-switch">
+                  <select id="chatModel" aria-label="聊天模型"></select>
+                  <select id="defaultChatReasoningType" class="model-default-reasoning" data-menu-title="思考强度" data-menu-min-width="168" data-menu-align="right" aria-label="聊天模型默认思考强度" title="聊天模型默认思考强度">
+                  <option value="none" data-level="none">不思考</option>
+                  <option value="low" data-level="low">低</option>
+                  <option value="medium" data-level="medium">中</option>
+                  <option value="high" data-level="high">高</option>
+                  <option value="xhigh" data-level="xhigh">超高</option>
+                  <option value="max" data-level="max">最高</option>
+                  </select>
+                </div>
+              </div>
+              <div class="model-config-row">
+                <label class="model-config-row-label" for="agentModel">Agent 模型</label>
+                <div class="model-config-switch">
+                  <select id="agentModel" aria-label="Agent 模型"></select>
+                  <select id="defaultAgentReasoningType" class="model-default-reasoning" data-menu-title="思考强度" data-menu-min-width="168" data-menu-align="right" aria-label="Agent 模型默认思考强度" title="Agent 模型默认思考强度">
+                  <option value="follow" data-level="follow" selected>跟随聊天</option>
+                  <option value="none" data-level="none">不思考</option>
+                  <option value="low" data-level="low">低</option>
+                  <option value="medium" data-level="medium">中</option>
+                  <option value="high" data-level="high">高</option>
+                  <option value="xhigh" data-level="xhigh">超高</option>
+                  <option value="max" data-level="max">最高</option>
+                  </select>
+                </div>
+              </div>
             </div>
             <div class="model-config-group image-model-group">
               <div class="model-group-head">
@@ -646,25 +667,42 @@
     </div>
   </div>
 
-  <div id="imagePreview" class="image-preview" aria-hidden="true">
+  <div id="imagePreview" class="image-preview" role="dialog" aria-modal="true" aria-label="图片预览" aria-hidden="true">
     <div class="image-preview-mask"></div>
-    <button id="imagePreviewDownload" class="image-preview-download image-preview-action" type="button" data-download-image="1" title="下载图片" aria-label="下载图片" hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
-    </button>
-    <button id="imagePreviewCopy" class="image-preview-copy image-preview-action" type="button" data-copy-image="1" title="复制图片" aria-label="复制图片" hidden>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-    </button>
-    <button id="imagePreviewPrevious" class="image-preview-nav image-preview-previous" type="button" title="上一张图片" aria-label="上一张图片" hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-    </button>
-    <button id="imagePreviewNext" class="image-preview-nav image-preview-next" type="button" title="下一张图片" aria-label="下一张图片" hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-    </button>
-    <span id="imagePreviewPosition" class="image-preview-position" aria-live="polite" hidden></span>
-    <button id="imagePreviewClose" class="image-preview-close" type="button" title="关闭预览" aria-label="关闭预览">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
-    </button>
-    <img id="imagePreviewImg" alt="图片预览" />
+    <header id="imagePreviewHeader" class="image-preview-header">
+      <div class="image-preview-filemeta">
+        <svg class="image-preview-fileicon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><circle cx="8" cy="8.5" r="1.5"/><path d="m4 17 4.5-4.5 3.2 3.2 4.5-5 3.8 4.3"/></svg>
+        <span id="imagePreviewFilename" class="image-preview-filename" hidden></span>
+      </div>
+      <span id="imagePreviewPosition" class="image-preview-position" aria-live="polite" hidden></span>
+      <div id="imagePreviewActions" class="image-preview-actions">
+        <button id="imagePreviewCopy" class="image-preview-copy image-preview-action" type="button" data-copy-image="1" title="复制图片" aria-label="复制图片" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="9" width="12.5" height="12.5" rx="2.5"/><path d="M9 9V5.5A2.5 2.5 0 0 1 11.5 3h8A2.5 2.5 0 0 1 22 5.5v8a2.5 2.5 0 0 1-2.5 2.5H17"/></svg>
+          <span class="image-preview-action-label">复制</span>
+        </button>
+        <button id="imagePreviewDownload" class="image-preview-download image-preview-action" type="button" data-download-image="1" title="下载图片" aria-label="下载图片" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5V15"/><path d="m6.5 10 5.5 5.5L17.5 10"/><path d="M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V17"/></svg>
+          <span class="image-preview-action-label">下载</span>
+        </button>
+        <button id="imagePreviewClose" class="image-preview-close" type="button" title="关闭预览" aria-label="关闭预览">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l16 16"/><path d="M20 4 4 20"/></svg>
+          <span class="image-preview-action-label">关闭</span>
+        </button>
+      </div>
+    </header>
+    <div id="imagePreviewStage" class="image-preview-stage">
+      <button id="imagePreviewPrevious" class="image-preview-nav image-preview-previous" type="button" title="上一张图片" aria-label="上一张图片" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <img id="imagePreviewImg" alt="图片预览" draggable="false" />
+      <button id="imagePreviewNext" class="image-preview-nav image-preview-next" type="button" title="下一张图片" aria-label="下一张图片" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
+    </div>
+    <footer id="imagePreviewFooter" class="image-preview-footer">
+      <div id="imagePreviewThumbnails" class="image-preview-thumbnails" role="group" aria-label="图片缩略图" hidden></div>
+      <span id="imagePreviewDimensions" class="image-preview-dimensions" hidden></span>
+    </footer>
   </div>
 
   <div id="confirmDialog" class="confirm-dialog" aria-hidden="true">
@@ -731,13 +769,14 @@
   <link rel="stylesheet" href="./styles/surfaces/usage-stats.css?v=2.0.1-non-modal-panels" />
   <link rel="stylesheet" href="./styles/presence.css?v=1.0.2-polished-card" />
   <link rel="stylesheet" href="./styles/surfaces/announcement.css?v=2.1.1-tablet-layout" />
-  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.34-compact-session-prompts" />
+  <link rel="stylesheet" href="./styles/flat-theme.css?v=2.2.38-mobile-copy-success" />
   <link rel="stylesheet" href="./styles/calm-theme.css?v=1.2.17-canonical-message-actions" />
   <link rel="stylesheet" href="./styles/message-screenshot.css?v=1.4.0-signature-frame" />
   <link rel="stylesheet" href="./styles/surfaces/session-sidebar.css?v=1.0.0" />
   <link rel="stylesheet" href="./styles/skins/default/skin.css?v=1.2.3-canonical-message-actions" />
   <link rel="stylesheet" href="./styles/skin-system.css?v=1.0.1-drawer-clearance" />
   <script src="./client/runtime/module-registry.js?v=1.0.0"></script>
+  <script src="./client/runtime/workflow-registry.js?v=1.0.0"></script>
   <script src="./shared/rich-text.js?v=1.0.1-config-prompt-editor"></script>
   <script src="./shared/model-recommendation.js?v=1.0.0-runtime-file"></script>
   <script src="./shared/responses-output.js?v=1.0.0"></script>
@@ -820,7 +859,7 @@
   <script src="./client/services/presence.js?v=1.0.0-presence"></script>
   <script src="./client/ui/usage-stats-format.js?v=1.0.0"></script>
   <script src="./client/ui/usage-stats-auth.js?v=1.0.1"></script>
-  <script src="./client/features/usage-stats/view-helpers.js?v=1.0.3"></script>
+  <script src="./client/ui/usage-stats-view-helpers.js?v=1.0.3"></script>
   <script src="./client/services/browser.js?v=1.2.65"></script>
   <script src="./client/app/state.js?v=1.2.70-session-rich-prompts"></script>
   <script src="./client/app/app-context.js?v=1.1.0-workflow-registry"></script>
@@ -856,13 +895,13 @@
   <script src="./client/features/image-editor/comment-layer.js?v=1.0.15-comment-mask"></script>
   <script src="./client/features/image-editor/mask-editor.js?v=1.0.26-resize-focus"></script>
   <script src="./client/app/session-ui-workflow.js?v=1.3.18-session-action-icons&edit-quote-preserved=1&agent-model=1"></script>
-  <script src="./client/app/config-workflow.js?v=1.3.4-session-rich-prompts"></script>
-  <script src="./client/app/dialog-workflow.js?v=1.2.65"></script>
+  <script src="./client/app/config-workflow.js?v=1.3.6-agent-reasoning-follow"></script>
+  <script src="./client/app/dialog-workflow.js?v=1.2.66-toast-success-tone"></script>
   <script src="./client/ui/image-edit-entry.js?v=1.0.0-frosted-circle"></script>
-  <script src="./client/app/image-actions-workflow.js?v=1.2.86-canonical-action-order"></script>
+  <script src="./client/app/image-actions-workflow.js?v=1.2.87-mobile-image-copy"></script>
   <script src="./client/app/image-editor-workflow.js?v=1.0.11-direct-image-route"></script>
-  <script src="./client/app/image-preview-workflow.js?v=1.2.73-preview-edit-sync-guard"></script>
-  <script src="./client/app/custom-select-workflow.js?v=1.2.68-portal-menu-cleanup"></script>
+  <script src="./client/app/image-preview-workflow.js?v=1.2.74-mobile-copy-enabled"></script>
+  <script src="./client/app/custom-select-workflow.js?v=1.2.71-streaming-scroll-guard"></script>
   <script src="./client/app/composer-layout-workflow.js?v=1.3.0-large-input-layout"></script>
   <script src="./client/app/performance-workflow.js?v=1.2.71"></script>
   <script src="./client/core/job-event-aggregate.js?v=1.0.0-chat-job-aggregate"></script>
@@ -873,11 +912,11 @@
   <script src="./client/app/image-result-workflow.js?v=1.7.4-canonical-batch-completion"></script>
   <script src="./client/app/job-resume-workflow.js?v=1.3.11-unified-reasoning-resume"></script>
   <script src="./client/features/plugins/workflow.js?v=1.0.12-mcp-service-badge"></script>
-  <script src="./client/app/agent-workflow.js?v=1.1.5-context-resource-source"></script>
+  <script src="./client/app/agent-workflow.js?v=1.1.6-model-reasoning-defaults"></script>
   <script src="./client/app/submit-workflow.helpers.js?v=1.5.2-batch-dispatch-projection"></script>
   <script src="./client/app/submit-workflow-policy.js?v=1.1.0-canonical-edit-pending-position"></script>
   <script src="./client/app/submit-workflow.js?v=1.5.15-visible-quote-preview"></script>
-  <script src="./client/app/chat-workflow.js?v=1.6.4-full-context-history&plugin-preload=1&context-selection=1&native-file-routing=1&system-context-v2=1"></script>
+  <script src="./client/app/chat-workflow.js?v=1.6.6-agent-reasoning-follow&plugin-preload=1&context-selection=1&native-file-routing=1&system-context-v2=1"></script>
   <script src="./client/app/image-task-preparation.js?v=1.0.0-shared-image-prep"></script>
   <script src="./client/app/image-workflow.js?v=1.6.7-stable-turn-identity"></script>
   <script src="./client/app/image-batch-workflow.js?v=1.0.6-action-lifecycle"></script>
@@ -887,7 +926,7 @@
   <script src="./client/ui/scroll-metrics.js?v=1.0.0"></script>
   <script src="./client/app/scroll-focus-workflow.js?v=1.3.34-empty-welcome-scroll"></script>
 
-  <script src="./client/app/reasoning-workflow.js?v=1.3.35-reasoning-persistence"></script>
+  <script src="./client/app/reasoning-workflow.js?v=1.3.36-model-reasoning-defaults"></script>
   <script src="./client/ui/file-actions.js?v=1.2.67"></script>
   <script src="./client/ui/realtime-renderer.js?v=1.2.65"></script>
   <script src="./client/ui/scroll-controller.js?v=1.2.65"></script>
@@ -904,15 +943,15 @@
   <script src="./client/app/browser.js?v=1.2.65"></script>
   <script src="./client/app/runtime-upgrade-workflow.js?v=1.0.0-runtime-migration"></script>
   <script src="./client/app/runtime.js?v=1.2.69-semver-label"></script>
-  <script src="./client/ui/announcement-center.js?v=1.0.3-background-refresh-failure"></script>
+  <script src="./client/ui/announcement-center.js?v=1.0.4-mobile-copy-enabled"></script>
   <script src="./client/ui/version-changelog.js?v=1.1.0-cards"></script>
   <script src="./client/app/media-workflow.js?v=1.2.72-image-blob-lifecycle"></script>
   <script src="./client/app/session-resources.js?v=1.1.1-session-draft-cleanup"></script>
   <script src="./client/app/session-panel-workflow.js?v=1.3.0-session-rich-prompts"></script>
   <script src="./client/features/skin-system/skin-switcher.js?v=1.1.0-on-demand-skin-sheet"></script>
-  <script src="./client/app/bootstrap-workflow.js?v=2.1.4-session-rich-prompts"></script>
+  <script src="./client/app/bootstrap-workflow.js?v=2.1.5-model-reasoning-defaults"></script>
   <script src="./client/app/image-result-reconciliation.js?v=1.1.0-durable-canonical-result"></script>
-  <script src="./app.js?v=2.4.5-session-rich-prompts"></script>
+  <script src="./app.js?v=2.4.6-model-reasoning-defaults"></script>
   </template>
 </body>
 </html>

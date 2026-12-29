@@ -375,11 +375,6 @@ function testAgentWaitingPanelScrollsAfterFiveRows() {
   assert.ok(!css.includes('.intent-reasoning-step-head'));
   assert.ok(!css.includes('.intent-reasoning-step-body'));
 
-  const progressTextRule = css.match(/\.intent-reasoning-progress-text\s*\{([^}]*)\}/)?.[1] || '';
-  assert.match(progressTextRule, /height:36px/);
-  assert.match(progressTextRule, /max-height:36px/);
-  assert.match(progressTextRule, /overflow-y:auto/);
-
   const stepRule = css.match(/\.intent-reasoning-step\s*\{([^}]*)\}/)?.[1] || '';
   assert.match(stepRule, /display:grid\s*!important/);
   assert.match(stepRule, /grid-template-columns:20px minmax\(0,\s*1fr\)\s*!important/);
@@ -391,9 +386,6 @@ function testAgentWaitingPanelScrollsAfterFiveRows() {
   assert.match(css, /\.intent-reasoning-step:only-child::before\{\s*display:none/);
   const stepProgressRule = css.match(/\.intent-reasoning-step-progress\s*\{([^}]*)\}/)?.[1] || '';
   assert.match(stepProgressRule, /grid-column:1 \/ -1/);
-  assert.match(stepProgressRule, /display:block/);
-  assert.match(stepProgressRule, /height:auto/);
-  assert.match(stepProgressRule, /max-height:36px/);
   assert.match(stepProgressRule, /margin:1px 0 0/);
   assert.match(stepProgressRule, /padding:0/);
   assert.match(css, /\.intent-reasoning-step\.has-progress\{--intent-reasoning-marker-center:14px;align-items:start !important;\}/);
@@ -551,6 +543,149 @@ function testAgentWaitingPanelEscapesMcpIdentityAndToolText() {
       'MCP · <img src=x onerror=alert(1)> · 工具：<script>alert(2)</script>');
     assert.strictEqual(document.querySelector('.intent-reasoning-summary'), null);
     assert.strictEqual(document.querySelector('.intent-reasoning-detail'), null);
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testWaitingPreviewsRenderSafeMarkdownForPlansAndSearchResults() {
+  const result = [
+    '### 排名', '', '| 国家 | 名次 |', '|:---|---:|', '| 甲 | **1** |', '| 乙 | 2 |', '',
+    '> [来源](https://example.com/data)', '', '```js', 'const x = 1;', '```', '',
+    '<img src=x onerror=alert(1)>', '![远程图片](https://example.com/a.png)',
+    '[不安全](javascript:alert(1))', '<script>alert(1)</script>',
+  ].join('\n');
+  const trace = {
+    status: 'running', progressText: '**准备**\n\n- `核对`\n- 整理',
+    steps: [
+      { id: 'understand', stage: 'understand', status: 'completed' },
+      { id: 's', stage: 'execute_capability', capability: 'web_search', status: 'completed',
+        liveReasoning: '核对*来源*', liveText: result, liveSourceCount: 2 },
+    ],
+  };
+  const dom = new JSDOM('<body>' + formatting.intentReasoningHtml(trace).html + '</body>');
+  try {
+    const { document } = dom.window;
+    const plan = document.querySelector('[data-intent-progress-text]');
+    const output = document.querySelector('[data-live-field=text] .intent-reasoning-live-text');
+    assert.strictEqual(plan.querySelector('strong')?.textContent, '准备');
+    assert.strictEqual(plan.querySelector('li code')?.textContent, '核对');
+    assert.strictEqual(document.querySelector('[data-live-field=reasoning] em')?.textContent, '来源');
+    assert.strictEqual(output.querySelector('h3')?.textContent, '排名');
+    assert.strictEqual(output.querySelectorAll('table tbody tr').length, 2);
+    assert.strictEqual(output.querySelector('td.md-align-right strong')?.textContent, '1');
+    assert.strictEqual(output.querySelector('pre code')?.textContent.trim(), 'const x = 1;');
+    assert.strictEqual(output.querySelector('blockquote a')?.getAttribute('href'), 'https://example.com/data');
+    assert.strictEqual(output.querySelector('script, img, [onerror], [href^=javascript]'), null);
+    Object.defineProperties(output, { clientHeight: { value: 36 }, scrollHeight: { value: 200 } });
+    formatting.scrollIntentReasoningToCurrent(document);
+    const table = output.querySelector('table');
+    const link = output.querySelector('a');
+    link.addEventListener('click', event => event.preventDefault());
+    link.click();
+    assert.strictEqual(output.nextElementSibling.getAttribute('aria-expanded'), 'false', 'a source link must not toggle the panel');
+    output.nextElementSibling.click();
+    assert.strictEqual(output.querySelector('table'), table, 'expansion must reuse the formatted content');
+    assert.strictEqual(output.scrollTop, 200);
+    assert.strictEqual(trace.steps[1].liveText, result);
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testWaitingNarrationFollowsLatestLinesAndExpandsOnlyOnOverflow() {
+  const dom = new JSDOM('<body><div class=agent-live-trace></div></body>');
+  try {
+    const { document } = dom.window;
+    const host = document.querySelector('.agent-live-trace');
+    function render(text, height) {
+      host.innerHTML = formatting.intentReasoningHtml({
+        status: 'running', progressText: text,
+        steps: [{ stage: 'understand', status: 'running', summary: '理解需求' }],
+      }, { variant: 'tool' }).html;
+      const row = host.querySelector('.intent-reasoning-step-progress');
+      const button = row.querySelector('button');
+      const preview = row.querySelector('[data-intent-progress-text]');
+      Object.defineProperties(preview, {
+        clientHeight: { get() { return row.classList.contains('is-expanded') ? 180 : 36; } },
+        scrollHeight: { value: height, writable: true },
+      });
+      formatting.scrollIntentReasoningToCurrent(host);
+      return { button, preview };
+    }
+    const { button, preview } = render('两行以内', 36);
+    assert.ok(button?.hidden, 'short text should not offer an expand action');
+    preview.click();
+    assert.strictEqual(document.querySelector('dialog'), null);
+
+    const plan = '横版构图\n中文文案\n\n<img src=x onerror=alert(1)>\n\n';
+    formatting.updateTracePreviewText(preview, plan);
+    preview.scrollHeight = 54;
+    formatting.scrollIntentReasoningToCurrent(host);
+    assert.strictEqual(preview.scrollTop, 54, 'the compact view must follow the newest line');
+    assert.strictEqual(preview.textContent, '横版构图\n中文文案\n<img src=x onerror=alert(1)>',
+      'blank paragraphs must not push the last two lines out of the compact preview');
+    assert.ok(!button.hidden);
+    assert.strictEqual(button.textContent, '展开');
+    assert.strictEqual(button.getAttribute('aria-expanded'), 'false');
+    preview.click();
+    assert.strictEqual(document.querySelector('dialog'), null, 'reading the plan must not cover the conversation');
+    assert.strictEqual(button.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(button.textContent, '收起');
+    assert.strictEqual(preview.querySelectorAll('p').length, 2, 'inline reading preserves the paragraph structure');
+    assert.strictEqual(preview.querySelectorAll('br').length, 1, 'line breaks inside a paragraph remain visible');
+    assert.strictEqual(preview.scrollTop, 0);
+    assert.strictEqual(host.querySelector('img'), null);
+    const updated = render(plan + '\n现在生成：', 72);
+    assert.strictEqual(updated.button.getAttribute('aria-expanded'), 'true', 'a step change must not collapse the plan');
+    assert.strictEqual(updated.preview.querySelector('p:last-child')?.textContent, '现在生成：');
+    updated.button.focus();
+    updated.button.click();
+    assert.strictEqual(updated.button.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(updated.preview.scrollTop, 72);
+    assert.strictEqual(document.activeElement, updated.button);
+    formatting.updateTracePreviewText(updated.preview, '一行很长的文字也可能因为窗口宽度不足而折行');
+    formatting.scrollIntentReasoningToCurrent(host);
+    assert.ok(!updated.button.hidden, 'wrapped lines must be measured using the displayed height');
+    updated.preview.scrollHeight = 36;
+    formatting.scrollIntentReasoningToCurrent(host);
+    assert.ok(updated.button.hidden, 'a wider layout may fit all of the text again');
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testSearchAndNarrationFollowTheLatestLinesIndependentlyAfterRestore() {
+  const dom = new JSDOM('<body><div class=agent-live-trace></div></body>');
+  try {
+    const host = dom.window.document.querySelector('.agent-live-trace');
+    const search = { stage: 'execute_capability', capability: 'web_search', status: 'completed', toolName: 'search_web' };
+    const trace = {
+      status: 'running', progressText: '说明一\n说明二\n说明三',
+      steps: [
+        { stage: 'understand', status: 'completed' },
+        { ...search, id: 'a', liveText: '结果一\n结果二\n结果三' },
+        { ...search, id: 'b', liveText: '另一条搜索结果', status: 'running' },
+      ],
+    };
+    const restore = () => {
+      host.innerHTML = formatting.intentReasoningHtml(trace, { variant: 'tool' }).html;
+      const bodies = [...host.querySelectorAll('[data-intent-progress-text], [data-live-field=text] .intent-reasoning-live-text')];
+      for (const body of bodies) Object.defineProperties(body, {
+        clientHeight: { value: 36 }, scrollHeight: { value: 126 },
+      });
+      formatting.scrollIntentReasoningToCurrent(host);
+      return bodies;
+    };
+    const initial = restore();
+    assert.deepStrictEqual(initial.map(body => body.scrollTop), [126, 126, 126]);
+    initial[1].click();
+    initial[1].scrollTop = 13;
+    initial[1].dispatchEvent(new dom.window.Event('scroll'));
+    trace.steps[2].status = 'completed';
+    const restored = restore();
+    assert.deepStrictEqual(restored.map(body => body.scrollTop), [126, 13, 126]);
+    assert.deepStrictEqual(restored.map(body => body.nextElementSibling.textContent), ['展开', '收起', '展开']);
   } finally {
     dom.window.close();
   }
@@ -833,6 +968,9 @@ module.exports = [
   testWaitingTraceDisplaysPerStepDuration,
   testWaitingImageLimitPromptStaysInUnderstandStep,
   testWaitingTraceStartsExpandedWithAllDetailsVisible,
+  testWaitingPreviewsRenderSafeMarkdownForPlansAndSearchResults,
+  testWaitingNarrationFollowsLatestLinesAndExpandsOnlyOnOverflow,
+  testSearchAndNarrationFollowTheLatestLinesIndependentlyAfterRestore,
   testWaitingNarrationNestsUnderUnderstandStep,
   testImageCompletionMarkerIsStrippedFromVisibleText,
   testExecutionStatusUsesOperationSpecificLatestState,

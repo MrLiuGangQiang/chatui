@@ -7,7 +7,7 @@ const usageValidator = require('../../server/validators/usage.validator');
 const usageService = require('../../server/services/usage.service');
 const usageStatsFormat = require('../../client/ui/usage-stats-format');
 const usageStatsAuth = require('../../client/ui/usage-stats-auth');
-const usageStatsView = require('../../client/features/usage-stats/view-helpers');
+const usageStatsView = require('../../client/ui/usage-stats-view-helpers');
 const { createPublicConfigReader } = require('../../server/config/public-config');
 const dingTalkFeedback = require('../../server/services/dingtalk-feedback.service');
 const feedbackContent = require('../../server/services/feedback-content.service');
@@ -200,7 +200,7 @@ function testUsageStatsScriptsLoadInExpectedOrder() {
   const rangesIndex = index.indexOf('shared/usage/ranges.js');
   const formatIndex = index.indexOf('client/ui/usage-stats-format.js');
   const authIndex = index.indexOf('client/ui/usage-stats-auth.js');
-  const viewIndex = index.indexOf('client/features/usage-stats/view-helpers.js');
+  const viewIndex = index.indexOf('client/ui/usage-stats-view-helpers.js');
   const uiIndex = index.indexOf('client/ui/usage-stats.js');
   assert.ok(serviceIndex > -1 && rangesIndex > -1 && rangesIndex < viewIndex && formatIndex > serviceIndex && authIndex > formatIndex && viewIndex > authIndex && uiIndex > viewIndex, 'usage stats scripts should load shared ranges before view helpers, then UI');
   assert.ok(index.includes('client/services/usage-stats.js?v=1.2.80-chat-model-only'), 'feedback rejection reasons should ship with a fresh service cache version');
@@ -390,7 +390,7 @@ async function testUsagePanelsDismissOnOutsidePointerDown() {
     global.document = dom.window.document;
     dom.window.ChatUIUsageStatsFormat = require('../../client/ui/usage-stats-format');
     dom.window.ChatUIUsageStatsAuth = require('../../client/ui/usage-stats-auth');
-    dom.window.ChatUIUsageStatsViewHelpers = require('../../client/features/usage-stats/view-helpers');
+    dom.window.ChatUIUsageStatsViewHelpers = require('../../client/ui/usage-stats-view-helpers');
     require(modulePath);
     if (!document.getElementById('usageStatsButton')) {
       document.dispatchEvent(new dom.window.Event('DOMContentLoaded', { bubbles: true }));

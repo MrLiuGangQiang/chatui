@@ -1,6 +1,6 @@
 (() => {
   const sharedRanges = (typeof window !== 'undefined' && window.ChatUIUsageRanges)
-    || (typeof require === 'function' ? require('../../../shared/usage/ranges') : {});
+    || (typeof require === 'function' ? require('../../shared/usage/ranges') : {});
   const RANGE_DEFINITIONS = sharedRanges.RANGE_DEFINITIONS || {};
   const PERSONAL_RANGES = sharedRanges.PERSONAL_RANGES || ['today', 'yesterday', 'week', 'last_week', 'month', 'last_month', 'total'];
   const DEPARTMENT_RANGES = sharedRanges.DEPARTMENT_RANGES || ['today', 'yesterday', 'week', 'last_week', 'month', 'last_month', 'total'];
@@ -16,7 +16,7 @@
 
   function resolveDefaultFormat() {
     if (typeof window !== 'undefined' && window.ChatUIUsageStatsFormat) return window.ChatUIUsageStatsFormat;
-    if (typeof require === 'function') return require('../../ui/usage-stats-format');
+    if (typeof require === 'function') return require('./usage-stats-format');
     return {};
   }
 

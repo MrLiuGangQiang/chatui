@@ -38,7 +38,7 @@ function main() {
   const project = checkProject();
   console.log(`Project checks passed for v${project.version} (${project.staticFiles} static files, ${project.runtimeFiles} runtime files).`);
   const architecture = checkArchitecture();
-  console.log(`Architecture checks passed: app.js ${architecture.appJsBytes}/${architecture.appJsMaxBytes} bytes, ${architecture.withScopes} legacy with-scopes, ${architecture.globalNamespaceExports} browser global exports.`);
+  console.log(`Architecture checks passed: app.js ${architecture.appJsBytes}/${architecture.appJsMaxBytes} bytes, ${architecture.withScopes} legacy with-scopes, ${architecture.globalNamespaceExports} browser global exports, ${architecture.forbiddenDependencies} legacy dependency edges.`);
   const syntax = checkSyntax();
   console.log(`JavaScript syntax checks passed for ${syntax.fileCount} controlled files.`);
   runNode([path.join(ROOT, 'test', 'run-tests.js')], 'npm test');

@@ -806,6 +806,23 @@ function makeImageJobRunner(captured) {
   };
 }
 
+function testImageToolUsesGptImageCompatibleParameterEnums() {
+  const gptAdapter = createImageToolAdapter({
+    request: makeRequest({ model: { chat: 'deepseek-pro', image: 'gpt-image-2.6' } }),
+  });
+  for (const descriptor of gptAdapter.listTools()) {
+    assert.deepStrictEqual(descriptor.inputSchema.properties.quality.enum, ['auto', 'low', 'medium', 'high'],
+      'gpt-image models must only be offered their supported quality values');
+    assert.deepStrictEqual(descriptor.inputSchema.properties.background.enum, ['auto', 'transparent', 'opaque'],
+      'gpt-image models must only be offered their supported background values');
+  }
+  const generic = createImageToolAdapter({
+    request: makeRequest({ model: { chat: 'deepseek-pro', image: 'image-model' } }),
+  }).listTools()[0];
+  assert.ok(generic.inputSchema.properties.quality.enum.includes('hd'));
+  assert.ok(generic.inputSchema.properties.background.enum.includes('white'));
+}
+
 function testImageToolsKeepBatchArgumentsInTheSchemaAndActionsInTheDescription() {
   const descriptors = createImageToolAdapter({ request: makeRequest() }).listTools();
   assert.deepStrictEqual(descriptors.map(item => item.name), ['image_generate', 'image_edit']);
@@ -813,11 +830,13 @@ function testImageToolsKeepBatchArgumentsInTheSchemaAndActionsInTheDescription()
     assert.ok(description.length <= 200, 'avoid repeating the batch contract in each image tool description');
     assert.ok(!description.includes('task_count') && !description.includes('image_only'));
     const { count, task_count, image_only, prompts } = inputSchema.properties;
-    assert.match(count.description, /并发.*不得超过剩余额度/);
-    assert.ok(count.description.includes(`默认 ${contract.AGENT_IMAGE_PER_CALL_DEFAULT}`));
-    assert.match(task_count.description, /总数.*未指定.*count.*超限/);
+    assert.match(count.description, /可选本批张数.*prompts.*为准/);
+    assert.match(task_count.description, /总.*不是.*本批/);
     assert.match(image_only.description, /纯图.*true.*超限.*false/);
-    assert.match(prompts.description, /数组长度必须等于 count.*跨批.*不能重复.*序号/);
+    assert.match(prompts.description, /本条.*不能重复.*序号|实质差异.*不能重复.*序号/);
+    assert.strictEqual(prompts.maxItems, contract.AGENT_IMAGE_TASK_MAX);
+    assert.match(prompts.description, /一次提交.*服务端.*分批/);
+    assert.doesNotMatch(description + prompts.description, /多次调用/);
   }
 }
 
@@ -831,11 +850,13 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
     model: { chat: 'gpt-test', image: 'image-model' },
     options: { reasoningEnabled: false, imageSize: '1024x1024', imageStylePrompt: '水彩风格' },
   });
+  const imageCapability = { sentinel: true };
   const adapter = createImageToolAdapter({
     request,
     resources,
     artifacts,
     upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    imageCapability,
     onArtifactsReady: staged => { changed += 1; delivered.push(...staged); },
     runImageJobImpl: makeImageJobRunner(captured),
   });
@@ -855,10 +876,10 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
     assert.strictEqual(descriptor.inputSchema.properties.task_count.maximum, contract.AGENT_IMAGE_TASK_MAX);
     assert.ok(descriptor.inputSchema.required.includes('task_count'),
       'image tool schemas must request the task total so the waiting panel can show it immediately');
-    assert.ok(descriptor.inputSchema.required.includes('prompts'),
-      'image tool schemas must request independent per-image tasks');
+    assert.ok(!descriptor.inputSchema.required.includes('prompts'),
+      'image tool schemas must not force a wrapper prompts array for single-image calls');
     assert.strictEqual(descriptor.inputSchema.properties.prompts.type, 'array');
-    assert.strictEqual(descriptor.inputSchema.properties.prompts.maxItems, contract.AGENT_IMAGE_PER_CALL_MAX);
+    assert.strictEqual(descriptor.inputSchema.properties.prompts.maxItems, contract.AGENT_IMAGE_TASK_MAX);
     assert.strictEqual(descriptor.inputSchema.properties.prompts.items.type, 'string');
   }
   const result = await adapter.execute({
@@ -871,6 +892,8 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
     },
   });
   assert.strictEqual(captured.length, 2);
+  assert.strictEqual(captured[0].options.imageCapability, imageCapability,
+    'image jobs must receive the shared global format capability service');
   assert.ok(captured[0].job.payload.prompt.includes('画一只猫'));
   assert.ok(captured[0].job.payload.prompt.includes('水彩风格'));
   assert.ok(captured[0].job.payload.prompt.includes('蜷缩睡觉'));
@@ -883,7 +906,7 @@ async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls(
   assert.ok(artifacts.every(item => !Object.prototype.hasOwnProperty.call(item, 'buffer')), 'job artifact metadata must not retain image buffers');
   assert.strictEqual(delivered.length, 2);
   assert.ok(delivered.every(item => Buffer.isBuffer(item.buffer) && item.buffer.length > 0));
-  assert.strictEqual(changed, 1);
+  assert.strictEqual(changed, 2, 'each ready image must trigger its own notification');
   assert.strictEqual(result.artifacts.length, 2);
   assert.ok(!result.content.includes(PNG_BASE64));
   assert.ok(!result.content.includes('http'));
@@ -917,8 +940,9 @@ function testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests() 
   const descriptors = adapter.listTools();
   for (const name of ['image_generate', 'image_edit']) {
     const descriptor = descriptors.find(item => item.name === name);
-    assert.ok(descriptor.inputSchema.required.includes('count'), name + ' must require an explicit concurrent batch size');
-    assert.ok(descriptor.inputSchema.required.includes('prompts'), name + ' must require independent per-image tasks');
+    assert.ok(!descriptor.inputSchema.required.includes('count'), name + ' must derive count from prompts instead of repeating it');
+    assert.ok(!descriptor.inputSchema.required.includes('prompts'), name + ' must allow single-image calls without a wrapper array');
+    assert.ok(descriptor.inputSchema.required.includes('task_count'));
     assert.ok(descriptor.inputSchema.required.includes('image_only'));
     assert.strictEqual(descriptor.inputSchema.properties.image_only.type, 'boolean');
     const mode = name === 'image_edit' ? 'edit_image' : 'image';
@@ -928,10 +952,9 @@ function testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests() 
     }
     assert.throws(() => validateImageRunArgs({ ...args, image_only: 'true' }, mode),
       error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
-    assert.match(descriptor.inputSchema.properties.count.description, /多张或多版本尽量合为一批/);
+    assert.match(descriptor.inputSchema.properties.count.description, /prompts.*为准/);
     assert.match(descriptor.inputSchema.properties.prompts.description, /不能重复/);
-    assert.match(descriptor.inputSchema.properties.count.description, /并发/);
-    assert.match(descriptor.inputSchema.properties.prompts.description, /数组长度必须等于 count/);
+    assert.match(descriptor.inputSchema.properties.prompts.description, /每批最多/);
   }
   const fourPrompts = ['水彩风海边', '赛博朋克夜景', '黑白胶片人像', '扁平插画草地'];
   assert.strictEqual(validateImageRunArgs({ prompt: '多做几版各种风格的', prompts: fourPrompts, task_count: 4 }, 'image').count, 4);
@@ -943,6 +966,247 @@ function testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests() 
     task_count: 4,
   }, 'edit_image').count, 4);
   assert.strictEqual(validateImageRunArgs({ prompt: '画一只猫' }, 'image').count, 1);
+}
+
+
+function testImageToolTreatsPromptsAsAuthoritativeAndExplainsBatchOverflow() {
+  const prompts = ['北京', '巴黎', '伦敦', '东京'];
+  const normalized = validateImageRunArgs({
+    prompt: '生成16个国家首都宽屏海报',
+    prompts,
+    count: 16,
+    task_count: 16,
+    image_only: true,
+  }, 'image');
+  assert.strictEqual(normalized.count, 4, 'valid prompts must define the per-call batch size when count carries the task total');
+  assert.strictEqual(normalized.task_count, 16);
+  assert.deepStrictEqual(normalized.prompts, prompts);
+  assert.strictEqual(validateImageRunArgs({
+    prompt: '生成首都海报',
+    prompts,
+    count: 2,
+    task_count: 4,
+  }, 'image').count, 4, 'prompts must remain authoritative when the redundant count disagrees');
+
+  const descriptor = createImageToolAdapter({ request: makeRequest() })
+    .listTools().find(item => item.name === 'image_generate');
+  assert.ok(!descriptor.inputSchema.required.includes('count'),
+    'count is redundant when prompts already defines the batch');
+  assert.ok(!descriptor.inputSchema.required.includes('prompts'),
+    'single-image calls must not be forced to synthesize a prompts array');
+  assert.ok(descriptor.inputSchema.required.includes('task_count'));
+  assert.ok(descriptor.inputSchema.required.includes('image_only'));
+  assert.match(descriptor.inputSchema.properties.count.description, /prompts/i);
+  assert.match(descriptor.inputSchema.properties.prompts.description, /每批最多 4 张/);
+  assert.match(descriptor.inputSchema.properties.task_count.description, /总.*不是.*本批/);
+
+  assert.throws(
+    () => validateImageRunArgs({ prompt: '画16张海报', count: 16, task_count: 16, image_only: true }, 'image'),
+    error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS'
+      && error.fatal === false
+      && /prompts/.test(error.toolMessage)
+      && !/分批调用/.test(error.toolMessage)
+      && /逐图/.test(error.toolTraceSummary || ''),
+    'a count alone must request a real plan, not more calls',
+  );
+}
+
+async function testImageToolExecutesPromptDefinedBatchWhenCountCarriesTaskTotal() {
+  const captured = [];
+  const adapter = createImageToolAdapter({
+    request: makeRequest(),
+    resources: [],
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  const prompts = ['北京', '巴黎', '伦敦', '东京'];
+  const result = await adapter.execute({
+    name: 'image_generate',
+    args: { prompt: '16个国家首都宽屏海报', prompts, count: 16, task_count: 16, image_only: true },
+  });
+  assert.strictEqual(captured.length, 4, 'the valid four-prompt batch must run instead of failing before upstream');
+  assert.strictEqual(result.artifacts.length, 4);
+  assert.strictEqual(result.display.requestedCount, 4);
+  assert.strictEqual(result.display.requestedTotal, 16);
+  assert.strictEqual(result.display.generatedCount, 4);
+  assert.strictEqual(JSON.parse(result.content).remainingCount, 12);
+}
+
+async function runCapitalPosterPlan(prompts, { existing = 0, limits = {}, args = {}, failAt = 0, onImageToolTrace } = {}) {
+  const request = makeRequest({ messages: [{ role: 'user', content: '给我画16个国家真实的首都海报，我要宽屏的' }] });
+  const captured = [];
+  const deliveries = [];
+  const running = new Map();
+  const outputs = [];
+  const runJob = makeImageJobRunner(captured);
+  const adapter = createImageToolAdapter({
+    request,
+    artifacts: existingImageArtifacts(existing),
+    upstream: { baseUrl: 'https://api.example.com/v1' },
+    async runImageJobImpl(job, options) {
+      const fail = captured.length + 1 === failAt;
+      await runJob(job, options);
+      if (fail) job.status = 'error';
+    },
+    onArtifactsReady: batch => deliveries.push(batch.map(item => item.id)),
+  });
+  const result = await runAgentKernel({
+    request,
+    toolRuntime: adapter,
+    limits,
+    onImageToolTrace,
+    driver: {
+      createSession: () => ({
+        runTurn({ round, functionOutputs }) {
+          if (round > 1) {
+            outputs.push(...functionOutputs);
+            return { text: '已处理图片请求。', functionCalls: [] };
+          }
+          return { text: '', functionCalls: [{
+            callId: 'capitals', name: 'image_generate',
+            arguments: JSON.stringify({ prompt: '真实的首都海报', size: '1536x1024', prompts, count: 16, task_count: 16, image_only: true, ...args }),
+          }] };
+        },
+      }),
+    },
+    onTrace(trace) {
+      for (const step of trace.steps) {
+        if (step.capability === 'image' && step.status === 'running') running.set(step.id, [step.requestedCount, step.requestedTotal]);
+      }
+    },
+  });
+  return { captured, result, running, deliveries, outputs };
+}
+
+async function testImagePlanRejectsUnexpectedFieldsBeforeBillingAndTracesOnlyTheirShape() {
+  const prompts = ['北京', '东京', '巴黎', '柏林'];
+  for (const [key, value] of [['image_generate', true], ['image_generate', { prompts }], ['private-unknown', 'private-text']]) {
+    const traces = [];
+    const { captured, outputs, result } = await runCapitalPosterPlan(prompts, {
+      args: { [key]: value, count: 4 }, onImageToolTrace: row => traces.push(row),
+    });
+    assert.strictEqual(captured.length, 0, 'an undeclared field must never be silently stripped for a billable action');
+    assert.strictEqual(result.trace.steps.some(step => step.capability === 'image'), false,
+      'a recoverable image argument mistake must not remain as a user-facing failed image step');
+    const failed = traces.find(row => row.status === 'failed');
+    assert.strictEqual(failed.failure, 'invalid_arguments');
+    assert.strictEqual(failed.unknown_field_count, 1);
+    assert.strictEqual(failed.tool_name_field, key === 'image_generate' ? typeof value : 'missing');
+    assert.doesNotMatch(JSON.stringify(traces), /private-|北京|真实的首都/);
+    assert.match(JSON.parse(outputs[0].output).error.message, /工具名.*参数.*prompts/);
+  }
+}
+
+async function testImagePlanDerivesMissingTotalFromCompleteListWithoutChangingExecutionLimits() {
+  const prompts = ['北京', '东京', '巴黎', '柏林', '开罗', '伦敦'];
+  const { captured, running, outputs } = await runCapitalPosterPlan(prompts, {
+    args: { count: undefined, task_count: undefined, prompt: undefined },
+  });
+  assert.strictEqual(captured.length, 6);
+  assert.deepStrictEqual([...running.values()], [[4, 6], [2, 6]]);
+  assert.deepStrictEqual(outputs.map(item => item.callId), ['capitals']);
+}
+
+async function testAgentDeliversFullCapitalPosterPlanInBoundedBatches() {
+  const prompts = ['北京', '巴黎', '东京', '柏林', '伦敦', '罗马', '首尔', '里斯本',
+    '马德里', '曼谷', '维也纳', '开罗', '雅典', '渥太华', '莫斯科', '布宜诺斯艾利斯'];
+  const { captured, result, running, deliveries } = await runCapitalPosterPlan(prompts);
+  assert.strictEqual(captured.length, 16, result.text);
+  assert.strictEqual(result.rounds, 1);
+  assert.strictEqual(result.toolCalls, 4);
+  assert.deepStrictEqual(deliveries.map(batch => batch.length), Array(16).fill(1));
+  assert.deepStrictEqual([...running.values()], [[4, 16], [4, 16], [4, 16], [4, 16]]);
+  assert.ok(result.trace.steps.every(step => step.status === 'completed'));
+  assert.deepStrictEqual(result.artifacts.map(item => item.id), deliveries.flat());
+  assert.strictEqual(new Set(deliveries.flat()).size, 16);
+  captured.forEach(({ job }, index) => {
+    assert.strictEqual(job.payload.size, '1536x1024');
+    assert.ok(job.payload.prompt.includes(prompts[index]));
+  });
+}
+
+async function testAgentStartsFourOfSixteenPostersWithOnlyPerImagePrompts() {
+  const prompts = ['北京故宫晨光', '巴黎铁塔夜景', '东京街头雨景', '柏林勃兰登堡门日落'];
+  const { captured, result, outputs } = await runCapitalPosterPlan(prompts, { args: { prompt: undefined, count: 4 } });
+  const steps = result.trace.steps.filter(step => step.capability === 'image');
+  assert.deepStrictEqual(steps.map(step => step.status), ['completed'], steps[0]?.summary);
+  assert.strictEqual(steps[0].requestedCount, 4);
+  assert.strictEqual(steps[0].requestedTotal, 16);
+  assert.strictEqual(JSON.parse(outputs[0].output).remainingCount, 12);
+  assert.strictEqual(captured.length, 4);
+  captured.forEach(({ job }, i) => {
+    assert.strictEqual(job.payload.size, '1536x1024');
+    assert.deepStrictEqual(prompts.filter(prompt => job.payload.prompt.includes(prompt)), [prompts[i]]);
+    assert.strictEqual(job.payload.prompt, job.payload.prompt.trim());
+  });
+}
+
+async function testImageToolsRequireRealInstructionsButNotARedundantSharedPrompt() {
+  const resources = [imageResource('target_1')];
+  const captured = [];
+  const adapter = createImageToolAdapter({
+    request: makeRequest({ resources, options: { imageStylePrompt: '水彩' } }),
+    resources,
+    upstream: { baseUrl: 'https://api.example.com/v1' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  for (const { name, inputSchema } of adapter.listTools()) {
+    const edit = name === 'image_edit';
+    const base = edit ? { target_image_id: 'target_1' } : {};
+    assert.ok(!inputSchema.required.includes('prompt'));
+    assert.strictEqual(inputSchema.required.includes('target_image_id'), edit);
+    const before = captured.length;
+    for (const invalid of [{}, { prompt: ' ' }, { prompts: [] }, { prompts: ['   '] },
+      { prompts: ['猫', ' 猫 '] }, { prompt: 42, prompts: ['猫'] }]) {
+      await assert.rejects(adapter.execute({ name, args: { ...base, ...invalid } }), { code: 'AGENT_INVALID_TOOL_ARGUMENTS' });
+    }
+    assert.strictEqual(captured.length, before);
+    await adapter.execute({ name, args: { ...base, prompt: edit ? '  ' : null, prompts: ['蓝猫'] } });
+    assert.strictEqual(captured.at(-1).job.payload.prompt, edit ? '蓝猫' : '蓝猫\n\n图片样式要求：\n水彩');
+  }
+}
+
+async function testAgentValidatesWholeImagePlanBeforeStartingTheFirstBatch() {
+  const prompts = ['北京', '巴黎', '东京', '柏林', '伦敦'];
+  for (const last of [' 北京 ', '', 42, 'a'.repeat(2001)]) {
+    const { captured } = await runCapitalPosterPlan([...prompts, last]);
+    assert.strictEqual(captured.length, 0, 'invalid later tasks must block the whole plan');
+  }
+  const overBudget = await runCapitalPosterPlan(prompts, { existing: 12 });
+  assert.strictEqual(overBudget.captured.length, 0);
+  const overTarget = await runCapitalPosterPlan(prompts, { existing: 2, args: { task_count: 6, count: 5 } });
+  assert.strictEqual(overTarget.captured.length, 0, 'splitting must not overrun the declared task total');
+  const excessive = await runCapitalPosterPlan(Array.from({ length: 17 }, (_, i) => String(i)));
+  assert.strictEqual(excessive.captured.length, 0);
+  await assert.rejects(runCapitalPosterPlan(prompts, { limits: { maxToolActions: 1 } }), { code: 'AGENT_TOOL_LIMIT_EXCEEDED' });
+}
+
+async function testAgentReturnsOneReceiptForSplitImagePlansAndStopsAfterFailure() {
+  const prompts = ['北京', '巴黎', '东京', '柏林', '伦敦', '罗马', '首尔', '里斯本', '马德里'];
+  const success = await runCapitalPosterPlan(prompts, { args: { task_count: undefined, count: 9 } });
+  assert.deepStrictEqual([...success.running.values()], [[4, 9], [4, 9], [1, 9]]);
+  assert.deepStrictEqual(success.outputs.map(item => item.callId), ['capitals']);
+  const receipt = JSON.parse(success.outputs[0].output);
+  assert.deepStrictEqual(receipt.batches.map(item => item.taskGeneratedCount), [4, 8, 9]);
+  const partial = await runCapitalPosterPlan(prompts, { failAt: 5 });
+  assert.deepStrictEqual(partial.outputs.map(item => item.callId), ['capitals']);
+  const { batches } = JSON.parse(partial.outputs[0].output);
+  assert.deepStrictEqual(batches.map(batch => batch.ok), [true, false, false]);
+  assert.strictEqual(partial.result.artifacts.length, partial.deliveries.length);
+  assert.strictEqual(partial.deliveries.length, 4);
+  assert.strictEqual(partial.result.toolCalls, 2);
+  assert.ok(partial.captured.length <= 8);
+  const interrupted = await runCapitalPosterPlan(prompts, { failAt: 6 });
+  const incompleteBatch = JSON.parse(interrupted.outputs[0].output).batches[1];
+  assert.strictEqual(incompleteBatch.ok, false);
+  assert.deepStrictEqual(incompleteBatch.completedTasks, [{ index: 1, prompt: prompts[4] }]);
+  assert.strictEqual(incompleteBatch.taskGeneratedCount, 5);
+  assert.strictEqual(incompleteBatch.remainingCount, 11);
+  assert.strictEqual(interrupted.result.artifacts.length, 5, 'the fifth image was delivered before its sibling failed');
+  assert.strictEqual(interrupted.result.trace.steps.find(step => step.status === 'failed').generatedCount, 1);
 }
 
 async function testImageToolRequiresDistinctIndependentPromptsForConcurrentGeneration() {
@@ -958,7 +1222,6 @@ async function testImageToolRequiresDistinctIndependentPromptsForConcurrentGener
 
   for (const invalidArgs of [
     { prompt: '画四只不同的狗', count: 4, task_count: 4 },
-    { prompt: '画四只不同的狗', prompts: ['金毛', '法斗', '哈士奇'], count: 4, task_count: 4 },
     { prompt: '画四只不同的狗', prompts: ['Golden Retriever', '  golden   retriever ', 'Husky', 'Corgi'], count: 4, task_count: 4 },
     { prompt: '画四只不同的狗', prompts: ['金毛', '法斗', 3, '柯基'], count: 4, task_count: 4 },
   ]) {
@@ -973,6 +1236,14 @@ async function testImageToolRequiresDistinctIndependentPromptsForConcurrentGener
     );
   }
   assert.strictEqual(captured.length, 0, 'invalid concurrent tasks must fail before starting any upstream job');
+  const normalized = validateImageRunArgs({
+    prompt: '画三只不同的狗',
+    prompts: ['金毛', '法斗', '哈士奇'],
+    count: 4,
+    task_count: 4,
+  }, 'image');
+  assert.strictEqual(normalized.count, 3, 'valid prompts define the batch size when count disagrees');
+  assert.strictEqual(normalized.task_count, 4, 'an over-batch count still preserves the task total');
 
   const commonPrompt = '每张图只画一只狗，写实摄影';
   const firstTasks = ['金毛寻回犬在草地奔跑', '法国斗牛犬坐在沙发上', '哈士奇在雪地正面特写', '柯基犬在海边侧身回望'];
@@ -1109,23 +1380,22 @@ async function testImageToolRejectsDuplicateConcurrentImages() {
     count: 2,
     task_count: 2,
   };
-  await expectReject(
-    adapter.execute({ name: 'image_generate', args }),
-    error => {
-      assert.strictEqual(error.code, 'AGENT_IMAGE_DUPLICATE_RESULT');
-      assert.strictEqual(error.fatal, false);
-      assert.ok(error.toolMessage.includes('完全相同的图片'));
-      assert.ok(error.toolMessage.includes('不同的主体'));
-      return true;
-    },
-  );
+  const partial = await adapter.execute({ name: 'image_generate', args });
+  const receipt = JSON.parse(partial.content);
+  assert.strictEqual(partial.failed, true);
+  assert.strictEqual(receipt.error.code, 'AGENT_IMAGE_DUPLICATE_RESULT');
+  assert.strictEqual(receipt.generatedCount, 1);
+  assert.strictEqual(receipt.remainingCount, 15);
+  assert.deepStrictEqual(receipt.completedTasks, [{ index: 1, prompt: args.prompts[0] }]);
   assert.strictEqual(attemptCount, 2);
-  assert.strictEqual(delivered.length, 0, 'duplicate concurrent results must not be delivered to the page');
-  assert.strictEqual(artifacts.length, 0, 'duplicate concurrent results must not consume task budget');
+  assert.strictEqual(delivered.length, 1, 'only the first distinct image is delivered');
+  assert.strictEqual(artifacts.length, 1, 'only the delivered image consumes budget');
 
   returnUnique = true;
-  const retried = await adapter.execute({ name: 'image_generate', args });
-  assert.strictEqual(retried.artifacts.length, 2);
+  await assert.rejects(adapter.execute({ name: 'image_generate', args }), { code: 'AGENT_INVALID_TOOL_ARGUMENTS' });
+  assert.strictEqual(attemptCount, 2, 'a delivered task must never be resubmitted');
+  const retried = await adapter.execute({ name: 'image_generate', args: { ...args, count: 1, prompts: args.prompts.slice(1) } });
+  assert.strictEqual(retried.artifacts.length, 1);
   assert.strictEqual(delivered.length, 2);
   assert.strictEqual(artifacts.length, 2);
 }
@@ -1443,7 +1713,13 @@ async function testImageToolRunsGenerationConcurrentlyUpToDefaultFour() {
   assert.strictEqual(runs.size, 4);
   assert.strictEqual(new Set(started.map(job => job.payload.prompt)).size, 4,
     'every concurrent generation job must receive its own task prompt');
-  for (const entry of [...runs.values()].reverse()) complete(entry);
+  const reversed = [...runs.values()].reverse();
+  for (const entry of reversed) {
+    complete(entry);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(committedBatches.length, 4 - entry.index, 'a slow earlier sibling must not block ready images');
+    assert.strictEqual(committedBatches.at(-1).length, 1);
+  }
 
   const result = await execution;
   const baseLength = Buffer.from(PNG_BASE64, 'base64').length;
@@ -1452,11 +1728,10 @@ async function testImageToolRunsGenerationConcurrentlyUpToDefaultFour() {
     [baseLength + 1, baseLength + 2, baseLength + 3, baseLength + 4],
     'concurrent image results must preserve request order',
   );
-  assert.strictEqual(committedBatches.length, 1, 'the whole concurrent call must commit exactly once');
   assert.deepStrictEqual(
-    committedBatches[0].map(item => item.byteLength),
-    [baseLength + 1, baseLength + 2, baseLength + 3, baseLength + 4],
-    'delivered artifacts must use the same stable order as the tool result',
+    committedBatches.flat().map(item => item.id),
+    result.artifacts.map(item => item.id).reverse(),
+    'delivery follows completion order, but the final result restores prompt order',
   );
   assert.strictEqual(limiter.active, 0);
   assert.strictEqual(limiter.pending, 0);
@@ -2123,6 +2398,7 @@ module.exports = [
   testMcpReconcilesRemovedToolsAfterReadyCatalogRefresh,
   testMcpFailsClosedWhenSelectedServerRemainsUnavailable,
   testMcpFailsClosedWhenAllSelectedToolsWereRemoved,
+  testImageToolUsesGptImageCompatibleParameterEnums,
   testImageToolsKeepBatchArgumentsInTheSchemaAndActionsInTheDescription,
   testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls,
   testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCredentials,
@@ -2133,6 +2409,15 @@ module.exports = [
   testImageToolReportsTaskLimitAndStopsBeforeExceedingIt,
   testImageLimitReturnsToModelInsteadOfFailingAgentJob,
   testImageToolDefaultsAndGuidesConcurrentBatchesForMultiImageRequests,
+  testImageToolTreatsPromptsAsAuthoritativeAndExplainsBatchOverflow,
+  testImageToolExecutesPromptDefinedBatchWhenCountCarriesTaskTotal,
+  testAgentDeliversFullCapitalPosterPlanInBoundedBatches,
+  testImagePlanRejectsUnexpectedFieldsBeforeBillingAndTracesOnlyTheirShape,
+  testImagePlanDerivesMissingTotalFromCompleteListWithoutChangingExecutionLimits,
+  testAgentStartsFourOfSixteenPostersWithOnlyPerImagePrompts,
+  testImageToolsRequireRealInstructionsButNotARedundantSharedPrompt,
+  testAgentValidatesWholeImagePlanBeforeStartingTheFirstBatch,
+  testAgentReturnsOneReceiptForSplitImagePlansAndStopsAfterFailure,
   testImageToolRequiresDistinctIndependentPromptsForConcurrentGeneration,
   testImageToolKeepsEditTaskIdentityAnchoredToTargetImage,
   testImageToolRejectsDuplicateConcurrentImages,

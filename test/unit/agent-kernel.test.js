@@ -6,6 +6,7 @@ const {
   runAgentKernel,
   normalizeToolOutput,
   normalizeExecutionResult,
+  unwrapNestedToolArguments,
   projectToolResultContext,
   MAX_UNCHANGED_TOOL_RESULTS,
 } = require('../../server/services/agent/kernel.service');
@@ -95,6 +96,148 @@ async function testAgentKernelStreamsDirectAnswerWithoutExtraRound() {
   assert.ok(traces.length > 0);
 }
 
+async function testAgentKernelReportsOfferedToolsForRequestTrace() {
+  const offered = [];
+  const request = makeRequest({ model: { chat: 'deepseek-pro', image: 'gpt-image-flash' } });
+  const result = await runAgentKernel({
+    request,
+    driver: fakeDriver(() => ({ text: '无法生图', reasoning: '', functionCalls: [], streamedText: true })),
+    toolRuntime: {
+      listTools: () => ({
+        functionTools: [tool('image_generate', { source: 'builtin', capability: 'image', effect: 'state_change' })],
+        providerTools: [],
+      }),
+      execute: async () => { throw new Error('not expected'); },
+    },
+    onRoundTools: event => offered.push(event),
+  });
+  assert.strictEqual(result.text, '无法生图');
+  assert.strictEqual(offered.length, 1);
+  assert.deepStrictEqual(offered[0].functionTools.map(item => item.name), ['image_generate']);
+  assert.deepStrictEqual(offered[0].request.model, { chat: 'deepseek-pro', image: 'gpt-image-flash' });
+}
+
+async function testAgentKernelUnwrapsNestedToolEnvelopeOnlyForDeclaredArguments() {
+  const descriptor = tool('image_generate', {
+    source: 'builtin',
+    capability: 'image',
+    effect: 'state_change',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        task_count: { type: 'integer' },
+        image_only: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  });
+  const direct = unwrapNestedToolArguments({
+    tool_name: { prompt: '画一只橘猫', task_count: 1, image_only: true },
+  }, descriptor);
+  assert.deepStrictEqual(direct, {
+    value: { prompt: '画一只橘猫', task_count: 1, image_only: true },
+    repaired: true,
+  });
+  assert.deepStrictEqual(unwrapNestedToolArguments({
+    tool_name: { name: 'image_generate', arguments: { prompt: '画猫', task_count: 1 } },
+  }, descriptor), {
+    value: { prompt: '画猫', task_count: 1 },
+    repaired: true,
+  });
+  const invalid = { tool_name: { prompt: '画猫', undeclared: true } };
+  assert.deepStrictEqual(unwrapNestedToolArguments(invalid, descriptor), {
+    value: invalid,
+    repaired: false,
+  }, 'unknown nested fields must stay visible to strict tool validation');
+
+  const seen = [];
+  let round = 0;
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(() => {
+      round += 1;
+      if (round === 1) {
+        return {
+          text: '',
+          functionCalls: [toolCall('nested_1', 'image_generate', {
+            tool_name: { prompt: '画一只橘猫', task_count: 1, image_only: true },
+          })],
+        };
+      }
+      return { text: '图片已处理。', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [descriptor], providerTools: [] }),
+      execute: async call => {
+        seen.push(call);
+        return { content: JSON.stringify({ ok: true }) };
+      },
+    },
+  });
+  assert.strictEqual(result.status, 'done');
+  assert.deepStrictEqual(seen[0].args, { prompt: '画一只橘猫', task_count: 1, image_only: true },
+    'the model\'s nested tool envelope must be normalized before image validation');
+}
+
+async function testAgentKernelHidesRecoverableImageArgumentRejectionsFromUserTrace() {
+  const descriptor = tool('image_generate', {
+    source: 'builtin',
+    capability: 'image',
+    effect: 'state_change',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        task_count: { type: 'integer' },
+        image_only: { type: 'boolean' },
+      },
+      additionalProperties: false,
+    },
+  });
+  const events = [];
+  const imageTrace = [];
+  let round = 0;
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(() => {
+      round += 1;
+      if (round === 1) {
+        return {
+          text: '',
+          functionCalls: [toolCall('bad_image_1', 'image_generate', {
+            prompt: '画猫', task_count: 1, image_only: true,
+          })],
+        };
+      }
+      return { text: '图片任务未完成，请稍后重试。', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => ({ functionTools: [descriptor], providerTools: [] }),
+      execute: async () => {
+        throw Object.assign(new Error('invalid image args'), {
+          code: 'AGENT_INVALID_TOOL_ARGUMENTS',
+          fatal: false,
+          toolMessage: '图片工具不支持参数：tool_name。',
+          toolTraceSummary: '图片工具包含不支持参数，未执行生图',
+        });
+      },
+    },
+    onEvent: event => events.push(event),
+    onImageToolTrace: row => imageTrace.push(row),
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.text, '图片任务未完成，请稍后重试。');
+  assert.ok(!result.trace.steps.some(step => step.capability === 'image'),
+    'recoverable image argument mistakes must not remain as user-facing failed image steps');
+  assert.ok(!events.some(event => event.type === 'tool_failed' && event.capability === 'image'),
+    'the internal correction must not emit a user-visible image tool failure event');
+  const failed = imageTrace.find(row => row.status === 'failed');
+  assert.strictEqual(failed?.failure, 'invalid_arguments');
+  assert.strictEqual(failed?.tool, 'image_generate');
+}
+
 async function testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff() {
   const events = [];
   let emittedDuringTurn = 0;
@@ -113,9 +256,13 @@ async function testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandof
   });
   assert.strictEqual(result.text, '最终回答');
   assert.strictEqual(result.toolCalls, 0);
-  assert.strictEqual(emittedDuringTurn, 2, 'text in a tool-capable direct answer must stream before the turn completes');
+  assert.strictEqual(emittedDuringTurn, 0, 'unclassified text must not start the answer while tools are possible');
+  assert.deepStrictEqual(events.filter(event => event.progressText).map(trace => trace.progressText), ['最终', '最终回答']);
+  assert.deepStrictEqual(events.filter(event => event.type === 'text_delta').map(event => event.delta), ['最终回答']);
+  const answerIndex = events.findIndex(event => event.type === 'text_delta');
+  assert.strictEqual(events[answerIndex - 1].progressText, '最终回答', 'the panel must stay populated until the answer arrives');
   assert.ok(!events.some(event => event.type === 'text_reset'));
-  assert.ok(events.every(trace => !trace.progressText), 'the answer must not be duplicated in the process card');
+  assert.ok(!result.trace.progressText, 'the confirmed answer must not remain in the process card');
 }
 
 async function testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate() {
@@ -124,14 +271,19 @@ async function testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLat
     request: makeRequest(),
     driver: fakeDriver(({ onTextDelta }) => {
       onTextDelta('前缀');
+      assert.deepStrictEqual(deltas, []);
       onTextDelta('后缀', { phase: 'final_answer' });
-      return { text: '前缀后缀', streamedText: true, functionCalls: [] };
+      assert.strictEqual(deltas.join(''), '前缀后缀');
+      onTextDelta('。');
+      assert.strictEqual(deltas.join(''), '前缀后缀。', 'the confirmed answer must keep streaming');
+      return { text: '前缀后缀。', streamedText: true, functionCalls: [] };
     }),
     toolRuntime: { listTools: () => [tool('lookup')], execute: () => assert.fail('no tool needed') },
     onEvent: event => { if (event.type === 'text_delta') deltas.push(event.delta); },
   });
-  assert.strictEqual(result.text, '前缀后缀');
+  assert.strictEqual(result.text, '前缀后缀。');
   assert.strictEqual(deltas.join(''), result.text);
+  assert.ok(!result.trace.progressText);
 }
 
 async function testAgentKernelTimeoutStopsDependentWriteInTheSameBatch() {
@@ -340,21 +492,20 @@ async function testAgentKernelDropsToolRoundTextFromFinalReply() {
   assert.ok(!result.trace.progressText.includes('最终'), 'final answer text must not be stored as process narration');
 }
 
-async function testAgentKernelDemotesOptimisticToolNarrationWhenFunctionCallAppears() {
+async function testAgentKernelStreamsUnphasedNarrationOnlyInProgressWhenToolsAreOffered() {
   const events = [];
   const traces = [];
-  let sawProvisionalDelta = false;
-  let sawReset = false;
   const result = await runAgentKernel({
     request: makeRequest(),
     driver: fakeDriver(({ round, tools, onTextDelta, onFunctionCall, functionOutputs, requireToolCall }) => {
       assert.notStrictEqual(requireToolCall, true);
       assert.deepStrictEqual(tools.map(item => item.name), ['lookup']);
       if (round === 1) {
-        onTextDelta('我先查询。');
-        sawProvisionalDelta = events.some(event => event.type === 'text_delta');
+        onTextDelta('我先');
+        assert.strictEqual(traces.at(-1).progressText, '我先');
         onFunctionCall?.();
-        sawReset = events.some(event => event.type === 'text_reset');
+        onTextDelta('查询。');
+        assert.strictEqual(traces.at(-1).progressText, '我先查询。');
         return { text: '我先查询。', streamedText: true, functionCalls: [toolCall('query', 'lookup')] };
       }
       assert.strictEqual(functionOutputs[0].output, 'found');
@@ -369,17 +520,11 @@ async function testAgentKernelDemotesOptimisticToolNarrationWhenFunctionCallAppe
   assert.strictEqual(result.text, '已查到。');
   assert.strictEqual(result.rounds, 2);
   assert.strictEqual(result.toolCalls, 1);
-  assert.ok(sawProvisionalDelta, 'unphased text must stream optimistically before the function call is confirmed');
-  assert.ok(sawReset, 'confirmed tool calls must explicitly retract provisional body text');
+  assert.ok(!events.some(event => event.type === 'text_reset'));
   assert.strictEqual(result.trace.progressText, '我先查询。');
-  assert.ok(!traces.some(trace => trace.progressText?.includes('已查到')));
   assert.deepStrictEqual(
     events.filter(event => event.type === 'text_delta').map(event => event.delta),
-    ['我先查询。', '已查到。'],
-  );
-  assert.ok(
-    events.findIndex(event => event.type === 'text_reset') > events.findIndex(event => event.type === 'text_delta'),
-    'the reset must follow the provisional body text',
+    ['已查到。'],
   );
 }
 
@@ -1773,6 +1918,81 @@ async function testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLi
     && event.label === '生成图片（本次 4 张）'));
 }
 
+
+async function testAgentKernelDerivesRunningImageCountFromPrompts() {
+  const imageTool = tool('image_generate', {
+    capability: 'image', risk: 'write', effect: 'state_change', cachePolicy: 'never', toolName: 'image_generate',
+  });
+  const traces = [];
+  let turn = 0;
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '生成16张海报' }] }),
+    driver: fakeDriver(async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          functionCalls: [toolCall('img_prompt_count', 'image_generate', {
+            prompt: '16个国家首都海报', prompts: ['北京', '巴黎', '伦敦', '东京'],
+            count: 16, task_count: 16, image_only: false,
+          })],
+          streamedText: false,
+        };
+      }
+      return { text: '已生成第一批 4 张，共 16 张。', functionCalls: [], streamedText: false };
+    }),
+    toolRuntime: {
+      listTools: () => [imageTool],
+      async execute() {
+        return { content: '{"ok":true}', display: { capability: 'image', label: '生成图片（本次 4 张）', requestedCount: 4, generatedCount: 4 } };
+      },
+    },
+    onTrace: trace => traces.push(trace),
+  });
+  assert.strictEqual(result.status, 'done');
+  const running = traces
+    .flatMap(trace => trace.steps || [])
+    .find(step => step.id === 'tool-img_prompt_count' && step.status === 'running');
+  assert.ok(running, 'running image trace must be published');
+  assert.strictEqual(running.label, '生成图片（本次 4 张）');
+  assert.strictEqual(running.requestedCount, 4);
+  assert.strictEqual(running.requestedTotal, 16);
+}
+
+async function testAgentKernelCompletesImageOnlyBatchDeclaredByPrompts() {
+  const imageTool = tool('image_generate', {
+    capability: 'image', risk: 'write', effect: 'state_change', cachePolicy: 'never', toolName: 'image_generate',
+  });
+  let turns = 0;
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '画四张不同的猫' }] }),
+    driver: fakeDriver(async () => {
+      turns += 1;
+      if (turns > 1) throw new Error('prompts-defined image-only batch must finish without another model round');
+      return {
+        text: '',
+        functionCalls: [toolCall('img_no_count', 'image_generate', {
+          prompt: '猫', prompts: ['橘猫', '黑猫', '白猫', '狸花猫'], task_count: 4, image_only: true,
+        })],
+        streamedText: false,
+      };
+    }),
+    toolRuntime: {
+      listTools: () => [imageTool],
+      async execute() {
+        return {
+          content: '{"ok":true}',
+          display: { capability: 'image', label: '生成图片（本次 4 张）', requestedCount: 4, generatedCount: 4 },
+          artifacts: ['橘猫', '黑猫', '白猫', '狸花猫'].map((name, index) => ({ id: 'cat_' + index, kind: 'image', mime: 'image/png' })),
+        };
+      },
+    },
+  });
+  assert.strictEqual(turns, 1);
+  assert.strictEqual(result.artifacts.length, 4);
+  assert.strictEqual(result.text, '');
+}
+
 async function testAgentKernelCompletesOnlyExplicitFullyDeliveredImageTasks() {
   const image = { count: 1, task_count: 1, image_only: true };
   const batch = { ...image, task_count: 2 };
@@ -1940,7 +2160,7 @@ async function testAgentKernelAllowsEmptyFinalTextOnlyWhenArtifactsExist() {
   assert.strictEqual(emptyAllowWithoutArtifacts, false);
 }
 
-async function testAgentKernelDemotesUnphasedTextWhenNativeWebSearchStarts() {
+async function testAgentKernelKeepsUnphasedSearchNarrationOutOfTheBody() {
   const events = [];
   const traces = [];
   const result = await runAgentKernel({
@@ -1967,13 +2187,11 @@ async function testAgentKernelDemotesUnphasedTextWhenNativeWebSearchStarts() {
 
   assert.strictEqual(result.text, '最终答案。');
   assert.strictEqual(result.trace.progressText, '我先搜索一下。');
-  assert.ok(events.some(event => event.type === 'text_reset'), 'native web search must retract provisional body text');
+  assert.ok(!events.some(event => event.type === 'text_reset'));
   assert.deepStrictEqual(
     events.filter(event => event.type === 'text_delta').map(event => event.delta),
-    ['我先搜索一下。', '最终答案。'],
-    'the provisional delta must be followed by an explicit reset and the final delta',
+    ['最终答案。'],
   );
-  assert.ok(events.findIndex(event => event.type === 'text_reset') > events.findIndex(event => event.type === 'text_delta'));
   assert.ok(result.trace.steps.some(step => step.stage === 'compose'), 'native tool activity must complete the compose stage');
   assert.ok(traces.some(trace => trace.progressText === '我先搜索一下。'));
 }
@@ -2146,6 +2364,7 @@ async function testAgentKernelPreservesUpstreamErrorWhenAllSearchCandidatesFail(
 async function testAgentKernelDoesNotFallbackAfterSearchOutputStarted() {
   let fallbackCalls = 0;
   const events = [];
+  const traces = [];
   await assert.rejects(
     () => runAgentKernel({
       request: makeRequest({ model: { chat: 'deepseek-pro', image: 'test-image' } }),
@@ -2165,11 +2384,13 @@ async function testAgentKernelDoesNotFallbackAfterSearchOutputStarted() {
         },
       },
       onEvent: event => events.push(event),
+      onTrace: trace => traces.push(trace),
     }),
     error => error.code === 'AGENT_WEB_SEARCH_UNSUPPORTED',
   );
   assert.strictEqual(fallbackCalls, 0, 'visible partial output must never be replayed through a second search request');
-  assert.ok(events.some(event => event.type === 'text_delta' && event.delta === '搜索到一半'));
+  assert.ok(traces.some(trace => trace.progressText === '搜索到一半'));
+  assert.ok(!events.some(event => event.type === 'text_delta'));
 }
 
 async function testAgentKernelDoesNotFallbackForNonSearchErrors() {
@@ -2364,6 +2585,9 @@ async function testAgentKernelRecordsPerStepDurations() {
 }
 
 module.exports = [
+  testAgentKernelReportsOfferedToolsForRequestTrace,
+  testAgentKernelUnwrapsNestedToolEnvelopeOnlyForDeclaredArguments,
+  testAgentKernelHidesRecoverableImageArgumentRejectionsFromUserTrace,
   testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff,
   testAgentKernelRecordsPerStepDurations,
   testAgentKernelPreservesInitialUnphasedTextWhenThePhaseArrivesLate,
@@ -2374,7 +2598,7 @@ module.exports = [
   testAgentKernelStreamsDirectAnswerWithoutExtraRound,
   testAgentKernelLoopsThroughToolCallsAndFeedsOutputsBack,
   testAgentKernelDropsToolRoundTextFromFinalReply,
-  testAgentKernelDemotesOptimisticToolNarrationWhenFunctionCallAppears,
+  testAgentKernelStreamsUnphasedNarrationOnlyInProgressWhenToolsAreOffered,
   testAgentKernelRejectsUnofferedHandoffBeforeExecutingOtherCalls,
   testAgentKernelDoesNotRetryAnUnsupportedToolRequest,
   testAgentKernelPreservesLargeUnphasedFinalTextInToolCapableRound,
@@ -2402,7 +2626,7 @@ module.exports = [
   testAgentKernelLetsModelRecoverAfterRepeatedMcpSelection,
   testAgentKernelRecordsNativeWebSearchTrace,
   testAgentKernelRecordsDeepSeekNativeWebSearchTrace,
-  testAgentKernelDemotesUnphasedTextWhenNativeWebSearchStarts,
+  testAgentKernelKeepsUnphasedSearchNarrationOutOfTheBody,
   testAgentKernelAccumulatesUsageAcrossModelRounds,
   testAgentKernelProjectsMcpServerAndToolIdentityIntoWaitingTrace,
   testAgentKernelStopsExactDuplicateToolCallAndFinalizes,
@@ -2422,6 +2646,8 @@ module.exports = [
   testAgentKernelRejectsUnexpectedNativeWebSearch,
   testAgentKernelDoesNotAutoRepeatStateChangingToolCalls,
   testAgentKernelLabelsImageCallsWithPerCallCountsAndKeepsLabelOnLimitFailure,
+  testAgentKernelDerivesRunningImageCountFromPrompts,
+  testAgentKernelCompletesImageOnlyBatchDeclaredByPrompts,
   testAgentKernelCompletesOnlyExplicitFullyDeliveredImageTasks,
   testAgentKernelCancellationWinsAtImageDelivery,
   testAgentKernelImageOnlyFlagCannotRepeatAnImageAction,

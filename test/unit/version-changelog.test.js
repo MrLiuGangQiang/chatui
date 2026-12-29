@@ -9,6 +9,7 @@ const { readReleaseNotes } = require('../../server/services/release-notes.servic
 const { createVersionChangelogController } = require('../../client/ui/version-changelog');
 const { assertRuntimeReleaseNotes } = require('../../scripts/verify-image-runtime');
 const { readVersion } = require('../../scripts/version-source');
+const { withModuleRegistryEntries } = require('../helpers/module-registry-fixture');
 
 function testReleaseNotesAreOptionalAndVersionSorted() {
   const missingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-release-notes-empty-'));
@@ -147,6 +148,34 @@ async function testVersionChangelogRendersMarkdownThroughTheSharedRenderer() {
   assert.strictEqual(content.querySelector('.changelog-entry').open, true, 'the newest release is expanded');
 }
 
+async function testVersionChangelogMarkdownFallsBackToNeutralRendererCapability() {
+  const dom = new JSDOM('<button id="version" data-version-changelog></button><div id="changelogModal"><button id="closeChangelogBtn"></button><div id="changelogContent"></div></div>');
+  await withModuleRegistryEntries([
+    ['markdownRenderer', {
+      renderMarkdown: markdown => `<p data-neutral-markdown="1">${markdown}</p>`,
+    }],
+  ], async () => {
+    const controller = createVersionChangelogController({
+      document: dom.window.document,
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({
+          releases: [{
+            version: 'v1.9.6',
+            title: 'ChatUI v1.9.6',
+            body: '# ChatUI v1.9.6\n\n## 新增\n\n- 支持 Markdown',
+          }],
+        }),
+      }),
+    });
+    controller.bind();
+    controller.open(dom.window.document.getElementById('version'));
+    await new Promise(resolve => setImmediate(resolve));
+    const content = dom.window.document.getElementById('changelogContent');
+    assert.ok(content.innerHTML.includes('data-neutral-markdown="1"'));
+  });
+}
+
 async function testVersionChangelogLazilyRendersCollapsedReleaseCards() {
   const dom = new JSDOM('<div id="changelogModal"><button id="closeChangelogBtn"></button><div id="changelogContent"></div></div>');
   let renderCalls = 0;
@@ -204,6 +233,7 @@ module.exports = [
   testReleaseNotesAreOptionalAndVersionSorted,
   testReleaseNotesAreRequiredAndUsedForGitHubRelease,
   testRuntimeChangelogMustMatchCandidateReleaseNotes,
+  testVersionChangelogMarkdownFallsBackToNeutralRendererCapability,
   testVersionChangelogIsWiredToTheVersionBadges,
   testVersionChangelogRendersMarkdownThroughTheSharedRenderer,
   testVersionChangelogMarksAllReleasesRead,

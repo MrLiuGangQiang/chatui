@@ -1657,7 +1657,7 @@
     }, deps);
     const mcp = await resolveMcpCapabilities(deps);
     const reasoning = typeof deps.captureReasoningRequestSettings === 'function'
-      ? deps.captureReasoningRequestSettings(session, state)
+      ? deps.captureReasoningRequestSettings(session, state, { target: 'agent' })
       : { enabled: false, effort: 'none' };
     const imageStylePrompt = typeof deps.getEffectiveImageStylePrompt === 'function'
       ? deps.getEffectiveImageStylePrompt(sessionId, config)
@@ -2178,8 +2178,8 @@
       };
       if (host.dataset?.traceStructureSignature === structureSignature && host.firstElementChild) {
         const progressText = String(trace?.progressText || '');
-        const progress = host.querySelector?.('.intent-reasoning-progress-text');
-        if (progress && progress.textContent !== progressText) progress.textContent = progressText;
+        const progress = host.querySelector?.('[data-intent-progress-text]');
+        formattingFallback.updateTracePreviewText(progress, progressText);
         const titleNode = host.querySelector?.('.intent-reasoning-title');
         if (titleNode && titleNode.textContent !== headerTitle) titleNode.textContent = headerTitle;
         const rows = [...(host.querySelectorAll?.('.intent-reasoning-step') || [])];
@@ -2204,14 +2204,8 @@
             const block = liveBox.querySelector?.(`[data-live-field="${field}"]`);
             if (!block) return;
             const textNode = block.querySelector?.('.intent-reasoning-live-text');
-            const wasNearBottom = textNode
-              ? (textNode.scrollHeight - textNode.scrollTop - textNode.clientHeight) < 24
-              : false;
             block.hidden = !value;
-            if (textNode && textNode.textContent !== value) {
-              textNode.textContent = value;
-              if (wasNearBottom) textNode.scrollTop = textNode.scrollHeight;
-            }
+            formattingFallback.updateTracePreviewText(textNode, value);
           };
           updateLiveBlock('reasoning', liveReasoning);
           updateLiveBlock('text', liveText);
@@ -2229,6 +2223,9 @@
       if (host.dataset?.traceSignature !== signature || !host.firstElementChild) {
         const previousDetails = host.querySelector?.('details');
         const wasOpen = previousDetails ? previousDetails.open : null;
+        const active = doc.activeElement;
+        const focusedKey = active && host.contains?.(active)
+          ? active.closest?.('[data-trace-preview]')?.dataset.tracePreview : '';
         host.innerHTML = traceToHtml(trace, deps, { variant: 'tool', imageProgress });
         const nextDetails = host.querySelector?.('details');
         if (nextDetails && wasOpen !== null) nextDetails.open = wasOpen;
@@ -2237,6 +2234,12 @@
           host.dataset.traceStructureSignature = structureSignature;
         }
         scrollTraceToCurrent();
+        if (focusedKey) {
+          const panel = [...host.querySelectorAll('[data-trace-preview]')]
+            .find(item => item.dataset.tracePreview === focusedKey);
+          const target = active.tagName === 'BUTTON' ? panel?.querySelector('button') : panel?.firstElementChild;
+          target?.focus({ preventScroll: true });
+        }
       }
       return true;
     }
@@ -3048,7 +3051,7 @@
       };
     }
 
-    async function recoverLostJobImages(context = {}) {
+    async function recoverLostJobImages(context = {}, { failed = false } = {}) {
       if (!context || typeof context !== 'object') return null;
       try { await context.imageQueue; } catch {}
       const expected = Array.isArray(context.artifacts) ? context.artifacts : [];
@@ -3062,7 +3065,6 @@
       let images = delivered;
       let artifacts = [];
       let complete = true;
-      let missingCount = 0;
 
       if (expected.length) {
         images = [];
@@ -3072,7 +3074,6 @@
         }
         if (!images.length) return null;
         complete = images.length === expected.length;
-        missingCount = Math.max(0, expected.length - images.length);
         artifacts = complete
           ? expected
           : images.map(image => expected.find(artifact => text(artifact?.id) === text(image.artifactId)) || imageArtifactFromDelivery(image)).filter(Boolean);
@@ -3083,9 +3084,14 @@
       }
       if (!artifacts.length) return null;
 
-      const partialNotice = !complete && missingCount > 0
-        ? `已生成 ${images.length}/${expected.length} 张图片，任务中断；未完成的图片请重新发送。`
-        : '';
+      // The artifact list contains ready images, not all the tasks still in flight.
+      const declared = (context.lastTrace?.steps || []).filter(step => step.capability === 'image')
+        .map(step => imageTraceStepCounts(step).requestedTotal);
+      const total = Math.min(MAX_AGENT_IMAGE_TASK, Math.max(expected.length, images.length, ...declared));
+      complete = complete && !failed && images.length === total;
+      const partialNotice = complete ? '' : images.length < total
+        ? `已生成 ${images.length}/${total} 张图片，任务中断；未完成的图片请重新发送。`
+        : `已保留 ${images.length} 张图片，后续任务未完成。`;
       const recoveredText = cleanAgentText(context.lastContent || '');
       const recoveredReasoning = cleanAgentText(context.lastReasoning || '');
       const finalJob = {
@@ -3467,9 +3473,9 @@
         const missing = isMissingJobError(error);
         const terminal = error?.terminalJob === true || missing;
         let recovered = null;
-        if (missing) {
+        if (missing || (error?.terminalJob && context.lastJob?.status !== 'done')) {
           try {
-            recovered = await recoverLostJobImages(context);
+            recovered = await recoverLostJobImages(context, { failed: !missing });
           } catch (recoveryError) {
             error = recoveryError;
           }
@@ -3683,9 +3689,9 @@
           }
           const missing = isMissingJobError(error);
           let recovered = null;
-          if (missing) {
+          if (missing || (error?.terminalJob && context.lastJob?.status !== 'done')) {
             try {
-              recovered = await recoverLostJobImages(context);
+              recovered = await recoverLostJobImages(context, { failed: !missing });
             } catch (recoveryError) {
               error = recoveryError;
             }

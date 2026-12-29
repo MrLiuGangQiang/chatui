@@ -24,8 +24,7 @@
     const fetchImpl = options.fetchImpl || root?.fetch?.bind(root);
     const storage = options.storage || root?.localStorage;
     const markdownRenderer = options.renderMarkdown
-      || root?.ChatUIMarkdown?.renderMarkdown
-      || root?.ChatUIApp?.markdown?.renderMarkdown;
+      || root?.[Symbol.for('chatui.module-registry.v1')]?.get('markdownRenderer')?.renderMarkdown;
     const getElement = id => documentRef?.getElementById(id);
     let active = false;
     let previousFocus = null;

@@ -57,7 +57,10 @@
   function markdownCacheNamespace(options = {}) {
     const explicit = options.namespace || global.CHATUI_RENDER_CACHE_NAMESPACE || global.CHATUI_MARKDOWN_CACHE_VERSION || 'md-v2';
     let readiness = 'fallback';
-    try { readiness = global.ChatUIMarkdownBrowserEngine?.hasCriticalMarkdownPlugins?.() ? 'ready' : 'fallback'; } catch {}
+    try {
+      const markdownRenderer = global?.[Symbol.for('chatui.module-registry.v1')]?.get('markdownRenderer');
+      readiness = markdownRenderer?.hasCriticalMarkdownPlugins?.() ? 'ready' : 'fallback';
+    } catch {}
     return `${explicit}:${readiness}`;
   }
 

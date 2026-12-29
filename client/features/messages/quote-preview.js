@@ -1,12 +1,11 @@
 (function initChatUIFeaturesMessagesQuotePreview(root) {
   'use strict';
 
-  const appContext = root?.ChatUIApp?.appContext || (() => {
-    try { return typeof require === 'function' ? require('../../app/app-context') : null; } catch { return null; }
-  })();
+  const workflowRegistry = root?.[Symbol.for('chatui.module-registry.v1')]?.get('workflowRegistry')
+    || (typeof require === 'function' ? require('../../runtime/workflow-registry') : null);
 
   function createQuotePreview(deps = {}) {
-    const messageDomain = appContext?.getWorkflowModule?.('messageDomain') || (() => {
+    const messageDomain = workflowRegistry?.getWorkflowModule?.('messageDomain') || (() => {
       try { return typeof require === 'function' ? require('./message-domain') : {}; } catch { return {}; }
     })();
     const readQuoteContext = deps.readQuoteContext || messageDomain.readQuoteContext || (() => null);
@@ -51,7 +50,7 @@
 
   const api = Object.freeze({ createQuotePreview });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  if (appContext?.registerWorkflowModule) appContext.registerWorkflowModule('quotePreview', api);
+  if (workflowRegistry?.registerWorkflowModule) workflowRegistry.registerWorkflowModule('quotePreview', api);
   // The legacy root entry (app.js) still invokes these as bare globals after
   // the module split. Expose a default-configured instance so those call sites
   // keep working instead of throwing ReferenceError.

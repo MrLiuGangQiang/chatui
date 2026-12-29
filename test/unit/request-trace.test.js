@@ -461,8 +461,24 @@ function testStructuredChatTraceUsesTheSafeMessageSummarizer() {
   assert.strictEqual(summary.messages.items[0].content.text, '{"message":"检查请求"}');
 }
 
+function testStructuredChatTracePreservesResponsesFunctionToolNames() {
+  const summary = summarizeRequestPayload({
+    model: 'deepseek-pro',
+    input: [{ role: 'user', content: '生图' }],
+    tools: [
+      { type: 'function', name: 'image_generate', parameters: { type: 'object' } },
+      { type: 'function', name: 'image_edit', parameters: { type: 'object' } },
+    ],
+  }, { kind: 'chat', includeText: false });
+  assert.deepStrictEqual(summary.tools, {
+    count: 2,
+    names: ['image_generate', 'image_edit'],
+  });
+}
+
 module.exports = [
   testStructuredChatTraceUsesTheSafeMessageSummarizer,
+  testStructuredChatTracePreservesResponsesFunctionToolNames,
   testRequestTracePersistsCorrelatedChatEvidenceWithoutCredentialsOrBinary,
   testFullRequestTraceIncludesCompleteSystemAndOutputWithoutCredentials,
   testRequestTraceSummarizesResponsesOutputContentWithoutReasoning,

@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { JSDOM } = require('jsdom');
 const { createImageActionsWorkflow } = require('../../client/app/image-actions-workflow');
 const imageEditEntry = require('../../client/ui/image-edit-entry');
@@ -182,7 +184,16 @@ function testSharedImageEditEntryFactoryServesTranscriptAndPreview() {
       'the preview variant must keep the white pencil plus wavy line icon');
     const style = dom.window.document.getElementById('chatui-image-edit-style');
     assert.ok(style, 'the shared factory must inject its own style');
-    assert.ok(style.textContent.includes('.image-preview-edit{right:140px}'));
+    assert.ok(!style.textContent.includes('.image-preview-edit{right:'),
+      'the gallery action group must own preview edit placement, not a fixed right offset');
+    assert.strictEqual(preview.querySelector('.image-preview-action-label')?.textContent, '编辑',
+      'the preview edit variant must include the mobile action label');
+    const flatTheme = fs.readFileSync(path.join(__dirname, '../../styles/flat-theme.css'), 'utf8');
+    assert.match(
+      flatTheme,
+      /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-actions\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/,
+      'mobile preview actions must place edit, copy, download, and close in the shared bottom action bar'
+    );
     imageEditEntry.ensureImageEditStyle(dom.window.document);
     assert.strictEqual(dom.window.document.querySelectorAll('#chatui-image-edit-style').length, 1,
       'style injection must stay idempotent');

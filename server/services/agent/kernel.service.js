@@ -111,6 +111,40 @@ function parseToolArguments(value) {
   }
 }
 
+// Some OpenAI-compatible gateways wrap one function call inside the
+// arguments object as { tool_name: { ...declaredArguments } }. Accept that
+// alternate envelope only when every nested key is declared by the offered
+// tool, then keep the normal strict argument validation unchanged.
+function unwrapNestedToolArguments(parsed, descriptor = {}) {
+  if (!isPlainObject(parsed)) return { value: parsed, repaired: false };
+  const topKeys = Object.keys(parsed);
+  if (topKeys.length !== 1 || topKeys[0] !== 'tool_name' || !isPlainObject(parsed.tool_name)) {
+    return { value: parsed, repaired: false };
+  }
+  const properties = descriptor?.inputSchema?.properties;
+  const declared = new Set(isPlainObject(properties) ? Object.keys(properties) : []);
+  if (!declared.size || declared.has('tool_name')) return { value: parsed, repaired: false };
+  const allDeclared = value => {
+    if (!isPlainObject(value)) return false;
+    const keys = Object.keys(value);
+    return keys.length > 0 && keys.every(key => declared.has(key));
+  };
+  const nested = parsed.tool_name;
+  if (allDeclared(nested)) return { value: nested, repaired: true };
+  const nestedName = String(nested.name || nested.tool_name || '').trim();
+  const nestedArgs = isPlainObject(nested.arguments)
+    ? nested.arguments
+    : isPlainObject(nested.parameters) ? nested.parameters : null;
+  if (nestedArgs && allDeclared(nestedArgs) && (!nestedName || nestedName === descriptor.name)) {
+    return { value: nestedArgs, repaired: true };
+  }
+  const nestedKeys = Object.keys(nested);
+  if (nestedKeys.length === 1 && nestedKeys[0] === descriptor.name && allDeclared(nested[descriptor.name])) {
+    return { value: nested[descriptor.name], repaired: true };
+  }
+  return { value: parsed, repaired: false };
+}
+
 function toolOutputDigest(value = '') {
   const normalized = String(value ?? '').replace(/\s+/g, ' ').trim();
   if (!normalized || ['{}', '[]', 'null', '\"\"'].includes(normalized)) return 'empty';
@@ -370,12 +404,58 @@ function isBuiltinImageTool(descriptor) {
     && (descriptor.name === contract.AGENT_TOOL_NAMES.imageGenerate || descriptor.name === contract.AGENT_TOOL_NAMES.imageEdit);
 }
 
+function imagePromptCount(args = {}) {
+  const prompts = args?.prompts;
+  return Array.isArray(prompts) && prompts.length >= 1 && prompts.length <= contract.AGENT_IMAGE_PER_CALL_MAX
+    ? prompts.length : 0;
+}
+
+function prepareImageBatches(item) {
+  const { args } = item;
+  const { prompts } = args;
+  const limit = contract.AGENT_IMAGE_PER_CALL_MAX;
+  if (!Array.isArray(prompts) || prompts.length <= limit) return [item];
+  const total = args.task_count === undefined ? (args.count ?? prompts.length) : args.task_count;
+  if (!Number.isSafeInteger(total)
+    || prompts.length > total || total > contract.AGENT_IMAGE_TASK_MAX) return [item];
+
+  // A complete plan still has one model call ID. Each execution must go through
+  // the usual action budget, duplicate guard, timeout and trace separately.
+  const batches = [];
+  const group = {
+    outputs: [], size: Math.ceil(prompts.length / limit), promptsCount: prompts.length,
+    declaredCount: args.count, declaredTotal: args.task_count,
+  };
+  for (let offset = 0; offset < prompts.length; offset += limit) {
+    const tasks = prompts.slice(offset, offset + limit);
+    batches.push({
+      ...item,
+      args: { ...args, prompts: tasks, count: tasks.length, task_count: total },
+      imageGroup: group,
+      imagePlanPrompts: offset === 0 ? prompts : undefined,
+    });
+  }
+  return batches;
+}
+
+function imageBatchCount(args) {
+  const count = imagePromptCount(args) || args.count;
+  return Number.isInteger(count) && count >= 1 && count <= contract.AGENT_IMAGE_PER_CALL_MAX ? count : 0;
+}
+
+function imageArgumentState(value) {
+  if (value === undefined) return 'missing';
+  if (value === null) return 'null';
+  if (typeof value === 'string') return value.trim() ? 'string' : 'blank';
+  return Array.isArray(value) ? 'array' : typeof value;
+}
+
 function imageOnlyBatchTarget(calls) {
   const total = calls[0]?.args.task_count;
   if (!Number.isInteger(total) || total < 1 || total > contract.AGENT_IMAGE_TASK_MAX) return 0;
-  return calls.every(({ descriptor, args }) => isBuiltinImageTool(descriptor)
-    && args.image_only === true && args.task_count === total
-    && Number.isInteger(args.count) && args.count >= 1 && args.count <= contract.AGENT_IMAGE_PER_CALL_MAX)
+  return calls.every(({ descriptor, args, imageGroup }) => isBuiltinImageTool(descriptor)
+    && args.image_only === true && imageBatchCount(args) > 0
+    && (imageGroup ? imageGroup.declaredTotal : args.task_count) === total)
     ? total : 0;
 }
 
@@ -399,32 +479,39 @@ function prepareToolCalls(calls, offeredTools, seenCallIds, maxToolCalls = contr
     if (!parsed.ok) {
       throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_INVALID_TOOL_ARGUMENTS', 400);
     }
+    const normalizedArguments = unwrapNestedToolArguments(parsed.value, descriptor);
+    const callArgs = normalizedArguments.value;
     const readOnly = descriptor.risk === 'read' && descriptor.effect === 'none';
     const reusable = readOnly && descriptor.cachePolicy === 'reuse';
     const polling = reusable && descriptor.repeatPolicy === 'polling';
     // A requested blocking read needs a fresh result, not a cached snapshot.
     // Waiting changes latency, not the identity of the task being read.
     const waitable = reusable && (polling || descriptor.source === 'mcp') && contract.supportsMcpWait(descriptor);
-    const { waitSeconds, ...target } = parsed.value;
+    const { waitSeconds, ...target } = callArgs;
     const hasWait = waitable && Number.isSafeInteger(waitSeconds) && waitSeconds >= 0;
-    let identity = hasWait ? target : parsed.value;
-    // Whether a reply is needed does not change the image action being deduplicated.
-    if (isBuiltinImageTool(descriptor) && typeof identity.image_only === 'boolean') {
-      const { image_only, ...imageArgs } = identity;
-      identity = imageArgs;
-    }
-    if (prepared.length >= maxToolCalls) throw toolLimitError();
-    prepared.push({
+    const image = isBuiltinImageTool(descriptor);
+    const item = {
       name,
       callId,
       descriptor,
-      args: parsed.value,
-      duplicateKey: `${name}:${stableStringify(identity)}`,
+      args: callArgs,
+      argsRepaired: normalizedArguments.repaired,
       readOnly,
       reusable,
       selector: descriptor.stage === 'select_capability',
       freshRead: polling || (hasWait && waitSeconds > 0 && !descriptor.repeatPolicy),
-    });
+    };
+    const actions = image ? prepareImageBatches(item) : [item];
+    if (prepared.length + actions.length > maxToolCalls) throw toolLimitError();
+    for (const action of actions) {
+      let identity = hasWait ? target : action.args;
+      // Whether a reply is needed does not change the image action being deduplicated.
+      if (image && typeof identity.image_only === 'boolean') {
+        const { image_only, ...imageArgs } = identity;
+        identity = imageArgs;
+      }
+      prepared.push({ ...action, duplicateKey: `${name}:${stableStringify(identity)}` });
+    }
   }
   return prepared;
 }
@@ -502,6 +589,8 @@ async function runAgentKernel({
   signal = null,
   onEvent = () => {},
   onTrace = () => {},
+  onImageToolTrace = null,
+  onRoundTools = null,
   limits = {},
   now = () => Date.now(),
 } = {}) {
@@ -558,7 +647,13 @@ async function runAgentKernel({
   const nativeSteps = new Map();
   const toolResultHistory = [];
   let pendingRoundOutputs = null;
-  const queueToolResult = (callId, name, output) => {
+  const queueToolResult = ({ callId, name, imageGroup }, output) => {
+    if (imageGroup) {
+      const parsed = parseToolArguments(output);
+      imageGroup.outputs.push(parsed.ok ? parsed.value : output);
+      if (imageGroup.outputs.length < imageGroup.size) return;
+      output = { batches: imageGroup.outputs };
+    }
     const entry = createToolResultEntry({ callId, name, output });
     toolResultHistory.push(entry);
     if (!Array.isArray(pendingRoundOutputs)) pendingRoundOutputs = [];
@@ -577,6 +672,8 @@ async function runAgentKernel({
   let lastToolFinishedAt = null;
   let forceFinalAnswer = false;
   let roundEmittedText = '';
+  let roundPendingText = '';
+  let roundToolsOffered = false;
   let roundHasExplicitFinalText = false;
   let roundToolCallDetected = false;
   let roundReasoningEmitted = false;
@@ -652,23 +749,21 @@ async function runAgentKernel({
     trace = { ...trace, steps };
     publishTrace();
   };
-  const visibleProcessText = () => appendProcessSegment(
-    processHistoryText,
-    clipProcessText(roundCommentaryText),
-  );
+  const roundProgressText = () => appendProcessSegment(roundCommentaryText, clipProcessText(roundPendingText));
   const publishProcessProgress = () => {
-    trace = { ...trace, progressText: visibleProcessText() };
+    trace = { ...trace, progressText: appendProcessSegment(processHistoryText, roundProgressText()) };
     publishTrace();
   };
-  const demoteRoundBodyText = () => {
-    if (!roundEmittedText) return '';
-    const reset = emit({ type: 'text_reset' });
-    if (!reset) return '';
-    const text = roundEmittedText;
-    roundEmittedText = '';
-    roundCommentaryText = appendProcessSegment(roundCommentaryText, text);
+  const keepPendingNarration = () => {
+    if (!roundPendingText) return;
+    roundCommentaryText = roundProgressText();
+    roundPendingText = '';
+  };
+  const confirmPendingAnswer = () => {
+    if (!roundPendingText) return;
+    emitTextDelta(roundPendingText);
+    roundPendingText = '';
     publishProcessProgress();
-    return text;
   };
   const commitRoundCommentary = (toolTurn = null) => {
     const text = toolTurn?.text || '';
@@ -711,6 +806,20 @@ async function runAgentKernel({
     });
     return stepId ? trace.steps.find(item => item?.id === stepId) || null : null;
   };
+  const removeTraceStep = stepId => {
+    if (!stepId) return false;
+    if (!trace.steps.some(item => item?.id === stepId)) return false;
+    trace = contract.normalizeTrace({
+      ...trace,
+      steps: trace.steps.filter(item => item?.id !== stepId),
+      // The client prefers newer timestamps, then more steps on ties. Advance
+      // monotonically so removing a transient step cannot be reverted on a tie.
+      updatedAt: Math.max(traceStepNow(), Number(trace.updatedAt || 0) + 1),
+    });
+    liveToolStates.delete(stepId);
+    publishTrace();
+    return true;
+  };
   const completeUnderstanding = () => {
     if (understandingCompleted) return;
     understandingCompleted = true;
@@ -734,16 +843,21 @@ async function runAgentKernel({
     const isGenerate = item?.name === contract.AGENT_TOOL_NAMES.imageGenerate;
     if (!isEdit && !isGenerate) return null;
     const baseLabel = isEdit ? '编辑图片' : '生成图片';
+    const promptCount = imagePromptCount(item?.args);
     const rawCount = item?.args?.count;
-    const count = rawCount === undefined
+    const declaredCount = rawCount === undefined
       ? contract.AGENT_IMAGE_PER_CALL_DEFAULT
       : (Number.isInteger(rawCount) && rawCount > 0 ? rawCount : null);
+    const count = promptCount || declaredCount;
     const rawTaskCount = item?.args?.task_count;
     const taskCountNumber = Number(rawTaskCount);
     const hasTaskCount = rawTaskCount !== undefined && rawTaskCount !== null && rawTaskCount !== '';
+    const fallbackTotal = promptCount > 0 && Number.isInteger(rawCount) && rawCount > promptCount
+      ? Math.min(contract.AGENT_IMAGE_TASK_MAX, rawCount)
+      : count;
     const requestedTotal = hasTaskCount && Number.isSafeInteger(taskCountNumber) && taskCountNumber > 0
       ? Math.min(contract.AGENT_IMAGE_TASK_MAX, taskCountNumber)
-      : count;
+      : fallbackTotal;
     const taskLimit = requestedTotal !== null ? contract.AGENT_IMAGE_TASK_MAX : null;
     return {
       capability: 'image',
@@ -757,7 +871,7 @@ async function runAgentKernel({
       ...(taskLimit !== null ? { taskLimit } : {}),
     };
   };
-  const reportTool = (item, status, summary, display = {}) => {
+  const reportTool = (item, status, summary, display = {}, errorCode = '', { trace: traceUser = true } = {}) => {
     const { descriptor, stepId, callId } = item;
     if (display && typeof display === 'object' && Object.keys(display).length) {
       item.traceDisplay = { ...(item.traceDisplay || {}), ...display };
@@ -777,6 +891,29 @@ async function runAgentKernel({
       && resolvedDisplay.generatedCount !== '';
     const generatedRaw = hasGeneratedCount ? Number(resolvedDisplay.generatedCount) : NaN;
     const generatedCount = Number.isSafeInteger(generatedRaw) && generatedRaw >= 0 ? generatedRaw : null;
+    if (onImageToolTrace && isBuiltinImageTool(descriptor)) {
+      // Only record argument shapes and counts. Model text, IDs, arbitrary
+      // keys and failure messages must never enter diagnostic records.
+      const { args, imageGroup } = item;
+      const count = imageGroup ? imageGroup.declaredCount : args.count;
+      const total = imageGroup ? imageGroup.declaredTotal : args.task_count;
+      try {
+        onImageToolTrace({
+          tool: descriptor.name, round: modelRounds, action: toolCalls, status,
+          unknown_field_count: Object.keys(args).filter(key => !Object.hasOwn(descriptor.inputSchema.properties || {}, key)).length,
+          tool_name_field: imageArgumentState(args[descriptor.name]),
+          ...(item.argsRepaired ? { repaired_envelope: true } : {}),
+          prompt_state: imageArgumentState(args.prompt),
+          prompts_state: imageArgumentState(args.prompts),
+          prompts_count: imageGroup?.promptsCount ?? (Array.isArray(args.prompts) ? args.prompts.length : 0),
+          count: Number.isSafeInteger(count) ? count : null,
+          task_count: Number.isSafeInteger(total) ? total : null,
+          batch_count: requestedCount, generated_count: generatedCount,
+          ...(status === 'failed' ? { failure: errorCode === 'AGENT_INVALID_TOOL_ARGUMENTS' ? 'invalid_arguments' : 'execution' } : {}),
+        });
+      } catch {}
+    }
+    if (!traceUser) return;
     const fields = {
       status,
       label,
@@ -866,6 +1003,7 @@ async function runAgentKernel({
           callId: item.callId,
           name: item.name,
           args: item.args,
+          ...(item.imagePlanPrompts ? { imagePlanPrompts: item.imagePlanPrompts } : {}),
           descriptor: item.descriptor,
           request,
           signal: toolController.signal,
@@ -893,7 +1031,10 @@ async function runAgentKernel({
         attempt.failures += 1;
         attempt.content = '';
         reportTool(item, 'failed', normalized.display?.summary || '能力调用未完成', normalized.display || {});
-        return { kind: 'failure', output: normalized.content, canContinue: attempt.failures < MAX_IDENTICAL_TOOL_CALLS };
+        return {
+          kind: 'failure', output: normalized.content, canContinue: attempt.failures < MAX_IDENTICAL_TOOL_CALLS,
+          ...(isBuiltinImageTool(item.descriptor) ? { artifacts: normalized.artifacts } : {}),
+        };
       }
       attempt.failures = 0;
       attempt.unchangedCount = attempt.content === normalized.content ? attempt.unchangedCount + 1 : 1;
@@ -927,7 +1068,18 @@ async function runAgentKernel({
       const canContinueThis = !attempt.timedOut && attempt.failures < MAX_IDENTICAL_TOOL_CALLS;
       attempt.content = '';
       attempt.unchangedCount = 0;
-      reportTool(item, 'failed', error?.toolTraceSummary || '能力调用失败，已交回模型处理');
+      const internalImageArgumentRejection = isBuiltinImageTool(item.descriptor)
+        && error?.code === 'AGENT_INVALID_TOOL_ARGUMENTS'
+        && error?.fatal === false;
+      reportTool(
+        item,
+        'failed',
+        error?.toolTraceSummary || '能力调用失败，已交回模型处理',
+        {},
+        error?.code,
+        { trace: !internalImageArgumentRejection },
+      );
+      if (internalImageArgumentRejection) removeTraceStep(item.stepId);
       return {
         kind: 'failure',
         output: safeToolFailure(error),
@@ -965,7 +1117,7 @@ async function runAgentKernel({
       if (toolCalls >= maxToolActions) throw toolLimitError();
       toolCalls += 1;
       hasToolActivity = true;
-      if (!roundHasExplicitFinalText) demoteRoundBodyText();
+      keepPendingNarration();
       step = {
         stepId: reserveStepId(`native-${id}`),
         callId: `native-${id}`,
@@ -1028,16 +1180,20 @@ async function runAgentKernel({
       if (!delta || !acceptDriverOutput()) return;
       const value = String(delta);
       const phase = String(meta?.phase || '').trim().toLowerCase();
-      if (phase === 'commentary') {
+      if (phase === 'commentary' || (roundToolCallDetected && phase !== 'final_answer')) {
+        keepPendingNarration();
         roundCommentaryText = clipProcessText(roundCommentaryText + value);
         publishProcessProgress();
         return;
       }
-      if (phase === 'final_answer') roundHasExplicitFinalText = true;
-      // Unphased text streams immediately. If the driver later reports a
-      // function call, demoteRoundBodyText retracts it before tool execution.
-      if (roundToolCallDetected && phase !== 'final_answer') {
-        roundCommentaryText = clipProcessText(roundCommentaryText + value);
+      if (phase === 'final_answer') {
+        roundHasExplicitFinalText = true;
+        confirmPendingAnswer();
+      }
+      // An unphased prefix can precede a tool call. Stream its bounded preview
+      // in the card, but keep the complete text until its destination is known.
+      if (roundToolsOffered && !roundHasExplicitFinalText) {
+        roundPendingText += value;
         publishProcessProgress();
         return;
       }
@@ -1054,7 +1210,7 @@ async function runAgentKernel({
     onFunctionCall() {
       if (!acceptDriverOutput()) return;
       roundToolCallDetected = true;
-      demoteRoundBodyText();
+      keepPendingNarration();
     },
   };
 
@@ -1081,6 +1237,14 @@ async function runAgentKernel({
       if (roundTools.functionTools.some(tool => tool.name === AGENT_READY_TOOL_NAME)) {
         throw kernelError(`Agent 工具名称重复：${AGENT_READY_TOOL_NAME}`, 'AGENT_TOOL_DUPLICATE', 400);
       }
+      try {
+        onRoundTools?.({
+          round,
+          request,
+          functionTools: roundTools.functionTools.map(tool => ({ name: tool.name, type: tool.type })),
+          providerTools: roundTools.providerTools.map(tool => ({ type: tool.type })),
+        });
+      } catch {}
       const functionOutputs = Array.isArray(pendingRoundOutputs) ? pendingRoundOutputs : null;
       const historyOutputs = toolResultHistory.length
         ? projectToolResultContext(toolResultHistory)
@@ -1092,6 +1256,8 @@ async function runAgentKernel({
       for (let webSearchAttempt = 0; ; webSearchAttempt += 1) {
         throwIfStopped();
         roundEmittedText = '';
+        roundPendingText = '';
+        roundToolsOffered = roundTools.functionTools.length > 0 || roundTools.providerTools.length > 0;
         roundHasExplicitFinalText = false;
         roundToolCallDetected = false;
         roundReasoningEmitted = false;
@@ -1134,6 +1300,7 @@ async function runAgentKernel({
             && !forceFinalAnswer
             && webSearchAttempt + 1 < MAX_WEB_SEARCH_CANDIDATES
             && !roundEmittedText
+            && !roundPendingText
             && !roundCommentaryText
             && !roundHasExplicitFinalText
             && !roundToolCallDetected
@@ -1184,16 +1351,15 @@ async function runAgentKernel({
       if (result.usage && typeof result.usage === 'object') usage = accumulateUsage(usage, result.usage);
 
       if (!result.functionCalls.length) {
+        confirmPendingAnswer();
         commitRoundCommentary();
         return finishReply(result);
       }
       if (roundHasExplicitFinalText) {
         throw kernelError('AI 同时返回了最终回答和工具调用，无法安全继续，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
       }
-      // Some drivers (notably non-streaming responses) cannot report a function
-      // call before completion. Apply the same explicit retraction at the
-      // deterministic turn boundary.
-      demoteRoundBodyText();
+      // Some drivers only report calls in the completed response.
+      keepPendingNarration();
       if (forceFinalAnswer) {
         if (toolCalls >= maxToolActions) throw toolLimitError();
         throw kernelError(contract.AGENT_ERROR_MESSAGES.repeatedToolCall, 'AGENT_REPEATED_TOOL_CALL', 502);
@@ -1248,7 +1414,7 @@ async function runAgentKernel({
               continue;
             }
             if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
-            if (outcome.output !== undefined) queueToolResult(item.callId, item.name, outcome.output);
+            if (outcome.output !== undefined) queueToolResult(item, outcome.output);
             if (outcome.canContinue) canContinue = true;
           }
           if (fatal) throw createAgentKernelErrorFromTool(fatal.outcome.error, fatal.item.descriptor);
@@ -1258,13 +1424,13 @@ async function runAgentKernel({
         for (const item of preparedCalls) {
           throwIfStopped();
           const skipCall = output => {
-            queueToolResult(item.callId, item.name, output);
+            queueToolResult(item, output);
             stopBatch = !readOnlyBatch;
           };
           if (stopBatch || (prerequisiteFailed && !item.readOnly)) {
             // Suppress side effects from the stale plan. A recoverable failure
             // still permits a new decision; timeouts and loops remain terminal.
-            queueToolResult(item.callId, item.name, orchestratorToolFailure(
+            queueToolResult(item, orchestratorToolFailure(
               'AGENT_TOOL_LOOP_STOPPED', '前序调用未成功，本次操作未执行。',
             ));
             continue;
@@ -1349,10 +1515,10 @@ async function runAgentKernel({
             throw createAgentKernelErrorFromTool(outcome.error, item.descriptor);
           }
           if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
-          if (outcome.output !== undefined) queueToolResult(item.callId, item.name, outcome.output);
+          if (outcome.output !== undefined) queueToolResult(item, outcome.output);
           if (outcome.canContinue) canContinue = true;
           if (outcome.kind === 'failure') prerequisiteFailed = true;
-          if (imageOnlyTarget && (outcome.kind !== 'success' || outcome.artifacts?.length !== item.args.count)) {
+          if (imageOnlyTarget && (outcome.kind !== 'success' || outcome.artifacts?.length !== imageBatchCount(item.args))) {
             imageOnlyTarget = 0;
           }
           if (outcome.timedOut && !readOnlyBatch) stopBatch = true;
@@ -1413,6 +1579,7 @@ module.exports = {
   normalizeToolOutput,
   normalizeExecutionResult,
   parseToolArguments,
+  unwrapNestedToolArguments,
   safeToolFailure,
   projectToolResultContext,
   isFatalToolError,

@@ -124,8 +124,17 @@ async function testBootstrapWorkflowUsesExplicitDependenciesAndStartsWithBrowser
   assert.strictEqual(body.classList.contains('app-booting'), false);
 }
 
+function testBootstrapBindsBothDefaultReasoningSelectors() {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'client', 'app', 'bootstrap-workflow.js'), 'utf8');
+  assert.ok(source.includes('"defaultChatReasoningType","defaultAgentReasoningType"'),
+    'both model rows must persist default reasoning changes through the config workflow');
+  assert.ok(!source.includes('"defaultReasoningType"'),
+    'the retired single default reasoning control must not remain wired');
+}
+
 
 module.exports = [
   testEveryReasoningChoiceClosesTheMenuAfterSelection,
   testBootstrapWorkflowUsesExplicitDependenciesAndStartsWithBrowserTimers,
+  testBootstrapBindsBothDefaultReasoningSelectors,
 ];

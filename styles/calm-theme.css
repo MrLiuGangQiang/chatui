@@ -595,35 +595,94 @@ body,
   transform: rotate(225deg);
   opacity: .82;
 }
-.intent-reasoning-progress-text {
-  margin: 0;
+.intent-reasoning-preview {
+  display: grid;
+  /* Showing the expand action must not change the measured wrapping. */
+  grid-template-columns: minmax(0, 1fr) 3em;
+  align-items: start;
+  width: 100%;
+  min-width: 0;
   box-sizing: border-box;
-  height: 36px;
-  max-height: 36px;
-  padding: 6px 14px 0 46px;
-  border: 0;
-  color: var(--intent-reasoning-muted-strong);
-  font-size: 11.5px;
-  line-height: 1.5;
-  white-space: pre-wrap;
+  color: var(--intent-reasoning-text);
+  font-size: 13px;
+  line-height: 1.38;
+  text-align: start;
+}
+.intent-reasoning-preview > div {
+  min-width: 0;
+  max-height: 2lh;
+  overflow: hidden;
+  white-space: normal;
   overflow-wrap: anywhere;
-  overflow-y: auto;
+}
+.intent-reasoning-preview.is-expanded > div {
+  max-height: min(12lh, 32dvh);
+  overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--intent-reasoning-muted) 44%, transparent) transparent;
+  user-select: text;
 }
-.intent-reasoning-progress-text:empty {
-  display: none;
+.intent-reasoning-preview :is(p, h1, h2, h3, h4, h5, h6, pre, blockquote, ul, ol, li, table) {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+.intent-reasoning-preview.is-expanded > div > * + * {
+  margin-top: .45em;
+}
+.intent-reasoning-preview :is(ul, ol) { padding-inline-start: 1.6em; }
+.intent-reasoning-preview blockquote {
+  padding-inline-start: .7em;
+  border-inline-start: 3px solid var(--intent-reasoning-border);
+}
+.intent-reasoning-preview a { color: var(--intent-reasoning-accent); text-decoration: underline; }
+.intent-reasoning-preview pre { white-space: pre-wrap; }
+.intent-reasoning-preview code {
+  background: var(--intent-reasoning-current-bg);
+  font-size: .94em;
+  line-height: inherit;
+}
+.intent-reasoning-preview table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.intent-reasoning-preview :is(th, td) {
+  padding: 0 .5em;
+  text-align: left;
+  box-shadow: inset 0 -1px var(--intent-reasoning-border);
+}
+.intent-reasoning-preview th { background: var(--intent-reasoning-current-bg); }
+.intent-reasoning-preview .md-align-right { text-align: right; }
+.intent-reasoning-preview .md-align-center { text-align: center; }
+.intent-reasoning-preview.is-expanded :is(th, td) { padding-block: .2em; }
+.intent-reasoning-preview:has(> button:not([hidden])):not(.is-expanded) {
+  cursor: pointer;
+}
+.intent-reasoning-preview > button {
+  justify-self: end;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--intent-reasoning-accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: inherit;
+  cursor: pointer;
+}
+.intent-reasoning-preview > button:hover {
+  text-decoration: underline;
+}
+.intent-reasoning-preview > button:focus-visible {
+  outline: 2px solid var(--intent-reasoning-accent);
+}
+.intent-reasoning-progress-text {
+  padding: 6px 14px 0 46px;
+  color: var(--intent-reasoning-muted-strong);
 }
 .intent-reasoning-step-content > .intent-reasoning-step-progress {
   grid-column: 1 / -1;
-  display: block;
-  height: auto;
-  max-height: 36px;
   margin: 1px 0 0;
   padding: 0;
-  font-size: 11.5px;
-  line-height: 1.55;
 }
 .intent-reasoning-steps {
   position: relative;
@@ -643,6 +702,9 @@ body,
 }
 .intent-reasoning-steps.is-scrollable {
   overflow-y: scroll;
+}
+.intent-reasoning-steps:has(.intent-reasoning-step-progress) {
+  max-height: calc(var(--intent-reasoning-row-height) * 5 + 12px + 2lh);
 }
 .intent-reasoning-steps.has-live-output {
   max-height: calc(var(--intent-reasoning-row-height) * 5 + 156px);
@@ -836,16 +898,6 @@ body,
   font-weight: 600;
   line-height: 1.35;
 }
-.intent-reasoning-live-text {
-  max-height: 112px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  color: var(--intent-reasoning-text);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--intent-reasoning-muted) 44%, transparent) transparent;
-}
 .intent-reasoning-live-sources {
   color: var(--intent-reasoning-muted-strong);
   font-size: 10.5px;
@@ -1030,8 +1082,6 @@ html[data-skin] .pending-feedback {
     font-size: 13.5px;
   }
   .intent-reasoning-progress-text {
-    height: 34px;
-    max-height: 34px;
     padding: 5px 12px 0 39px;
   }
   .intent-reasoning-steps {

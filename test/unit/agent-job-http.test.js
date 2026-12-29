@@ -1,7 +1,10 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 const { Readable } = require('stream');
 const { createApp } = require('../../server/app');
 const { limiter } = require('../../server/concurrency');
@@ -289,6 +292,103 @@ async function testAgentJobHttpImageOnlyFinishesBeforeArtifactDownload() {
   }
 }
 
+async function testAgentJobHttpTracesPromptOnlyBatchesWithoutRecordingImageContent() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-agent-image-'));
+  const file = path.join(dir, 'trace.ndjson');
+  const env = { CHATUI_ALLOW_PRIVATE_UPSTREAM: '1', CHATUI_REQUEST_TRACE: '1', CHATUI_REQUEST_TRACE_FILE: file };
+  const previous = Object.entries(env).map(([key]) => [key, process.env[key]]);
+  const originalFetch = global.fetch;
+  const images = [];
+  let imageSchema;
+  let releaseOtherImages;
+  const otherImages = new Promise(resolve => { releaseOtherImages = resolve; });
+  let turns = 0;
+  let app;
+  try {
+    Object.assign(process.env, env);
+    global.fetch = async (url, options) => {
+      if (String(url).endsWith('/responses')) {
+        turns += 1;
+        if (turns > 1) return jsonResponse({ status: 'completed', output_text: '多余的回复', output: [] });
+        imageSchema = JSON.parse(options.body).tools.find(item => item.name === 'image_generate').parameters;
+        const output = [{
+          type: 'function_call', call_id: 'private-call-plan', name: 'image_generate', status: 'completed',
+          arguments: JSON.stringify({
+            prompts: Array.from({ length: 16 }, (_, i) => `private-poster-${i}`),
+            task_count: 16, size: '1536x1024', image_only: true,
+          }),
+        }];
+        return sseResponse(sseEvent({ type: 'response.completed', response: { status: 'completed', output } }));
+      }
+      assert.ok(String(url).endsWith('/images/generations'));
+      images.push(JSON.parse(options.body));
+      const data = Buffer.concat([PNG_BYTES, Buffer.from([images.length])]);
+      if (images.length !== 1) await otherImages;
+      return jsonResponse({ data: [{ b64_json: data.toString('base64') }] });
+    };
+    app = createApp();
+    const port = await listen(app.server);
+    const version = await request(port, '/api/version');
+    const cookie = String(version.headers['set-cookie']?.[0] || '').split(';')[0];
+    const jobId = 'agentjob-image-plan-16';
+    const created = await jsonRequest(port, '/api/agent-jobs', {
+      jobId, baseUrl: 'http://127.0.0.1:65534/v1', apiKey: 'private-api-key',
+      request: {
+        schema_version: 'agent_run.v1', mode: 'auto', resources: [],
+        model: { chat: 'gpt-test', image: 'image-test' },
+        messages: [{ role: 'user', content: 'private-message 16 张首都海报' }],
+        capabilities: { webSearch: false, images: true, mcp: { enabled: false } },
+        options: { reasoningEnabled: false },
+      },
+    }, cookie);
+    assert.strictEqual(created.status, 202);
+    for (let i = 0; i < 100 && !app.stores.agentJobs.get(jobId)?.data.artifacts?.length; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const snapshot = await request(port, `/api/agent-jobs/${jobId}`, { headers: { Cookie: cookie } });
+    const live = JSON.parse(snapshot.body);
+    assert.strictEqual(live.status, 'running');
+    assert.strictEqual(imageSchema.properties.prompts.maxItems, 16, 'the actual model request must allow one complete plan');
+    assert.strictEqual(imageSchema.additionalProperties, false);
+    assert.ok(!Object.hasOwn(imageSchema.properties, 'image_generate'));
+    assert.strictEqual(live.data.artifacts?.length, 1, 'first image must be available while the other three are still generating');
+    const firstId = live.data.artifacts[0].id;
+    const firstImage = await request(port, `/api/agent-jobs/${jobId}/artifacts/${firstId}`, { headers: { Cookie: cookie } });
+    assert.strictEqual(firstImage.status, 200);
+    assert.ok(firstImage.body.equals(Buffer.concat([PNG_BYTES, Buffer.from([1])])));
+    releaseOtherImages();
+    const job = await waitForTerminal(app.stores.agentJobs, jobId);
+    assert.strictEqual(job.status, 'done', job.error);
+    assert.strictEqual(turns, 1);
+    assert.strictEqual(images.length, 16);
+    assert.strictEqual(job.data.artifacts.length, 16);
+    assert.ok(job.agentTrace.steps.every(step => step.status === 'completed'));
+    for (const { id } of job.data.artifacts) {
+      if (id === firstId) continue;
+      const image = await request(port, `/api/agent-jobs/${jobId}/artifacts/${id}`, { headers: { Cookie: cookie } });
+      assert.strictEqual(image.status, 200);
+    }
+    await app.requestTrace.flush();
+    assert.ok(fs.existsSync(file), 'image tool calls must reach the enabled request trace');
+    const log = fs.readFileSync(file, 'utf8');
+    assert.ok(!log.includes('private-') && !log.includes(PNG_BASE64.slice(0, 32)));
+    const records = log.trim().split(/\r?\n/).map(JSON.parse).filter(row => row.event === 'agent.image.tool');
+    assert.strictEqual(records.length, 8);
+    assert.ok(records.every(row => row.trace_id === job.parentTraceId && row.prompt_state === 'missing'
+      && row.prompts_count === 16 && row.task_count === 16 && row.batch_count === 4));
+    assert.deepStrictEqual(records.filter(row => row.status === 'completed').map(row => row.generated_count), [4, 4, 4, 4]);
+  } finally {
+    releaseOtherImages();
+    global.fetch = originalFetch;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (app?.server.listening) await close(app.server);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate() {
   const originalFetch = global.fetch;
   const originalAllowPrivate = process.env.CHATUI_ALLOW_PRIVATE_UPSTREAM;
@@ -430,5 +530,6 @@ async function testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate() {
 module.exports = [
   testAgentJobHttpLoopStreamsOwnedArtifactLiveAndReleasesIt,
   testAgentJobHttpImageOnlyFinishesBeforeArtifactDownload,
+  testAgentJobHttpTracesPromptOnlyBatchesWithoutRecordingImageContent,
   testAgentJobHttpOnDemandResourceRoundTripKeepsRawBytesPrivate,
 ];

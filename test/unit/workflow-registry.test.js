@@ -3,15 +3,17 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const staticHttp = require('../../server/http/static');
 // Sharded suites share a module cache across files. Re-evaluate feature modules
-// after app-context so their registration matches the browser load order.
+// after the runtime workflow registry so registration matches browser load order.
 function requireFresh(relativePath) {
   const resolved = require.resolve(relativePath);
   delete require.cache[resolved];
   return require(resolved);
 }
 
+const workflowRegistry = require('../../client/runtime/workflow-registry');
 const appContext = require('../../client/app/app-context');
 const historyAnchorNav = requireFresh('../../client/features/history-anchor-nav');
 const webPreview = requireFresh('../../client/ui/web-preview');
@@ -24,10 +26,11 @@ const markdownFinalRenderer = requireFresh('../../client/features/messages/markd
 
 function testWorkflowRegistryLazilyCreatesOneExplicitDependency() {
   let calls = 0;
-  const registry = appContext.createWorkflowRegistry({
+  const registry = workflowRegistry.createWorkflowRegistry({
     sample: () => ({ instance: ++calls }),
   });
 
+  assert.strictEqual(appContext.createWorkflowRegistry, workflowRegistry.createWorkflowRegistry);
   assert.strictEqual(registry.has('sample'), true);
   assert.strictEqual(registry.has('missing'), false);
   assert.strictEqual(registry.get('sample'), registry.get('sample'));
@@ -35,17 +38,19 @@ function testWorkflowRegistryLazilyCreatesOneExplicitDependency() {
   assert.throws(() => registry.get('missing'), /not registered/);
 }
 
-function testHistoryAnchorNavigationUsesApplicationRegistryInsteadOfBrowserGlobal() {
+function testHistoryAnchorNavigationUsesRuntimeWorkflowRegistryInsteadOfBrowserGlobal() {
+  assert.strictEqual(workflowRegistry.getWorkflowModule('historyAnchorNav'), historyAnchorNav);
   assert.strictEqual(appContext.getWorkflowModule('historyAnchorNav'), historyAnchorNav);
   assert.strictEqual(globalThis.ChatUIHistoryAnchorNav, undefined);
 }
 
-function testWebPreviewUsesApplicationRegistryInsteadOfBrowserGlobal() {
+function testWebPreviewUsesRuntimeWorkflowRegistryInsteadOfBrowserGlobal() {
+  assert.strictEqual(workflowRegistry.getWorkflowModule('webPreview'), webPreview);
   assert.strictEqual(appContext.getWorkflowModule('webPreview'), webPreview);
   assert.strictEqual(globalThis.ChatUIWebPreview, undefined);
 }
 
-function testMessageFeaturesUseApplicationRegistryInsteadOfBrowserGlobals() {
+function testMessageFeaturesUseRuntimeWorkflowRegistryInsteadOfBrowserGlobals() {
   const features = [
     ['messageModel', messageModel, 'ChatUIFeaturesMessagesModel'],
     ['messageDomain', messageDomain, 'ChatUIFeaturesMessagesDomain'],
@@ -55,15 +60,41 @@ function testMessageFeaturesUseApplicationRegistryInsteadOfBrowserGlobals() {
     ['markdownFinalRenderer', markdownFinalRenderer, 'ChatUIFeaturesMessagesMarkdownFinalRenderer'],
   ];
   for (const [name, feature, globalName] of features) {
+    assert.strictEqual(workflowRegistry.getWorkflowModule(name), feature);
     assert.strictEqual(appContext.getWorkflowModule(name), feature);
     assert.strictEqual(globalThis[globalName], undefined);
   }
 
   const index = fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8');
-  const appContextOffset = index.indexOf('client/app/app-context.js');
+  const moduleRegistryOffset = index.indexOf('client/runtime/module-registry.js');
+  const workflowRegistryOffset = index.indexOf('client/runtime/workflow-registry.js');
+  assert.ok(moduleRegistryOffset >= 0, 'module registry script must remain in the manifest');
+  assert.ok(workflowRegistryOffset > moduleRegistryOffset, 'workflow registry must load after the module registry');
   for (const name of ['message-model.js', 'message-domain.js', 'quote-preview.js', 'markdown-live-stream.js', 'markdown-preview.js', 'markdown-final-renderer.js']) {
-    assert.ok(appContextOffset < index.indexOf(`client/features/messages/${name}`), `${name} must load after the application registry`);
+    assert.ok(workflowRegistryOffset < index.indexOf(`client/features/messages/${name}`), `${name} must load after the runtime workflow registry`);
   }
+}
+
+function testWorkflowRegistryBrowserScriptsLoadBeforeFeatureRegistration() {
+  const root = path.join(__dirname, '..', '..');
+  const sandbox = { console };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  for (const relativePath of [
+    'client/runtime/module-registry.js',
+    'client/runtime/workflow-registry.js',
+    'client/features/messages/message-model.js',
+  ]) {
+    const filename = path.join(root, relativePath);
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), sandbox, { filename });
+  }
+
+  const modules = sandbox[Symbol.for('chatui.module-registry.v1')];
+  assert.strictEqual(typeof modules?.get, 'function');
+  const moduleRegistry = modules.get('moduleRegistry');
+  const browserWorkflowRegistry = modules.get('workflowRegistry');
+  assert.strictEqual(moduleRegistry?.resolve?.('workflowRegistry'), browserWorkflowRegistry);
+  assert.strictEqual(typeof browserWorkflowRegistry?.getWorkflowModule?.('messageModel')?.normalizeRole, 'function');
 }
 
 
@@ -125,8 +156,9 @@ function testRetiredRouteModuleLeavesNoRuntimeOrStaticSurface() {
 
 module.exports = [
   testWorkflowRegistryLazilyCreatesOneExplicitDependency,
-  testHistoryAnchorNavigationUsesApplicationRegistryInsteadOfBrowserGlobal,
-  testWebPreviewUsesApplicationRegistryInsteadOfBrowserGlobal,
-  testMessageFeaturesUseApplicationRegistryInsteadOfBrowserGlobals,
+  testHistoryAnchorNavigationUsesRuntimeWorkflowRegistryInsteadOfBrowserGlobal,
+  testWebPreviewUsesRuntimeWorkflowRegistryInsteadOfBrowserGlobal,
+  testMessageFeaturesUseRuntimeWorkflowRegistryInsteadOfBrowserGlobals,
+  testWorkflowRegistryBrowserScriptsLoadBeforeFeatureRegistration,
   testRetiredRouteModuleLeavesNoRuntimeOrStaticSurface,
 ];

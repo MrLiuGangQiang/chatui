@@ -445,10 +445,12 @@ async function runAgentJob(job, {
   contextWindowTokens,
   imageDeliveryTimeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS,
   resourceDeliveryTimeoutMs,
+  requestTrace = null,
   errorLog = null,
   notifyJob = () => {},
   providerCapabilities = null,
   webSearchCapability = null,
+  imageCapability = null,
   runKernel = runAgentKernel,
   createDriver = createResponsesDriver,
   createRuntime = createAgentToolRuntime,
@@ -520,6 +522,7 @@ async function runAgentJob(job, {
         pluginService,
         baseUrl: job.baseUrl,
         webSearchCapability,
+        imageCapability,
         webSearchConfig: typeof pluginService?.webSearchConfig === 'function'
           ? pluginService.webSearchConfig()
           : null,
@@ -547,6 +550,23 @@ async function runAgentJob(job, {
           ...(agentMaxToolActions !== undefined ? { maxToolActions: agentMaxToolActions } : {}),
         },
         onEvent: handleEvent,
+        onImageToolTrace: requestTrace?.enabled ? details => requestTrace.record({
+          event: 'agent.image.tool', trace_id: job.parentTraceId, ...details,
+        }) : null,
+        onRoundTools: requestTrace?.enabled ? details => requestTrace.record({
+          event: 'agent.tools.offered',
+          trace_id: job.parentTraceId,
+          job_id: job.id,
+          round: details.round,
+          model: details.request?.model || {},
+          mode: details.request?.mode || '',
+          capabilities: {
+            images: details.request?.capabilities?.images === true,
+            webSearch: details.request?.capabilities?.webSearch === true,
+          },
+          tools: details.functionTools.map(item => item.name).filter(Boolean),
+          provider_tools: details.providerTools.map(item => item.type).filter(Boolean),
+        }) : null,
         onTrace: trace => {
           const normalized = contract.normalizeTrace(trace);
           if (normalized.progressText) markFirstToken();
@@ -635,9 +655,11 @@ function createAgentJobHandlers({
   contextWindowTokens,
   imageDeliveryTimeoutMs,
   resourceDeliveryTimeoutMs = undefined,
+  requestTrace = null,
   errorLog = null,
   providerCapabilities = null,
   webSearchCapability = null,
+  imageCapability = null,
   runJobImpl = runAgentJob,
 } = {}) {
   if (!agentJobs || typeof agentJobs.get !== 'function' || typeof agentJobs.set !== 'function') {
@@ -730,7 +752,7 @@ function createAgentJobHandlers({
       if (!outcome.created) return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
       withLimiter(
         agentLimiter,
-        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, agentMaxToolCalls, agentMaxToolActions, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, errorLog, notifyJob, providerCapabilities, webSearchCapability }),
+        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, agentMaxToolCalls, agentMaxToolActions, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, requestTrace, errorLog, notifyJob, providerCapabilities, webSearchCapability, imageCapability }),
         { signal: jobCancellationSignal(job) },
       ).catch(error => {
         if (preserveJobCancellation(job)) {

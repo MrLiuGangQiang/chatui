@@ -273,6 +273,7 @@
   });
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  const appContext = root?.ChatUIApp?.appContext;
-  if (appContext?.registerWorkflowModule) appContext.registerWorkflowModule('webPreview', api);
+  const workflowRegistry = root?.[Symbol.for('chatui.module-registry.v1')]?.get('workflowRegistry')
+    || (typeof require === 'function' ? require('../runtime/workflow-registry') : null);
+  if (workflowRegistry?.registerWorkflowModule) workflowRegistry.registerWorkflowModule('webPreview', api);
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

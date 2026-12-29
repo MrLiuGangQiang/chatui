@@ -97,11 +97,17 @@
       const triggerRect = trigger.getBoundingClientRect?.();
       if (!triggerRect || !viewport.width || !viewport.height) return null;
 
+      const selectElement = wrapper?.querySelector?.('select');
+      const minMenuWidth = Math.max(0, Number(selectElement?.dataset?.menuMinWidth) || 0);
       const availableWidth = Math.max(0, viewport.width - SELECT_VIEWPORT_GUTTER * 2);
-      const width = Math.max(0, Math.min(Number(triggerRect.width) || 0, availableWidth));
+      const width = Math.max(0, Math.min(Math.max(Number(triggerRect.width) || 0, minMenuWidth), availableWidth));
+      const alignRight = selectElement?.dataset?.menuAlign === 'right';
+      const preferredLeft = alignRight
+        ? Number(triggerRect.left) + Number(triggerRect.width) - width
+        : Number(triggerRect.left);
       const left = Math.max(
         SELECT_VIEWPORT_GUTTER,
-        Math.min(Number(triggerRect.left) || 0, viewport.width - width - SELECT_VIEWPORT_GUTTER),
+        Math.min(preferredLeft || 0, viewport.width - width - SELECT_VIEWPORT_GUTTER),
       );
 
       menu.style.setProperty('position', 'fixed', 'important');
@@ -134,9 +140,16 @@
         document?.querySelectorAll?.('.config-dialog .custom-select.open').forEach(positionCustomSelectMenu);
       });
       document?.addEventListener?.('scroll', event => {
-        if (event?.target?.closest?.('.custom-select, .custom-select-menu')) return;
-        if (!document.querySelector?.('.config-dialog .custom-select.open, body > .custom-select-menu.portal-menu')) return;
-        closeAllCustomSelects();
+        const target = event?.target;
+        if (target?.closest?.('.custom-select, .custom-select-menu')) return;
+        const openSelects = [...(document.querySelectorAll?.('.custom-select.open') || [])];
+        if (!openSelects.length) return;
+        // Streaming scrolls #messages behind an open dialog. Only close when the
+        // scroll container actually owns an open selector or the viewport moved.
+        const scrollsOpenControl = target === window || target === document
+          || target === document?.documentElement || target === document?.body
+          || openSelects.some(select => target?.contains?.(select));
+        if (scrollsOpenControl) closeAllCustomSelects();
       }, true);
     }
 
@@ -163,7 +176,7 @@
       if (!except) document.querySelectorAll('body > .custom-select-menu.portal-menu').forEach(restoreCustomSelectMenu);
     }
 
-    function renderCustomSelectLabel(target, option) {
+    function renderCustomSelectLabel(target, option, { showLevel = false } = {}) {
       if (!target) return;
       target.innerHTML = '';
       const text = document.createElement('span');
@@ -173,6 +186,12 @@
         ? (option.textContent || '').replace(/（未知类型）$/, '')
         : option?.textContent || '请选择';
       target.appendChild(text);
+      if (showLevel && option?.dataset?.level) {
+        const level = document.createElement('small');
+        level.className = 'custom-select-option-level';
+        level.textContent = option.dataset.level;
+        target.appendChild(level);
+      }
       if (unrecognized) {
         const badge = document.createElement('span');
         badge.className = 'model-unrecognized-badge';
@@ -195,6 +214,12 @@
       const menu = menuForSelect(select);
       if (!select || !menu) return;
       menu.innerHTML = '';
+      if (selectElement.dataset?.menuTitle) {
+        const title = document.createElement('div');
+        title.className = 'custom-select-menu-title';
+        title.textContent = selectElement.dataset.menuTitle;
+        menu.appendChild(title);
+      }
       [...selectElement.options].forEach(option => {
         const item = document.createElement('button');
         item.type = 'button';
@@ -202,7 +227,7 @@
         item.dataset.value = option.value;
         item.dataset.unrecognized = option.dataset.unrecognized || '0';
         item.setAttribute('role', 'option');
-        renderCustomSelectLabel(item, option);
+        renderCustomSelectLabel(item, option, { showLevel: true });
 
         const choose = event => {
           event.preventDefault();
@@ -224,7 +249,7 @@
       updateCustomSelect(selectElement);
     }
 
-    function enhanceConfigSelects(ids = ['chatModel', 'agentModel', 'imageModel', 'imageSize', 'sessionChatModel']) {
+    function enhanceConfigSelects(ids = ['chatModel', 'defaultChatReasoningType', 'agentModel', 'defaultAgentReasoningType', 'imageModel', 'imageSize', 'sessionChatModel']) {
       bindViewportGuards();
       ids.forEach(id => {
         const selectElement = typeof id === 'string' ? getElement(id) : id;
@@ -235,6 +260,14 @@
         trigger.type = 'button';
         trigger.className = 'custom-select-trigger';
         trigger.innerHTML = '<span class="custom-select-value"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>';
+        const associatedLabel = selectElement.closest?.('label')?.querySelector?.('span')?.textContent?.trim()
+          || selectElement.labels?.[0]?.textContent?.trim()
+          || '';
+        const accessibleLabel = selectElement.getAttribute?.('aria-label') || associatedLabel || selectElement.getAttribute?.('title') || '';
+        if (accessibleLabel) {
+          trigger.setAttribute('aria-label', accessibleLabel);
+          trigger.setAttribute('title', selectElement.getAttribute?.('title') || accessibleLabel);
+        }
         const menu = document.createElement('div');
         menu.className = 'custom-select-menu';
         menu.setAttribute('role', 'listbox');

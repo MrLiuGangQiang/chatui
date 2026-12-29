@@ -94,6 +94,32 @@ function testAgentPendingProjectionPreservesReasoningPhaseAcrossSwitches() {
   }
 }
 
+function testReturningToRunningAgentShowsPersistedImagesBeforeNextBatch() {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM(`<article class='message assistant'><div class='bubble'><div class='content'></div></div></article>`);
+  try {
+    const node = dom.window.document.querySelector('article');
+    const item = { id: 'return-images', role: 'assistant', pending: '1', responseIndex: '1', jobId: 'agentjob-return-images', rawText: '正在处理你的请求' };
+    node.dataset.displayItemId = item.id;
+    node.dataset.rawText = item.rawText;
+    const activeAgentJob = {
+      id: item.jobId, displayItemId: item.id, responseIndex: 1,
+      images: [{ src: 'indexeddb://poster-1', artifactId: 'art_img_1', mime: 'image/png' }],
+      agentTrace: { status: 'running', steps: [{
+        id: 'img', stage: 'execute_capability', capability: 'image', status: 'running',
+        requestedCount: 4, requestedTotal: 16, taskLimit: 16, label: '生成图片（本次 4 张）',
+      }] },
+    };
+    const fixture = makeDisplayFixture({ item, node, activeAgentJob });
+    fixture.workflow.restorePendingDisplayItems(fixture.session, [item]);
+    assert.match(fixture.calls.updated.at(-1)?.html || '', /indexeddb:\/\/poster-1/);
+    assert.match(node.querySelector('.intent-reasoning-title')?.textContent || '', /1\/16/);
+    assert.strictEqual(item.pending, '1');
+  } finally {
+    dom.window.close();
+  }
+}
+
 function testAgentPendingProjectionUsesSafeStatusAndKeepsTrace() {
   const traceHtml = '<details class="intent-reasoning-trace" open><summary>正在处理你的请求</summary></details>';
   const item = {
@@ -451,6 +477,7 @@ function testAgentDisplayOnlyJobIdentitySupportsRecovery() {
 module.exports = [
   testAgentDisplayOnlyJobIdentitySupportsRecovery,
   testAgentPendingProjectionUsesSafeStatusAndKeepsTrace,
+  testReturningToRunningAgentShowsPersistedImagesBeforeNextBatch,
   testAgentPendingProjectionPreservesReasoningPhaseAcrossSwitches,
   testLiveAgentRunKeepsPendingProjectionWhenCompletionHeuristicIsStale,
   testAgentPendingProjectionStartsWithSafeWaitingStatus,

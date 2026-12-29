@@ -9,6 +9,8 @@
     || (typeof require === 'function' ? require('./formatting') : {});
   const sessionPersistenceFallback = root?.ChatUIAppSessionPersistence
     || (typeof require === 'function' ? require('./session-persistence') : {});
+  const agentWorkflow = root?.[Symbol.for('chatui.module-registry.v1')]?.get('agentWorkflow')
+    || (typeof require === 'function' ? require('./agent-workflow') : {});
 
   function createDisplayHistoryWorkflow(deps = {}) {
     if (!deps.state) throw new Error('state is required');
@@ -315,7 +317,7 @@
       return String(next.progressText || '').length > String(current.progressText || '').length ? next : current;
     }
 
-    function pendingAgentTraceHtml(item, { variant = 'tool' } = {}) {
+    function pendingAgentTraceHtml(item, { variant = 'tool', generated = 0 } = {}) {
       if (!item?.agentTrace || typeof item.agentTrace !== 'object') return '';
       if (String(item.agentTrace.status || 'running') !== 'running') return '';
       const rawText = String(item.rawText || '').trim();
@@ -327,9 +329,11 @@
         : formattingFallback.intentReasoningHtml;
       if (typeof renderer !== 'function') return '';
       try {
+        const limit = Math.max(0, ...steps.map(step => Number(step?.taskLimit) || 0));
         const rendered = renderer(item.agentTrace, {
           variant,
           currentStatus: String(item.agentTrace.title || ''),
+          headerTitle: limit ? agentWorkflow.traceDisplayTitle?.(item.agentTrace, { imageProgress: { generated, limit } }) : undefined,
         });
         return String(rendered?.html || rendered || '');
       } catch {
@@ -343,11 +347,11 @@
       try { deps.clearPendingFeedback?.(node); } catch {}
     }
 
-    function restorePendingAgentTrace(node, item) {
+    function restorePendingAgentTrace(node, item, generated) {
       if (!node || !item || (typeof isImagePendingDisplayItem === 'function' && isImagePendingDisplayItem(item))) return false;
       const bubble = node.querySelector?.('.bubble');
       if (!bubble) return false;
-      const html = pendingAgentTraceHtml(item);
+      const html = pendingAgentTraceHtml(item, { generated });
       const hosts = [...(bubble.querySelectorAll?.('.agent-live-trace') || [])];
       const host = hosts.shift() || null;
       hosts.forEach(extra => extra.remove?.());
@@ -382,7 +386,7 @@
       if (contentTraces.length) {
         const canonical = contentTraces.shift();
         contentTraces.forEach(trace => trace.remove?.());
-        const contentHtml = pendingAgentTraceHtml(item, { variant: '' });
+        const contentHtml = pendingAgentTraceHtml(item, { variant: '', generated });
         if (!contentHtml) {
           canonical.remove?.();
           return false;
@@ -399,8 +403,7 @@
       liveHost.setAttribute('aria-live', 'polite');
       const content = bubble.querySelector?.('.content');
       bubble.insertBefore(liveHost, content?.parentNode === bubble ? content : null);
-      const liveHtml = pendingAgentTraceHtml(item);
-      if (liveHost.innerHTML !== liveHtml) liveHost.innerHTML = liveHtml;
+      liveHost.innerHTML = html;
       return true;
     }
     function restorePendingDisplayItems(session, pendingItems = []) {
@@ -511,6 +514,13 @@
           const outputStarted = pendingChatOutputStarted(item);
           if (outputStarted) clearPendingChatWaitProjection(stored || item);
           if (session.id !== state.activeSessionId) continue;
+          // A running Agent may have delivered images while its session was
+          // detached. Rebuild from durable references, not a stale waiting card.
+          const images = activeAgentJob?.id === item.jobId && Array.isArray(activeAgentJob?.images)
+            ? activeAgentJob.images.filter(image => image?.artifactId && String(image.src || '').startsWith('indexeddb://')) : [];
+          const imageHtml = images.length && (!item.rawText || isChatStatusText(item.rawText))
+            ? imagePresentationHtml({}, { images }) : '';
+          if (imageHtml) item.html = `<div class='agent-live-media' data-markdown-stream-boundary='1'>${imageHtml}</div>`;
           let node = null;
           const nodes = [...$('messages').querySelectorAll('.message')];
           if (item.id) node = nodes.find(candidate => candidate.dataset.displayItemId === item.id) || null;
@@ -530,7 +540,8 @@
             if (item.jobId) node.dataset.jobId = item.jobId;
             if (Number.isFinite(responseIndex) && responseIndex >= 0) node.dataset.responseIndex = String(responseIndex);
             const rawText = String(item.rawText || '');
-            if (rawText && String((node.__chatuiRawText ?? node.dataset.rawText) || '') !== rawText) {
+            const missingImages = imageHtml && node.querySelectorAll('.agent-live-media img').length < images.length;
+            if (missingImages || (rawText && String((node.__chatuiRawText ?? node.dataset.rawText) || '') !== rawText)) {
               if (item.html && typeof updateMessage === 'function') updateMessage(node, item.html, { html: true, rawText, skipSave: true, noScroll: true, responseIndex: Number.isFinite(responseIndex) ? responseIndex : undefined });
               else if (typeof updateMessageContentLight === 'function') updateMessageContentLight(node, rawText, { rawText, pending: true, skipSave: true, noScroll: true, streamKind: 'chat', sessionId: session.id, responseIndex: Number.isFinite(responseIndex) ? responseIndex : undefined });
             }
@@ -547,7 +558,7 @@
           } else if (node) {
             delete node.dataset.outputStarted;
           }
-          restorePendingAgentTrace(node, item);
+          restorePendingAgentTrace(node, item, images.length);
           if (item.reasoningText && typeof updateReasoning === 'function') {
             const done = item.agentReasoningDone === true;
             updateReasoning(node, item.reasoningText, { done, allowPendingDone: done, keepReasoning: !!item.keepReasoning, keepEmpty: true, restoreHistory: true, forceDisplay: true });

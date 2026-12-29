@@ -251,15 +251,116 @@
 
     function normalizedImageMimeType(e){return String(e||"").split(";",1)[0].trim().toLowerCase()}
 
-    function clipboardItemSupports(e){try{return typeof ClipboardItem?.supports!=="function"||ClipboardItem.supports(e)}catch{return!1}}
+    function canWriteImageClipboard() {
+      return !!window?.isSecureContext
+        && typeof navigator?.clipboard?.write === "function"
+        && typeof ClipboardItem === "function";
+    }
 
-    function canWriteImageClipboard(){return!!window?.isSecureContext&&"function"==typeof navigator?.clipboard?.write&&"function"==typeof ClipboardItem&&clipboardItemSupports(IMAGE_CLIPBOARD_TYPE)}
+    function imageClipboardUnsupportedMessage() {
+      if (!window?.isSecureContext) {
+        return "当前通过局域网 HTTP 访问，无法直接写入剪贴板；请长按图片选择“拷贝”，或改用 HTTPS 访问";
+      }
+      return "当前浏览器不支持直接复制图片，请长按图片选择“拷贝”或更换浏览器后重试";
+    }
 
-    function imageClipboardUnsupportedMessage(){return window?.isSecureContext?"当前浏览器不支持复制图片到剪切板":"复制图片需要 HTTPS 或 localhost，当前局域网 HTTP 地址不支持"}
+    function copyImageElementToClipboard(element) {
+      const doc = document || root?.document;
+      const win = window || root;
+      if (!doc?.body || typeof doc.createElement !== "function" || typeof doc.execCommand !== "function") return false;
+      const image = element?.id === "imagePreviewCopy"
+        ? doc.getElementById?.("imagePreviewImg")
+        : element?.closest?.(".message")?.querySelector?.("img.generated-thumb, .content img");
+      const source = image?.currentSrc || image?.src || "";
+      if (!source) return false;
+      const holder = doc.createElement("div");
+      holder.contentEditable = "true";
+      holder.setAttribute("contenteditable", "true");
+      holder.setAttribute("aria-hidden", "true");
+      holder.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;";
+      const copy = image.cloneNode(true);
+      copy.removeAttribute("id");
+      copy.removeAttribute("hidden");
+      copy.src = source;
+      holder.appendChild(copy);
+      doc.body.appendChild(holder);
+      const selection = win?.getSelection?.() || doc.getSelection?.();
+      const savedRanges = [];
+      if (selection?.rangeCount) {
+        for (let index = 0; index < selection.rangeCount; index += 1) {
+          try { savedRanges.push(selection.getRangeAt(index).cloneRange()); } catch {}
+        }
+      }
+      const active = doc.activeElement;
+      let copied = false;
+      try {
+        holder.focus?.({ preventScroll: true });
+        const range = doc.createRange();
+        range.selectNode(copy);
+        selection?.removeAllRanges?.();
+        selection?.addRange?.(range);
+        copied = !!doc.execCommand("copy");
+      } catch {
+        copied = false;
+      } finally {
+        holder.remove();
+        try {
+          selection?.removeAllRanges?.();
+          savedRanges.forEach(range => selection?.addRange?.(range));
+          active?.focus?.({ preventScroll: true });
+        } catch {}
+      }
+      return copied;
+    }
+
+    function markImageCopied(element) {
+      if (!element?.classList) return;
+      const label = element.querySelector?.(".image-preview-action-label");
+      if (label && !element._copyLabelOriginal) element._copyLabelOriginal = label.textContent || "";
+      const original = element._copyLabelOriginal || "";
+      element.classList.add("copied");
+      if (label && original) label.textContent = "已复制";
+      const timerApi = window || root;
+      if (typeof timerApi?.setTimeout !== "function") return;
+      timerApi.clearTimeout?.(element._copiedTimer);
+      element._copiedTimer = timerApi.setTimeout(() => {
+        element.classList.remove("copied");
+        if (label && original) label.textContent = original;
+        element._copyLabelOriginal = "";
+      }, 1600);
+    }
 
     function imageBlobToClipboardPng(e){if(!e)throw new Error("图片缓存不存在，请重新生成");if(IMAGE_CLIPBOARD_TYPE===normalizedImageMimeType(e.type))return e;return new Promise((t,s)=>{if(typeof Image!=="function"||typeof URL?.createObjectURL!=="function")return s(new Error("图片转换失败"));const n=new Image,a=URL.createObjectURL(e);let i=!1;const o=()=>{a&&URL.revokeObjectURL(a)},r=e=>{if(i)return;i=!0,o(),s(e)},c=e=>{if(i)return;i=!0,o(),t(e)};n.onload=()=>{try{const e=n.naturalWidth||n.width,s=n.naturalHeight||n.height;if(!(e>0&&s>0))throw new Error("图片转换失败");const l=document.createElement("canvas");l.width=e,l.height=s;const a=l.getContext("2d");if(!a)throw new Error("图片转换失败");a.drawImage(n,0,0,e,s),l.toBlob(e=>{e?c(e):r(new Error("图片转换失败"))},IMAGE_CLIPBOARD_TYPE)}catch(e){r(e)}};n.onerror=()=>r(new Error("图片转换失败"));try{n.src=a}catch(e){r(e)}})}
 
-    async function copyImageActionElement(e){try{if(!canWriteImageClipboard())throw new Error(imageClipboardUnsupportedMessage());const t=getImageActionBlob(e).then(imageBlobToClipboardPng),s=new ClipboardItem({[IMAGE_CLIPBOARD_TYPE]:t});await navigator.clipboard.write([s]),toast("图片已复制")}catch(e){toast(e.message||String(e))}}
+    async function copyImageActionElement(element) {
+      let blobPromise = null;
+      const getBlob = () => {
+        if (!blobPromise) blobPromise = getImageActionBlob(element);
+        return blobPromise;
+      };
+      try {
+        if (canWriteImageClipboard()) {
+          try {
+            const item = new ClipboardItem({
+              [IMAGE_CLIPBOARD_TYPE]: getBlob().then(imageBlobToClipboardPng),
+            });
+            await navigator.clipboard.write([item]);
+            markImageCopied(element);
+            toast("图片已复制", { tone: "success" });
+            return;
+          } catch {}
+        }
+        if (copyImageElementToClipboard(element)) {
+          markImageCopied(element);
+          toast("图片已复制", { tone: "success" });
+          return;
+        }
+        await getBlob();
+        throw new Error(imageClipboardUnsupportedMessage());
+      } catch (error) {
+        toast(error?.message || String(error));
+      }
+    }
 
     async function downloadAllImagesFromMessage(e,t=null){const s=t||e?.querySelector?.("[data-download-all-images],.download-answer-btn");markActionButtonBusy(s);try{const t=[...e?.querySelectorAll?.("img.generated-thumb[data-persisted-src]")||[]].filter(e=>e.dataset.persistedSrc);if(!t.length)return resetActionButtonState(s),void toast("暂无可下载的图片");const n=t.length;const p=fileNames?.timestampPrefix?fileNames.timestampPrefix():String(Date.now());let a=0;for(const e of t){a+=1;const t=document.createElement("button");const o=numberedDownloadFilename(a,n,"png",p);t.dataset.persistedHref=e.dataset.persistedSrc,t.dataset.filename=o,t.dataset.resolvedFilename=o,t.dataset.generatedImage="1",await downloadImageActionElement(t)}restoreActionButtonSoon(s)}catch(e){resetActionButtonState(s),toast(e.message||String(e))}}
 

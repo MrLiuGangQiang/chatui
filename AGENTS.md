@@ -64,7 +64,7 @@ config/public.json
 
 ## 依赖方向
 
-- 允许：服务端和浏览器层依赖 `shared/`；`client/features` 可依赖 `client/core`、`client/services`、`client/ui` 与 `shared/`；高层依赖低层契约，不能反向依赖。
+- 允许：服务端和浏览器层依赖 `shared/`；浏览器层可依赖 `client/runtime` 的中立注册器；`client/features` 可依赖 `client/core`、`client/services`、`client/ui` 与 `shared/`；高层依赖低层契约，不能反向依赖。
 - 禁止：
   - `shared -> client` 或 `shared -> server`
   - `client -> server`、数据库、SQL 或 Node 专属运行时
@@ -74,7 +74,7 @@ config/public.json
   - `server -> client/app`、`client/ui` 或浏览器全局对象
   - `vendor -> 应用代码`；在根 `app.js` 新增业务逻辑
   - `client/ui -> client/features`、`client/features -> client/app` 等反向引用不得新增，既有遗留项只减不增
-- `npm run check:architecture` 当前只校验 `app.js` 体积、`with` 与浏览器全局导出基线，不解析 import 方向；依赖边界仍须评审保证。
+- `npm run check:architecture` 校验 `app.js` 体积、`with` 与浏览器全局导出基线，并扫描静态 `require()` 与 `ChatUI*` 全局引用的依赖方向；既有反向依赖以 `scripts/architecture-baseline.json` 的 `legacyForbiddenDependencies` 精确冻结，只允许减少，新增即失败。动态加载与无法静态识别的装配仍须评审保证。
 
 ## 常用命令
 

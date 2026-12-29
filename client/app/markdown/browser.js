@@ -82,6 +82,10 @@
   const api = Object.freeze({ renderMarkdown, renderMarkdownInto, normalizeBetaMermaidSource, renderMarkdownHtml: renderMarkdown, enhanceRenderedMarkdown, enhanceCodeCopy, initMermaidToggleUI, renderMermaidBlockOnDemand, showMermaidSource, renderMermaidBlocks, loadMermaid, createMarkdownEngine, getMarkdownEngine, resetMarkdownEngine, hasCriticalMarkdownPlugins, ensureMarkdownReady, rerenderFallbackMarkdownMessages, findStableBoundary, splitStableTail, createStreamingRenderer, escapeHtml, normalizeEscapedUrlSlashes, normalizeMultilineMarkdownImageDataUris, normalizeMarkdownImageDataUris, normalizeMarkdownSource, dependencyLoader: global.ChatUIMarkdownDependencyLoader });
   global.ChatUIApp = Object.freeze({ ...(global.ChatUIApp || {}), markdown: api });
   global.ChatUIMarkdown = api;
+  const moduleRegistry = global?.[Symbol.for('chatui.module-registry.v1')]?.get('moduleRegistry');
+  if (moduleRegistry?.register && !moduleRegistry.resolve('markdownRenderer')) {
+    moduleRegistry.register('markdownRenderer', api);
+  }
   global.ChatUIMarkdownReady = hasCriticalMarkdownPlugins()
     ? Promise.resolve(true)
     : ensureMarkdownReady({ await: true, reason: 'bootstrap' });

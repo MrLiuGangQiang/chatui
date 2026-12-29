@@ -192,9 +192,11 @@ function testAgentSystemPromptDefinesImageBatchesAndLimits() {
   });
   const prompt = system.content;
   assert.match(prompt, /仅本轮明确要求.*生图用 .*image_generate.*改图用 .*image_edit.*看图分析不调用/);
-  assert.match(prompt, /按批并发.*不逐张串行/);
+  assert.match(prompt, /只填写.*声明.*字段.*不嵌套其他调用/);
+  assert.match(prompt, /一次调用.*完整.*prompts.*服务端.*每批最多 4 张/);
+  assert.doesNotMatch(prompt, /并行发起多次调用|4 次调用|单次调用最多 4 张/);
   assert.ok(prompt.includes(`从首批起单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张`));
-  assert.match(prompt, /taskGeneratedCount.*taskLimit.*count.*不超过.*remainingCount/);
+  assert.match(prompt, /taskGeneratedCount.*taskLimit.*不超过.*remainingCount/);
   assert.match(prompt, /超限.*说明上限.*按上限执行.*用尽即停.*另发消息/);
   assert.match(prompt, /按批报告实际生成或编辑的图片数量/);
   assert.doesNotMatch(prompt, /task_count|image_only/, 'parameter semantics belong in the tool schema');
@@ -1923,7 +1925,7 @@ async function testResponsesDriverRejectsOversizedNonStreamingResponse() {
   assert.strictEqual(calls.length, 1);
 }
 
-async function testAgentKernelWithResponsesDriverResetsProvisionalToolNarration() {
+async function testAgentKernelWithResponsesDriverKeepsEarlyNarrationOutOfTheAnswer() {
   const calls = [];
   const events = [];
   const firstStream = [
@@ -1995,12 +1997,11 @@ async function testAgentKernelWithResponsesDriverResetsProvisionalToolNarration(
   }
   assert.ok(calls[1].body.input.some(item => item.type === 'function_call_output' && item.call_id === 'call_query'));
   const textDeltas = events.filter(event => event.type === 'text_delta');
-  assert.deepStrictEqual(textDeltas.map(event => event.delta), ['我先查一下。', '最终回答。']);
-  const resetIndex = events.findIndex(event => event.type === 'text_reset');
+  assert.deepStrictEqual(textDeltas.map(event => event.delta), ['最终回答。']);
+  assert.ok(!events.some(event => event.type === 'text_reset'));
   const firstTextIndex = events.findIndex(event => event.type === 'text_delta');
   const toolIndex = events.findIndex(event => event.type === 'tool_started');
-  assert.ok(resetIndex > firstTextIndex, 'provisional narration must be retracted after the function call is known');
-  assert.ok(toolIndex > resetIndex, 'the reset must precede tool execution');
+  assert.ok(toolIndex >= 0 && firstTextIndex > toolIndex);
   assert.strictEqual(result.text, '最终回答。');
   assert.strictEqual(result.rounds, 2);
   assert.strictEqual(result.toolCalls, 1);
@@ -2374,9 +2375,9 @@ async function testAgentKernelExecutesImageToolFromStreamedDsmlCall() {
     && item.call_id === replayedCall.call_id
     && item.output.includes('images')
   )));
-  const resetIndex = events.findIndex(event => event.type === 'text_reset');
-  const toolIndex = events.findIndex(event => event.type === 'tool_started');
-  assert.ok(resetIndex >= 0 && toolIndex > resetIndex, 'provisional echoed text must be retracted before the image tool runs');
+  assert.ok(!events.some(event => event.type === 'text_reset'));
+  assert.deepStrictEqual(events.filter(event => event.type === 'text_delta').map(event => event.delta), ['图片已经生成。']);
+  assert.strictEqual(result.trace.progressText.trim(), '画一头蓝鲸');
   assert.ok(!JSON.stringify({ events, result }).includes('DSML'), 'DSML markup must never leak to the user');
 }
 
@@ -2985,7 +2986,7 @@ module.exports = [
   testResponsesDriverDropsReadyHandoffFromReplayHistory,
   testResponsesDriverMapsUnsupportedToolChoiceError,
   testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter,
-  testAgentKernelWithResponsesDriverResetsProvisionalToolNarration,
+  testAgentKernelWithResponsesDriverKeepsEarlyNarrationOutOfTheAnswer,
   testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
   testBuildAgentInputClosesSupersededUserRequestBeforeCurrentTask,
   testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,

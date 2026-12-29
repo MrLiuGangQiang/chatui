@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const { createRenderCache } = require('../../client/ui/render-cache');
+const { withModuleRegistryEntries } = require('../helpers/module-registry-fixture');
 
 function testRenderCacheCountsStoredMarkdownAndHtmlAgainstTheCharacterBudget() {
   const cache = createRenderCache({ namespace: 'memory-budget', maxEntries: 20, maxChars: 100_000 });
@@ -27,6 +28,16 @@ function testRenderCacheCountsStoredMarkdownAndHtmlAgainstTheCharacterBudget() {
   assert.strictEqual(cache.get(entries[2].raw), entries[2].html);
 }
 
+async function testRenderCacheUsesNeutralMarkdownReadinessCapability() {
+  await withModuleRegistryEntries([
+    ['markdownRenderer', { hasCriticalMarkdownPlugins: () => true }],
+  ], async () => {
+    const cache = createRenderCache({ namespace: 'capability' });
+    assert.strictEqual(cache.stats().namespace, 'capability:ready');
+  });
+}
+
 module.exports = [
   testRenderCacheCountsStoredMarkdownAndHtmlAgainstTheCharacterBudget,
+  testRenderCacheUsesNeutralMarkdownReadinessCapability,
 ];

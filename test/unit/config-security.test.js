@@ -29,7 +29,7 @@ function createField(value = '') {
 
 function createConfigHarness(stored = {}, extraDeps = {}) {
   const storage = createStorage({ config: JSON.stringify(stored) });
-  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
+  const elements = new Map(['baseUrl', 'apiKey', 'chatModel', 'agentModel', 'defaultChatReasoningType', 'defaultAgentReasoningType', 'imageModel', 'imageSize', 'systemPrompt', 'imageStylePrompt']
     .map(id => [id, createField(id === 'baseUrl' ? 'https://gateway.example/v1' : id === 'apiKey' ? 'sk-test-key' : '')]));
   const state = { models: [], modelMeta: {}, sessions: [], activeSessionId: '' };
   const workflow = configModule.createConfigWorkflow({
@@ -87,6 +87,70 @@ function testAgentModelPersistsIndependentlyFromChatModel() {
   elements.get('chatModel').value = 'chat-next';
   assert.strictEqual(workflow.getConfig().agentModel, 'agent-main',
     'changing the chat model must not overwrite the dedicated Agent model');
+}
+
+function testDefaultReasoningConfigurationPersistsBothTargetsAndMigratesLegacyValue() {
+  const { workflow, storage, elements, state } = createConfigHarness({ defaultReasoningType: 'high' });
+  workflow.loadConfig();
+  assert.strictEqual(elements.get('defaultChatReasoningType').value, 'high');
+  assert.strictEqual(elements.get('defaultAgentReasoningType').value, 'follow',
+    'legacy chat defaults must not pin Agent to an independent effort');
+  assert.strictEqual(workflow.getConfig().defaultChatReasoningType, 'high');
+  assert.strictEqual(workflow.getConfig().defaultAgentReasoningType, 'follow');
+  assert.strictEqual(Object.hasOwn(workflow.getConfig(), 'defaultReasoningType'), false);
+
+  elements.get('apiKey').value = 'sk-test-key';
+  elements.get('defaultChatReasoningType').value = 'xhigh';
+  elements.get('defaultAgentReasoningType').value = 'low';
+  workflow.saveConfig(true);
+  const persisted = JSON.parse(storage.getItem('config'));
+  assert.strictEqual(persisted.defaultChatReasoningType, 'xhigh');
+  assert.strictEqual(persisted.defaultAgentReasoningType, 'low');
+  assert.strictEqual(persisted.reasoningDefaultsVersion, 2);
+  assert.strictEqual(Object.hasOwn(persisted, 'defaultReasoningType'), false);
+  assert.strictEqual(state.defaultChatReasoningType, 'xhigh');
+  assert.strictEqual(state.defaultAgentReasoningType, 'low');
+
+  elements.get('defaultChatReasoningType').value = 'invalid';
+  elements.get('defaultAgentReasoningType').value = '';
+  assert.strictEqual(workflow.getConfig().defaultChatReasoningType, 'none');
+  assert.strictEqual(workflow.getConfig().defaultAgentReasoningType, 'follow');
+}
+
+function testVersionedAgentReasoningKeepsExplicitChoiceAndDefaultsInvalidToFollow() {
+  const follow = createConfigHarness({
+    reasoningDefaultsVersion: 2,
+    defaultChatReasoningType: 'high',
+    defaultAgentReasoningType: 'follow',
+  });
+  follow.workflow.loadConfig();
+  assert.strictEqual(follow.elements.get('defaultAgentReasoningType').value, 'follow');
+
+  const explicitNone = createConfigHarness({
+    reasoningDefaultsVersion: 2,
+    defaultChatReasoningType: 'high',
+    defaultAgentReasoningType: 'none',
+  });
+  explicitNone.workflow.loadConfig();
+  assert.strictEqual(explicitNone.elements.get('defaultAgentReasoningType').value, 'none',
+    'an explicit Agent off choice must survive once the follow format is versioned');
+
+  const invalid = createConfigHarness({
+    reasoningDefaultsVersion: 2,
+    defaultChatReasoningType: 'high',
+    defaultAgentReasoningType: 'bogus',
+  });
+  invalid.workflow.loadConfig();
+  assert.strictEqual(invalid.elements.get('defaultAgentReasoningType').value, 'follow');
+  assert.strictEqual(invalid.workflow.getConfig().defaultAgentReasoningType, 'follow');
+
+  const legacyExplicit = createConfigHarness({
+    defaultChatReasoningType: 'high',
+    defaultAgentReasoningType: 'low',
+  });
+  legacyExplicit.workflow.loadConfig();
+  assert.strictEqual(legacyExplicit.elements.get('defaultAgentReasoningType').value, 'low',
+    'a previously explicit legacy Agent effort must remain selected');
 }
 
 function testLegacySearchModelIsRemovedFromLocalConfiguration() {
@@ -356,6 +420,8 @@ module.exports = [
   testLegacyDirectModeIsIgnoredAndRemovedFromPersistedConfiguration,
   testLegacyRouteModelIsRemovedFromPersistedConfiguration,
   testAgentModelPersistsIndependentlyFromChatModel,
+  testDefaultReasoningConfigurationPersistsBothTargetsAndMigratesLegacyValue,
+  testVersionedAgentReasoningKeepsExplicitChoiceAndDefaultsInvalidToFollow,
   testLegacySearchModelIsRemovedFromLocalConfiguration,
   testLoadPublicContextPublishesServerWebSearchPolicy,
   testAgentModelLoadsAfterModelOptionsRender,

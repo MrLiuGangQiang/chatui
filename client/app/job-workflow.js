@@ -14,6 +14,10 @@
   const jobEventAggregate = root?.[Symbol.for('chatui.module-registry.v1')]?.get('jobEventAggregate')
     || (typeof require === 'function' ? require('../core/job-event-aggregate') : {});
   const jobEventStreams = new WeakMap();
+  // Presence and announcements already hold two HTTP/1 connections. Reserve
+  // room for one-shot image downloads and controls even with many sessions.
+  const MAX_AGENT_STREAMS = 2;
+  const agentStreams = new Set();
 
   function jobKeyFor(kind, deps = {}) {
     if (kind === 'image') return deps.sessionImageJobKey;
@@ -351,6 +355,7 @@
     let reconnectTimer = null;
     const signal = options.signal;
     const pollJob = options.pollJob;
+    const agentJob = String(url).startsWith('/api/agent-jobs/');
     const pageUnloadingOption = options.isPageUnloading || options.pageUnloading;
     const isPageUnloading = typeof pageUnloadingOption === 'function'
       ? pageUnloadingOption
@@ -367,6 +372,15 @@
     let wakePoll = null;
     return new Promise((resolve, reject) => {
       let source = null;
+      let waitingForStream = false;
+      const closeSource = () => {
+        if (!source) return;
+        const current = source;
+        source = null;
+        agentStreams.delete(current);
+        current.onerror = null;
+        try { current.close(); } catch {}
+      };
       let done = false;
       let retries = 0;
       let opened = false;
@@ -416,7 +430,7 @@
         clearTimeoutRef(reconnectTimer);
         streamIdleTimer = null;
         reconnectTimer = null;
-        try { source?.close(); } catch {}
+        closeSource();
         handler(value);
       };
       const clearStreamIdle = () => {
@@ -491,7 +505,10 @@
           pollInFlight = false;
           clearTimeoutRef(retryTimer);
           retryTimer = null;
-          if (!done && keepPolling && !streamHealthy) retryTimer = setTimeoutRef(poll, pollIntervalMs);
+          if (!done && keepPolling && !streamHealthy) {
+            if (waitingForStream && !isPageUnloading()) connect();
+            retryTimer = setTimeoutRef(poll, waitingForStream ? Math.min(500, pollIntervalMs) : pollIntervalMs);
+          }
         }
       };
       abortListener = () => { if (!done) finish(reject, new DOMException('已停止', 'AbortError')); };
@@ -516,10 +533,12 @@
           finish(reject, err);
         }, softTimeoutMs);
       }
-      poll();
       const connect = () => {
-        if (done) return;
+        if (done || source) return;
+        waitingForStream = agentJob && !!pollJob && agentStreams.size >= MAX_AGENT_STREAMS;
+        if (waitingForStream) return;
         source = new EventSourceRef(appendResumeOffsets(url, aggregateEvent, options));
+        if (agentJob) agentStreams.add(source);
         source.onopen = () => { opened = true; retries = 0; };
         const handleSourceEvent = event => {
           opened = true;
@@ -528,7 +547,7 @@
         source.onmessage = handleSourceEvent;
         source.addEventListener('update', handleSourceEvent);
         source.onerror = () => {
-          source.close();
+          closeSource();
           if (done) return;
           clearStreamIdle();
           streamHealthy = false;
@@ -544,6 +563,7 @@
           }, Math.min(1000 + 250 * retries, 5000));
         };
       };
+      poll();
       connect();
     }).finally(() => {
       clearTimeoutRef(retryTimer);

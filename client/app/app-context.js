@@ -1,6 +1,10 @@
 (function initChatUIAppContext(root) {
   'use strict';
 
+  const workflowRegistry = root?.[Symbol.for('chatui.module-registry.v1')]?.get?.('workflowRegistry')
+    || (typeof require === 'function' ? require('../runtime/workflow-registry') : null);
+  if (!workflowRegistry) throw new Error('ChatUI workflow registry must be loaded before app-context');
+
   function resolveRuntimeDependencies(rootLike = root) {
     const runtimeHelpers = rootLike?.ChatUIApp?.runtime || {};
     const doneSound = typeof runtimeHelpers.createDoneSound === 'function'
@@ -23,34 +27,13 @@
     return target;
   }
 
-  const workflowModules = new Map();
-
-  function registerWorkflowModule(name, moduleApi) {
-    const key = String(name || '').trim();
-    if (!key || !moduleApi) throw new Error('registerWorkflowModule requires name and module API');
-    workflowModules.set(key, moduleApi);
-    return moduleApi;
-  }
-
-  function getWorkflowModule(name) {
-    return workflowModules.get(String(name || '').trim()) || null;
-  }
-
-  function createWorkflowRegistry(factories = {}) {
-    const cache = new Map();
-    return Object.freeze({
-      get(name) {
-        if (!Object.prototype.hasOwnProperty.call(factories, name)) throw new Error(`Workflow ${name} is not registered`);
-        if (!cache.has(name)) cache.set(name, factories[name]());
-        return cache.get(name);
-      },
-      has(name) {
-        return Object.prototype.hasOwnProperty.call(factories, name);
-      },
-    });
-  }
-
-  const api = Object.freeze({ resolveRuntimeDependencies, defineLazyWorkflowGetter, createWorkflowRegistry, registerWorkflowModule, getWorkflowModule });
+  const api = Object.freeze({
+    resolveRuntimeDependencies,
+    defineLazyWorkflowGetter,
+    createWorkflowRegistry: workflowRegistry.createWorkflowRegistry,
+    registerWorkflowModule: workflowRegistry.registerWorkflowModule,
+    getWorkflowModule: workflowRegistry.getWorkflowModule,
+  });
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (root) root.ChatUIApp = Object.freeze({ ...(root.ChatUIApp || {}), appContext: api });

@@ -5,7 +5,7 @@
     const { document, window, getElement, setTimeout, clearTimeout } = deps;
     let activeConfirmDialog = null;
 
-    function toast(message) {
+    function toast(message, options = {}) {
       let node = document.querySelector('.toast-popup');
       if (!node) {
         node = document.createElement('div');
@@ -15,6 +15,7 @@
         document.body.appendChild(node);
       }
       node.textContent = message;
+      node.classList.toggle('is-success', options?.tone === 'success');
       node.classList.add('show');
       window.clearTimeout.call(window, node._timer);
       node._timer = window.setTimeout.call(window, () => node.classList.remove('show'), 1800);

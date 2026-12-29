@@ -11,7 +11,11 @@ const {
   normalizeModelRecommendation,
 } = require('../../shared/model-recommendation');
 const { readModelRecommendation } = require('../../server/services/model-recommendation.service');
-const { applyModelRecommendation, registerWithAppContext } = require('../../client/ui/model-recommendation');
+const {
+  applyModelRecommendation,
+  registerWithAppContext,
+  registerWithWorkflowRegistry,
+} = require('../../client/ui/model-recommendation');
 
 function testModelRecommendationFileOverridesRuntimeDefaults() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-model-recommendation-'));
@@ -79,13 +83,24 @@ function testModelRecommendationUpdatesAnnouncementAndWelcomeText() {
   assert.ok(!dom.window.document.querySelector('.welcome-model-note').textContent.includes('意图'));
 }
 
-function testModelRecommendationRegistersWithAppWorkflowRegistry() {
+function testModelRecommendationRegistersWithRuntimeWorkflowRegistry() {
   const registrations = [];
   const moduleApi = Object.freeze({ applyModelRecommendation: () => null });
-  const root = { ChatUIApp: { appContext: { registerWorkflowModule(name, api) { registrations.push({ name, api }); return api; } } } };
+  const workflowRegistry = {
+    registerWorkflowModule(name, api) {
+      registrations.push({ name, api });
+      return api;
+    },
+  };
+  const root = {
+    [Symbol.for('chatui.module-registry.v1')]: new Map([['workflowRegistry', workflowRegistry]]),
+  };
+  assert.strictEqual(registerWithWorkflowRegistry(root, moduleApi), true);
   assert.strictEqual(registerWithAppContext(root, moduleApi), true);
-  assert.deepStrictEqual(registrations, [{ name: 'modelRecommendationUi', api: moduleApi }]);
-  assert.strictEqual(registerWithAppContext({}, moduleApi), false);
+  assert.deepStrictEqual(registrations, [
+    { name: 'modelRecommendationUi', api: moduleApi },
+    { name: 'modelRecommendationUi', api: moduleApi },
+  ]);
 }
 
 function testModelRecommendationScriptsLoadBeforeConfigWorkflow() {
@@ -109,6 +124,6 @@ module.exports = [
   testInvalidModelRecommendationFallsBackToDefaults,
   testModelRecommendationNormalizesUnsafeTextAndLengths,
   testModelRecommendationUpdatesAnnouncementAndWelcomeText,
-  testModelRecommendationRegistersWithAppWorkflowRegistry,
+  testModelRecommendationRegistersWithRuntimeWorkflowRegistry,
   testModelRecommendationScriptsLoadBeforeConfigWorkflow,
 ];

@@ -55,8 +55,10 @@ function toolGuidance(turnTools) {
 ## 图片任务
 
 - 仅本轮明确要求时调用：${actions.join('，')}。看图分析不调用，不用其他工具替代缺失的图片能力。
-- 多张先规划逐图差异，按批并发，不逐张串行。未指定的尺寸、质量和格式不填。按批报告实际生成或编辑的图片数量。
-- 从首批起单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张。按 \`taskGeneratedCount\` / \`taskLimit\` 核对进度，\`count\` 不超过 \`remainingCount\`。超限时说明上限并按上限执行；用尽即停，建议另发消息继续。`);
+- 只填写该工具声明的字段，不嵌套其他调用。
+- 相同设置、同一目标的多张图片用一次调用提交完整的 \`prompts\` 清单，每张一条不同的说明。由服务端自动分批，每批最多 ${contract.AGENT_IMAGE_PER_CALL_MAX} 张并发。未指定的尺寸、质量和格式不填。按批报告实际生成或编辑的图片数量。
+- 从首批起单条消息最多生成 ${contract.AGENT_IMAGE_TASK_MAX} 张。按 \`taskGeneratedCount\` / \`taskLimit\` 核对进度，后续只提交未完成的任务，张数不超过 \`remainingCount\`。超限时说明上限并按上限执行；用尽即停，建议另发消息继续。
+`);
   }
   return rules.join('\n');
 }

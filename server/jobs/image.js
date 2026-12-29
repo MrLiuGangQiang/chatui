@@ -248,6 +248,7 @@ function createImageJobFromRequestBody(jobId, body = {}, { baseUrl, apiKey, extr
     bindingEvidence: Array.isArray(body.bindingEvidence) ? body.bindingEvidence.map(item => ({ ...item })) : [],
     createdAt: Date.now(),
     updatedAt: Date.now(),
+    baseUrl: String(baseUrl || '').trim(),
     targetUrl: transport === 'responses'
       ? joinUrl(baseUrl, '/responses')
       : imageJobTargetUrl(baseUrl, mode, payload),
@@ -340,8 +341,78 @@ function releaseImageJobPrivateData(job = {}) {
   job.targetUrl = '';
 }
 
-async function runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, errorLog } = {}) {
-  if (!jobCanRun(job)) return job;
+const IMAGE_FORMAT_OPTIONAL_FIELDS = Object.freeze(['size', 'quality', 'background', 'output_format']);
+
+function imageJobBaseUrl(job = {}) {
+  const explicit = String(job.baseUrl || '').trim();
+  if (explicit) return explicit;
+  return String(job.targetUrl || '').trim()
+    .replace(/\/images\/(?:generations|edits)\/?$/i, '')
+    .replace(/\/responses\/?$/i, '');
+}
+
+function imageJobModel(job = {}) {
+  return String(job?.payload?.model || '').trim();
+}
+
+function applyImageFormatProfile(job, profile, originalPayload = job.payload || {}) {
+  if (!profile) return job;
+  const payload = { ...(originalPayload || {}) };
+  if (profile.parameterFormat === 'minimal') {
+    for (const field of IMAGE_FORMAT_OPTIONAL_FIELDS) delete payload[field];
+  }
+  const transport = job.mode === 'edit_image' && profile.transport === 'responses'
+    ? 'responses'
+    : 'image_api';
+  job.payload = payload;
+  job.transport = transport;
+  const baseUrl = imageJobBaseUrl(job);
+  if (baseUrl) {
+    job.targetUrl = transport === 'responses'
+      ? joinUrl(baseUrl, '/responses')
+      : imageJobTargetUrl(baseUrl, job.mode, payload);
+  }
+  return job;
+}
+
+function isRetryableImageFormatError(error = null) {
+  if (!error || error.name === 'AbortError' || error.cancelled === true) return false;
+  const status = Number(error.upstreamStatus || error.statusCode) || 0;
+  if (![400, 404, 405, 415, 422].includes(status)) return false;
+  if (status === 404 || status === 405 || status === 415 || status === 422) return true;
+  const code = String(error.upstreamCode || error.code || '').trim();
+  const message = String(error.message || '');
+  return /unsupported|unknown|unrecognized|invalid[_ -]?(?:parameter|argument|field|format|value)|not[_ -]?supported|extra[_ -]?(?:field|input)|unexpected/i.test(`${code} ${message}`);
+}
+
+function nextImageFormatIndex(profiles = [], currentIndex = 0, error = null) {
+  const current = profiles[currentIndex];
+  const status = Number(error?.upstreamStatus || error?.statusCode) || 0;
+  const endpointUnsupported = status === 404 || status === 405 || status === 415;
+  for (let index = currentIndex + 1; index < profiles.length; index += 1) {
+    if (endpointUnsupported && profiles[index]?.transport === current?.transport) continue;
+    return index;
+  }
+  return -1;
+}
+
+async function resolveImageJobFormat(job, imageCapability) {
+  if (!imageCapability || typeof imageCapability.resolve !== 'function') {
+    return { key: '', cacheHit: false, profiles: [null] };
+  }
+  try {
+    const resolved = await imageCapability.resolve({
+      baseUrl: imageJobBaseUrl(job),
+      model: imageJobModel(job),
+      mode: job.mode || 'image',
+      transport: job.transport || 'image_api',
+    });
+    if (resolved && Array.isArray(resolved.profiles) && resolved.profiles.length) return resolved;
+  } catch {}
+  return { key: '', cacheHit: false, profiles: [null] };
+}
+
+async function executeImageUpstreamAttempt(job, { upstreamTimeoutMs, requestTrace } = {}) {
   const traceSpan = requestTrace?.begin?.({
     parentTraceId: job.parentTraceId || '',
     rootTraceId: job.rootTraceId || '',
@@ -357,9 +428,8 @@ async function runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, er
     maskCount: job.masks?.length || 0,
     secrets: [job.apiKey],
   });
-    let cleanup = null;
+  let cleanup = null;
   let upstreamStatus = 0;
-  let failure = null;
   try {
     const { headers, body } = buildImageUpstreamRequest(job);
     const upstreamRequest = createUpstreamFetch(job.targetUrl, {
@@ -371,40 +441,114 @@ async function runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, er
       signal: jobCancellationSignal(job),
     });
     cleanup = upstreamRequest.cleanup;
-    job.serverStartAt = Date.now();
     const upstream = await upstreamRequest.response;
-    if (!jobCanRun(job)) return job;
+    if (!jobCanRun(job)) return { stopped: true, traceSpan, upstreamStatus };
     upstreamStatus = Number(upstream.status) || 0;
     const text = await readUpstreamText(upstream, upstreamRequest.touch);
-    if (!jobCanRun(job)) return job;
+    if (!jobCanRun(job)) return { stopped: true, traceSpan, upstreamStatus };
     const data = parseImageUpstreamResponse(upstream, text);
-    markImageJobDone(
-      job,
-      job.transport === 'responses' ? normalizeResponsesImageResult(data) : normalizeImageApiResult(data),
-    );
-  } catch (err) {
-    failure = err;
-    if (!preserveJobCancellation(job)) {
-      errorLog?.log(err, { source: 'image_job', traceId: traceSpan?.traceId || '' });
-      markImageJobFailed(job, err);
-    }
+    return {
+      data: job.transport === 'responses' ? normalizeResponsesImageResult(data) : normalizeImageApiResult(data),
+      traceSpan,
+      upstreamStatus,
+    };
+  } catch (error) {
+    return { error, traceSpan, upstreamStatus };
   } finally {
     cleanup?.();
     delete job.controller;
-    if (job.status === 'running') markImageJobFailed(job, failure || new Error('图片任务异常结束，请重试'));
-    job.updatedAt = Date.now();
-    if (job.status === 'done') {
-      requestTrace?.complete?.(traceSpan, { status: upstreamStatus, response: job.data, durationMs: job.durationMs });
-    } else {
-      requestTrace?.fail?.(traceSpan, { status: upstreamStatus, error: failure || new Error(job.error) });
+  }
+}
+
+async function runImageJob(job, {
+  notifyJob,
+  upstreamTimeoutMs,
+  requestTrace,
+  errorLog,
+  imageCapability = null,
+} = {}) {
+  if (!jobCanRun(job)) return job;
+  const originalPayload = { ...(job.payload || {}) };
+  const originalTransport = job.transport || 'image_api';
+  const originalModel = imageJobModel({ payload: originalPayload });
+  const originalBaseUrl = imageJobBaseUrl(job);
+  const resolved = await resolveImageJobFormat(job, imageCapability);
+  const profiles = resolved.profiles;
+  let lastError = null;
+  let lastTraceSpan = null;
+  let lastUpstreamStatus = 0;
+  job.serverStartAt = Date.now();
+  try {
+    for (let index = 0; index < profiles.length; index += 1) {
+      const profile = profiles[index];
+      applyImageFormatProfile(job, profile, originalPayload);
+      const attempt = await executeImageUpstreamAttempt(job, { upstreamTimeoutMs, requestTrace });
+      lastTraceSpan = attempt.traceSpan;
+      lastUpstreamStatus = attempt.upstreamStatus;
+      if (attempt.stopped) {
+        requestTrace?.fail?.(attempt.traceSpan, {
+          status: lastUpstreamStatus,
+          error: abortError(),
+        });
+        return job;
+      }
+      if (!attempt.error) {
+        markImageJobDone(job, attempt.data);
+        if (resolved.key && profile?.id && imageCapability?.remember) {
+          try {
+            await imageCapability.remember({
+              baseUrl: originalBaseUrl,
+              model: originalModel,
+              mode: job.mode || 'image',
+              transport: originalTransport,
+              profile: profile.id,
+            });
+          } catch {}
+        }
+        requestTrace?.complete?.(attempt.traceSpan, {
+          status: lastUpstreamStatus,
+          response: job.data,
+          durationMs: job.durationMs,
+        });
+        return job;
+      }
+      lastError = attempt.error;
+      const retryable = isRetryableImageFormatError(attempt.error);
+      if (resolved.cacheHit && index === 0 && resolved.key && retryable && imageCapability?.forget) {
+        try {
+          await imageCapability.forget({
+            baseUrl: originalBaseUrl,
+            model: originalModel,
+            mode: job.mode || 'image',
+          });
+        } catch {}
+      }
+      const nextIndex = retryable ? nextImageFormatIndex(profiles, index, attempt.error) : -1;
+      requestTrace?.fail?.(attempt.traceSpan, {
+        status: lastUpstreamStatus,
+        error: attempt.error,
+      });
+      if (nextIndex < 0) break;
+      index = nextIndex - 1;
     }
+    if (!preserveJobCancellation(job)) {
+      errorLog?.log?.(lastError || new Error('图片任务异常结束，请重试'), {
+        source: 'image_job',
+        traceId: lastTraceSpan?.traceId || '',
+      });
+      markImageJobFailed(job, lastError || new Error('图片任务异常结束，请重试'));
+    }
+    return job;
+  } finally {
+    delete job.controller;
+    if (job.status === 'running') markImageJobFailed(job, lastError || new Error('图片任务异常结束，请重试'));
+    job.updatedAt = Date.now();
     releaseImageJobPrivateData(job);
     if (typeof notifyJob === 'function') notifyJob(job);
   }
-  return job;
 }
 
-function createImageJobHandlers({ imageJobs, notifyJob, syncJob = null, loadJob = null, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null, imageLimiter = defaultImageLimiter, upstreamLimiter }) {
+function createImageJobHandlers({ imageJobs, notifyJob, syncJob = null, loadJob = null, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null, imageCapability = null, imageLimiter = defaultImageLimiter, upstreamLimiter }) {
   async function startImageJob(req, res) {
     const extracted = await extractProxyRequest(req, res);
     if (!extracted) return;
@@ -506,7 +650,7 @@ function createImageJobHandlers({ imageJobs, notifyJob, syncJob = null, loadJob 
       job.parentTraceId = req._traceId || '';
       job.rootTraceId = req._rootTraceId || '';
       withImageLimiter(
-        () => runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, errorLog }),
+        () => runImageJob(job, { notifyJob, upstreamTimeoutMs, requestTrace, errorLog, imageCapability }),
         { signal: jobCancellationSignal(job), imageLimiter, upstreamLimiter },
       ).catch(err => {
         if (failJobIfRunning(job, err)) notifyJob?.(job);
@@ -566,6 +710,9 @@ module.exports = {
   validateImageRoleMap,
   resolveImageJobMode,
   runImageJob,
+  applyImageFormatProfile,
+  isRetryableImageFormatError,
+  nextImageFormatIndex,
   buildImageEditMultipartBody,
   extractImageEditFiles,
   extractImageEditMasks,

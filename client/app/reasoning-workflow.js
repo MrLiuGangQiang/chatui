@@ -300,21 +300,46 @@
        }
     }
 
+    function explicitSessionReasoning(session) {
+      const hasMode = session && session.reasoningMode !== undefined && session.reasoningMode !== null;
+      const rawType = String(session?.reasoningType || "").trim().toLowerCase();
+      const hasType = rawType === "none" || REASONING_EFFORTS.includes(rawType);
+      if (!hasMode && !hasType) return null;
+      if (hasMode) {
+        const enabled = !!session.reasoningMode;
+        return {
+          mode: enabled,
+          type: enabled ? (REASONING_EFFORTS.includes(rawType) ? rawType : "medium") : "none",
+        };
+      }
+      return { mode: REASONING_EFFORTS.includes(rawType), type: rawType };
+    }
+
     function loadReasoningPreference() {
       { 
         const session = typeof deps.getActiveSession === "function" ? deps.getActiveSession() : null;
-        const hasSessionMode = session && session.reasoningMode !== undefined && session.reasoningMode !== null;
-        const savedType = session?.reasoningType ?? deps.localStorage.getItem(reasoningTypeKey) ?? deps.state.reasoningType;
-        const savedMode = hasSessionMode ? !!session.reasoningMode : deps.localStorage.getItem(reasoningModeKey) === "1";
+        const explicit = explicitSessionReasoning(session);
+        const configuredDefault = deps.state.defaultChatReasoningType !== undefined
+          ? normalizeReasoningType(deps.state.defaultChatReasoningType)
+          : null;
+        let savedMode;
+        let savedType;
+        if (explicit) {
+          savedMode = explicit.mode;
+          savedType = explicit.type;
+        } else if (configuredDefault !== null) {
+          savedMode = REASONING_EFFORTS.includes(configuredDefault);
+          savedType = configuredDefault;
+        } else {
+          savedType = deps.localStorage.getItem(reasoningTypeKey) ?? deps.state.reasoningType;
+          savedMode = deps.localStorage.getItem(reasoningModeKey) === "1";
+        }
         const normalizedType = normalizeReasoningType(savedType);
-        deps.state.reasoningMode = savedMode && REASONING_EFFORTS.includes(normalizedType);
+        deps.state.reasoningMode = !!savedMode && REASONING_EFFORTS.includes(normalizedType);
         deps.state.reasoningType = deps.state.reasoningMode ? normalizedType : "none";
         deps.state.reasoningPersist = "0" !== deps.localStorage.getItem(reasoningPersistKey);
-        if (session) {
-          session.reasoningMode = deps.state.reasoningMode;
-          session.reasoningType = deps.state.reasoningType;
-          typeof deps.saveSessionsMeta === "function" && deps.saveSessionsMeta();
-        }
+        // A session only owns an explicit user choice. Unset sessions keep
+        // following configured model defaults without being written back.
         updateReasoningControls();
        }
     }

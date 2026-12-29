@@ -1,6 +1,9 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 const primitives = require('../../client/app/markdown/engine-primitives');
 const markdownEngine = require('../../client/app/markdown/markdown-engine');
 
@@ -162,6 +165,27 @@ function testBrowserMarkdownEngineUsesSharedHighlightAndMermaidRules() {
   }
 }
 
+function testBrowserMarkdownRuntimeRegistersNeutralRendererCapability() {
+  const root = path.join(__dirname, '../..');
+  const sandbox = { console };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  for (const relativePath of [
+    'client/runtime/module-registry.js',
+    'client/app/markdown/browser.js',
+  ]) {
+    const filename = path.join(root, relativePath);
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), sandbox, { filename });
+  }
+
+  const modules = sandbox[Symbol.for('chatui.module-registry.v1')];
+  const capability = modules.get('moduleRegistry').resolve('markdownRenderer');
+  assert.strictEqual(capability, sandbox.ChatUIMarkdown);
+  assert.strictEqual(typeof capability.renderMarkdown, 'function');
+  assert.strictEqual(typeof capability.hasCriticalMarkdownPlugins, 'function');
+  assert.strictEqual(typeof capability.createStreamingRenderer, 'function');
+}
+
 module.exports = [
   testSharedMarkdownEnginePrimitivesAreImmutableAndReusedByNodeEngine,
   testTaskListFallbackAddsSemanticClassesWithoutChangingExistingMarkup,
@@ -170,4 +194,5 @@ module.exports = [
   testHighlightValidationDecodesOnlyRenderedTextEntities,
   testSharedMarkdownEngineHelpersKeepBrowserAndNodeRulesAligned,
   testBrowserMarkdownEngineUsesSharedHighlightAndMermaidRules,
+  testBrowserMarkdownRuntimeRegistersNeutralRendererCapability,
 ];

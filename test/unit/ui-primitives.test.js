@@ -234,6 +234,26 @@ function testUiMessageVirtualizerProtectsSpecialAndNewestMessagesInOrder() {
   assert.strictEqual(virtualizer.stats().generation, 2);
 }
 
+function testUiRealtimeRendererUsesNeutralMarkdownCapability() {
+  const registrySymbol = Symbol.for('chatui.module-registry.v1');
+  const calls = [];
+  const capability = {
+    createStreamingRenderer(options) {
+      calls.push(options);
+      return { marker: 'renderer' };
+    },
+  };
+  const realtimeApi = loadFacade('client/ui/realtime-renderer.js', {
+    browser: {},
+    globals: {
+      [registrySymbol]: new Map([['markdownRenderer', capability]]),
+    },
+  });
+
+  assert.deepStrictEqual(realtimeApi.createStreamingRenderer({ sample: true }), { marker: 'renderer' });
+  assert.deepStrictEqual(calls, [{ sample: true }]);
+}
+
 function testUiScrollAutoFollowLocksOnUserDepartureAndRecoversAtBottom() {
   let clock = 1000;
   const scrollApi = loadFacade('client/ui/scroll-controller.js');
@@ -288,5 +308,6 @@ module.exports = [
   testUiRenderSchedulerDeduplicatesCancelsAndReleasesQueue,
   testUiMessageVirtualizerUsesInclusiveViewportMargins,
   testUiMessageVirtualizerProtectsSpecialAndNewestMessagesInOrder,
+  testUiRealtimeRendererUsesNeutralMarkdownCapability,
   testUiScrollAutoFollowLocksOnUserDepartureAndRecoversAtBottom,
 ];

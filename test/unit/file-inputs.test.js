@@ -1,4 +1,7 @@
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
 
 const fileInputs = require('../../shared/file-inputs');
 
@@ -85,8 +88,28 @@ function testPdfDetailNormalization() {
   assert.strictEqual(fileInputs.normalizePdfDetail(''), 'auto');
 }
 
+function testSharedFileInputsArePublishedThroughNeutralSymbolForCoreComposition() {
+  const root = path.join(__dirname, '../..');
+  const sandbox = { console };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  for (const relativePath of [
+    'client/runtime/module-registry.js',
+    'shared/file-inputs.js',
+    'client/core/browser.js',
+  ]) {
+    const filename = path.join(root, relativePath);
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), sandbox, { filename });
+  }
+
+  const symbol = Symbol.for('chatui.shared.file-inputs.v1');
+  assert.strictEqual(typeof sandbox[symbol]?.isAcceptedFile, 'function');
+  assert.strictEqual(sandbox.ChatUICore.fileInputs, sandbox[symbol]);
+}
+
 module.exports = [
   testFileInputCategoriesAndMimeInference,
   testFileInputSizeLimitsAreStrictlyBelowTenMegabytes,
   testPdfDetailNormalization,
+  testSharedFileInputsArePublishedThroughNeutralSymbolForCoreComposition,
 ];

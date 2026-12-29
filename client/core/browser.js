@@ -82,7 +82,10 @@
   });
   Object.defineProperty(api, 'fileInputs', {
     enumerable: true,
-    get: () => registeredModules.get('fileInputs') || null,
+    get: () => global[Symbol.for('chatui.shared.file-inputs.v1')]
+      || (typeof require === 'function' ? require('../../shared/file-inputs') : null)
+      || registeredModules.get('fileInputs')
+      || null,
   });
   Object.freeze(api);
   if (typeof window !== 'undefined') window.ChatUICore = api;

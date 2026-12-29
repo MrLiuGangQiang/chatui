@@ -3,9 +3,9 @@ const { createChatJobHandlers } = require('./chat');
 const { createImageJobHandlers } = require('./image');
 const { createAgentJobHandlers } = require('./agent');
 
-function createJobHandlers({ imageJobs, chatJobs, agentJobs, pluginService = null, jobSubscribers, syncJob = null, loadJob = null, removeJob = null, forwardJobCommand = null, snapshotJob = null, upstreamTimeoutMs, agentRunTimeoutMs, agentMaxToolCalls, agentMaxToolActions, contextWindowTokens, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null, webSearchCapability = null }) {
+function createJobHandlers({ imageJobs, chatJobs, agentJobs, pluginService = null, jobSubscribers, syncJob = null, loadJob = null, removeJob = null, forwardJobCommand = null, snapshotJob = null, upstreamTimeoutMs, agentRunTimeoutMs, agentMaxToolCalls, agentMaxToolActions, contextWindowTokens, requestTrace, errorLog, idempotencyTable = null, providerCapabilities = null, webSearchCapability = null, imageCapability = null }) {
   const { notifyJob, subscribeJob, abortJob: abortLocalJob, disposeJob } = createJobEvents({ jobSubscribers, syncJob, loadJob, removeJob });
-  const imageHandlers = createImageJobHandlers({ imageJobs, notifyJob, syncJob, loadJob, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable, providerCapabilities });
+  const imageHandlers = createImageJobHandlers({ imageJobs, notifyJob, syncJob, loadJob, upstreamTimeoutMs, requestTrace, errorLog, idempotencyTable, providerCapabilities, imageCapability });
   const chatHandlers = createChatJobHandlers({ chatJobs, notifyJob, syncJob, loadJob, upstreamTimeoutMs, contextWindowTokens, requestTrace, errorLog, idempotencyTable, providerCapabilities, pluginService });
   const agentHandlers = agentJobs
     ? createAgentJobHandlers({
@@ -22,9 +22,11 @@ function createJobHandlers({ imageJobs, chatJobs, agentJobs, pluginService = nul
       agentMaxToolCalls,
       agentMaxToolActions,
       contextWindowTokens,
+      requestTrace,
       errorLog,
       providerCapabilities,
       webSearchCapability,
+      imageCapability,
     })
     : {};
   const abortJob = (store, id, principal, message) => (

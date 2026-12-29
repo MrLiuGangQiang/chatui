@@ -27,6 +27,7 @@ const { createRedisIdempotencyService } = require('./services/redis-idempotency.
 const { createRedisRateLimitService } = require('./services/redis-rate-limit.service');
 const { createRedisJobStateService, buildJobSnapshot } = require('./jobs/redis-state');
 const { createWebSearchCapabilityService } = require('./services/agent/web-search-capability.service');
+const { createImageCapabilityService } = require('./services/image-capability.service');
 const { createLoggers } = require('./logging');
 const { createRequestPrincipalService } = require('./security/request-principal');
 
@@ -62,6 +63,7 @@ function createApp({ principalSecretFile = '' } = {}) {
   const announcementEvents = createAnnouncementEvents({ runtimeDir: ANNOUNCEMENTS_DIR });
   const pluginService = createPluginService({ configPath: PLUGINS_FILE, timeoutMs: PLUGIN_TIMEOUT_MS, cache: redisCache });
   const webSearchCapability = createWebSearchCapabilityService({ cache: redisCache });
+  const imageCapability = createImageCapabilityService({ cache: redisCache });
   const readRuntimePublicConfig = () => ({ ...readPublicConfig(), modelRecommendation: readModelRecommendation({ filePath: MODEL_RECOMMENDATION_FILE }), webSearch: pluginService.publicWebSearchConfig() });
   const postgresConfig = createPostgresConfig();
   const postgresPool = createPostgresPool(postgresConfig);
@@ -135,6 +137,7 @@ function createApp({ principalSecretFile = '' } = {}) {
     agentJobs,
     pluginService,
     webSearchCapability,
+    imageCapability,
     jobSubscribers,
     syncJob: redisJobState.enabled ? syncJob : null,
     loadJob,
@@ -179,6 +182,7 @@ function createApp({ principalSecretFile = '' } = {}) {
     errorLog,
     idempotencyTable,
     providerCapabilities: PROVIDER_CAPABILITIES,
+    imageCapability,
     notifyJob,
     syncJob,
     loadJob,

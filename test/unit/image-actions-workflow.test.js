@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('assert');
+const { JSDOM } = require('jsdom');
 const { createImageActionsWorkflow } = require('../../client/app/image-actions-workflow');
+const { createDialogWorkflow } = require('../../client/app/dialog-workflow');
 
 function actionElement(href = 'indexeddb://image-1') {
   return {
@@ -51,7 +53,7 @@ async function testImageClipboardWriteStartsBeforeIndexedDbReadSettles() {
       representation = items[0].representations['image/png'];
       await representation;
     },
-    toast: message => toasts.push(message),
+    toast: (message, options) => toasts.push({ message, options }),
   });
 
   const copyPromise = workflow.copyImageActionElement(actionElement());
@@ -60,7 +62,7 @@ async function testImageClipboardWriteStartsBeforeIndexedDbReadSettles() {
 
   resolveImage(new Blob(['png-bytes'], { type: 'image/png' }));
   await copyPromise;
-  assert.strictEqual(toasts.at(-1), '图片已复制');
+  assert.deepStrictEqual(toasts.at(-1), { message: '图片已复制', options: { tone: 'success' } });
 }
 
 async function testImageClipboardNormalizesNonPngToPng() {
@@ -93,7 +95,7 @@ async function testImageClipboardNormalizesNonPngToPng() {
       const item = items[0];
       writes.push({ type: Object.keys(item.representations)[0], blob: await item.representations['image/png'] });
     },
-    toast: message => toasts.push(message),
+    toast: (message, options) => toasts.push({ message, options }),
     extra: {
       Image: FakeImage,
       URL,
@@ -105,27 +107,96 @@ async function testImageClipboardNormalizesNonPngToPng() {
   assert.strictEqual(writes.length, 1);
   assert.strictEqual(writes[0].type, 'image/png');
   assert.strictEqual(writes[0].blob.type, 'image/png');
-  assert.strictEqual(toasts.at(-1), '图片已复制');
+  assert.deepStrictEqual(toasts.at(-1), { message: '图片已复制', options: { tone: 'success' } });
 }
 
-async function testImageClipboardRemainsDisabledOnInsecureHttp() {
+async function testImageClipboardShowsManualGuidanceWhenDirectCopyIsUnavailable() {
   let writeCalls = 0;
   const toasts = [];
   const { workflow } = createWorkflow({
     getImageBlob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
     write: async () => { writeCalls += 1; },
-    toast: message => toasts.push(message),
+    toast: (message, options) => toasts.push({ message, options }),
     extra: { window: { isSecureContext: false } },
   });
 
   assert.strictEqual(workflow.canWriteImageClipboard(), false);
   await workflow.copyImageActionElement(actionElement());
   assert.strictEqual(writeCalls, 0);
-  assert.strictEqual(toasts.at(-1), '复制图片需要 HTTPS 或 localhost，当前局域网 HTTP 地址不支持');
+  assert.match(toasts.at(-1).message, /HTTP/);
+  assert.match(toasts.at(-1).message, /长按图片/);
+}
+
+function testImageClipboardDoesNotDependOnAdvisorySupportsFlag() {
+  const ClipboardItem = createClipboardItemClass();
+  ClipboardItem.supports = () => false;
+  const { workflow } = createWorkflow({
+    getImageBlob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+    write: async () => {},
+    toast: () => {},
+    extra: { ClipboardItem },
+  });
+  assert.strictEqual(workflow.canWriteImageClipboard(), true,
+    'ClipboardItem.supports is advisory and must not gray out the copy action');
+}
+
+async function testImageClipboardUsesSelectionFallbackOnInsecureHttp() {
+  const dom = new JSDOM(`<!doctype html><body>
+    <button id="imagePreviewCopy" class="image-preview-action"><span class="image-preview-action-label">复制</span></button>
+    <img id="imagePreviewImg" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" />
+  </body>`, { url: 'http://10.10.10.31:8765/', pretendToBeVisual: true });
+  const commands = [];
+  dom.window.document.execCommand = command => { commands.push(command); return true; };
+  const toasts = [];
+  const workflow = createImageActionsWorkflow({
+    document: dom.window.document,
+    window: dom.window,
+    navigator: {},
+    ClipboardItem: undefined,
+    getImageBlob: async () => { throw new Error('unexpected IndexedDB read'); },
+    toast: (message, options) => toasts.push({ message, options }),
+    URL: dom.window.URL,
+    fetch: async () => { throw new Error('unexpected fetch'); },
+  });
+  try {
+    const button = dom.window.document.getElementById('imagePreviewCopy');
+    assert.strictEqual(workflow.canWriteImageClipboard(), false);
+    await workflow.copyImageActionElement(button);
+    assert.deepStrictEqual(commands, ['copy']);
+    assert.deepStrictEqual(toasts.at(-1), { message: '图片已复制', options: { tone: 'success' } });
+    assert.strictEqual(button.classList.contains('copied'), true);
+    assert.strictEqual(button.querySelector('.image-preview-action-label').textContent, '已复制');
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testDialogToastAppliesSuccessTone() {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://example.test/' });
+  try {
+    const dialog = createDialogWorkflow({
+      document: dom.window.document,
+      window: dom.window,
+      getElement: id => dom.window.document.getElementById(id),
+    });
+    dialog.toast('图片已复制', { tone: 'success' });
+    const node = dom.window.document.querySelector('.toast-popup');
+    assert.ok(node);
+    assert.strictEqual(node.textContent, '图片已复制');
+    assert.strictEqual(node.classList.contains('is-success'), true);
+    assert.strictEqual(node.classList.contains('show'), true);
+    dialog.toast('普通提示');
+    assert.strictEqual(node.classList.contains('is-success'), false);
+  } finally {
+    dom.window.close();
+  }
 }
 
 module.exports = [
   testImageClipboardWriteStartsBeforeIndexedDbReadSettles,
   testImageClipboardNormalizesNonPngToPng,
-  testImageClipboardRemainsDisabledOnInsecureHttp,
+  testImageClipboardDoesNotDependOnAdvisorySupportsFlag,
+  testImageClipboardUsesSelectionFallbackOnInsecureHttp,
+  testImageClipboardShowsManualGuidanceWhenDirectCopyIsUnavailable,
+  testDialogToastAppliesSuccessTone,
 ];

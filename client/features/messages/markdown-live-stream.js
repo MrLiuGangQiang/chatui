@@ -1,13 +1,12 @@
 (function initChatUIFeaturesMessagesMarkdownLiveStream(root) {
   'use strict';
 
-  const appContext = root?.ChatUIApp?.appContext || (() => {
-    try { return typeof require === 'function' ? require('../../app/app-context') : null; } catch { return null; }
-  })();
+  const workflowRegistry = root?.[Symbol.for('chatui.module-registry.v1')]?.get('workflowRegistry')
+    || (typeof require === 'function' ? require('../../runtime/workflow-registry') : null);
 
   function createMarkdownLiveStream(options = {}) {
     const renderMarkdown = options.renderMarkdown || (value => String(value || ''));
-    const createStreamingRenderer = options.createStreamingRenderer || root.ChatUIApp?.markdown?.createStreamingRenderer || root.ChatUIMarkdownBrowserStreamingRenderer?.createStreamingRenderer;
+    const createStreamingRenderer = options.createStreamingRenderer;
     const bindInlineCopyButtons = options.bindInlineCopyButtons || (() => {});
     const enhanceRenderedMarkdown = options.enhanceRenderedMarkdown || (() => {});
     const getNow = options.now || (() => Date.now());
@@ -138,5 +137,5 @@
 
   const api = Object.freeze({ createMarkdownLiveStream });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  if (appContext?.registerWorkflowModule) appContext.registerWorkflowModule('markdownLiveStream', api);
+  if (workflowRegistry?.registerWorkflowModule) workflowRegistry.registerWorkflowModule('markdownLiveStream', api);
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

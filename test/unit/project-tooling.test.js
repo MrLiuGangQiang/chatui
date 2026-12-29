@@ -58,6 +58,32 @@ function createSyntaxFixture() {
   return root;
 }
 
+function createArchitectureFixture(baselineOverrides = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-architecture-check-'));
+  for (const directory of [
+    'client/core',
+    'client/services',
+    'client/ui',
+    'client/features',
+    'client/app',
+    'server',
+    'shared',
+  ]) {
+    fs.mkdirSync(path.join(root, directory), { recursive: true });
+  }
+  writeFixtureFile(root, 'app.js', 'ok');
+  return {
+    root,
+    baseline: {
+      appJsMaxBytes: 2,
+      maxGlobalNamespaceExports: 10,
+      legacyWithScopes: {},
+      legacyForbiddenDependencies: {},
+      ...baselineOverrides,
+    },
+  };
+}
+
 function testProjectToolingChecksStaticAndPackageContracts() {
   const result = checkProject();
   assert.strictEqual(result.version, readVersion());
@@ -186,14 +212,13 @@ function testArchitectureCheckFreezesLegacyGrowth() {
   const baseline = readBaseline();
   assert.strictEqual(current.withScopes, Object.values(baseline.legacyWithScopes).reduce((sum, count) => sum + count, 0));
   assert.ok(current.globalNamespaceExports <= baseline.maxGlobalNamespaceExports);
+  assert.strictEqual(
+    current.forbiddenDependencies,
+    Object.values(baseline.legacyForbiddenDependencies).reduce((sum, targets) => sum + targets.length, 0)
+  );
 
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-architecture-check-'));
+  const { root, baseline: fixtureBaseline } = createArchitectureFixture({ maxGlobalNamespaceExports: 0 });
   try {
-    fs.mkdirSync(path.join(root, 'client'), { recursive: true });
-    fs.mkdirSync(path.join(root, 'server'), { recursive: true });
-    fs.mkdirSync(path.join(root, 'shared'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'app.js'), 'ok', 'utf8');
-    const fixtureBaseline = { appJsMaxBytes: 2, maxGlobalNamespaceExports: 0, legacyWithScopes: {} };
     assert.doesNotThrow(() => checkArchitecture({ root, baseline: fixtureBaseline }));
 
     fs.writeFileSync(path.join(root, 'client', 'new-workflow.js'), 'with (deps) {}', 'utf8');
@@ -209,6 +234,118 @@ function testArchitectureCheckFreezesLegacyGrowth() {
     fs.writeFileSync(path.join(root, 'client', 'new-workflow.js'), '', 'utf8');
     fs.writeFileSync(path.join(root, 'app.js'), 'too large', 'utf8');
     assert.throws(() => checkArchitecture({ root, baseline: fixtureBaseline }), /root app\.js grew/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function testArchitectureCheckRejectsForbiddenDependencyDirections() {
+  const { root, baseline } = createArchitectureFixture();
+  try {
+    writeFixtureFile(root, 'client/app/state.js', 'window.ChatUIAppState = Object.freeze({});\n');
+    writeFixtureFile(root, 'client/core/browser.js', 'window.ChatUICore = Object.freeze({});\n');
+    writeFixtureFile(root, 'client/features/usage/helpers.js', 'window.ChatUIUsageHelpers = Object.freeze({});\n');
+    assert.doesNotThrow(() => checkArchitecture({ root, baseline }));
+
+    const cases = [
+      ['client/features/messages/workflow.js', 'const app = root?.ChatUIAppState;\n', /forbidden dependency features -> app/],
+      ['client/ui/usage-stats.js', 'const helpers = window.ChatUIUsageHelpers;\n', /forbidden dependency ui -> features/],
+      ['client/ui/announcement-center.js', 'const app = window.ChatUIAppState;\n', /forbidden dependency ui -> app/],
+      ['client/services/runtime.js', 'const app = root?.ChatUIAppState;\n', /forbidden dependency services -> app/],
+      ['client/core/rules.js', "require('../services/runtime');\n", /forbidden dependency core -> services/],
+      ['shared/file-inputs.js', 'const core = root?.ChatUICore;\n', /forbidden dependency shared -> core/],
+      ['shared/server-bridge.js', "require('../server/app');\n", /forbidden dependency shared -> server/],
+      ['server/app.js', "require('../client/app/state');\n", /forbidden dependency server -> app/],
+      ['client/ui/server-bridge.js', "require('../../server/app');\n", /forbidden dependency ui -> server/],
+    ];
+    for (const [relativePath, source, expected] of cases) {
+      writeFixtureFile(root, relativePath, source);
+      assert.throws(() => checkArchitecture({ root, baseline }), expected);
+      fs.rmSync(path.join(root, relativePath));
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function testArchitectureCheckIgnoresCommentsAndLiteralsInDependencyScan() {
+  const { root, baseline } = createArchitectureFixture();
+  try {
+    writeFixtureFile(root, 'client/app/state.js', 'window.ChatUIAppState = Object.freeze({});\n');
+    const relativePath = 'client/features/messages/comment-only.js';
+    writeFixtureFile(root, relativePath, [
+      '// root?.ChatUIAppState',
+      "/* require('../../app/state'); window.ChatUIAppState */",
+      'const stringLiteral = "root?.ChatUIAppState require(\'../../app/state\')";',
+      "const templateLiteral = `root?.ChatUIAppState require('../../app/state')`;",
+      '',
+    ].join('\n'));
+    assert.doesNotThrow(() => checkArchitecture({ root, baseline }));
+
+    writeFixtureFile(root, relativePath, 'const active = `${root?.ChatUIAppState ? "yes" : "no"}`;\n');
+    assert.throws(() => checkArchitecture({ root, baseline }), /forbidden dependency features -> app/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function testArchitectureCheckTracksDependenciesAfterDivisionAndTemplateExpressions() {
+  const { root, baseline } = createArchitectureFixture();
+  try {
+    writeFixtureFile(root, 'client/app/state.js', [
+      'function format(value) {',
+      '  return `${(value / 1024).toFixed(1)} KB`;',
+      '}',
+      'window.ChatUIAppState = Object.freeze({ format });',
+      '',
+    ].join('\n'));
+    const featureFile = 'client/features/messages/after-template.js';
+    writeFixtureFile(root, featureFile, [
+      'function label(value) {',
+      '  return `${(value / 1024).toFixed(1)} KB`;',
+      '}',
+      "require('../../app/state');",
+      '',
+    ].join('\n'));
+    assert.throws(() => checkArchitecture({ root, baseline }), /forbidden dependency features -> app/);
+    fs.rmSync(path.join(root, featureFile));
+
+    writeFixtureFile(root, 'client/ui/after-template.js', [
+      'function label(value) {',
+      '  return `${(value / 1024).toFixed(1)} KB`;',
+      '}',
+      'const app = root?.ChatUIAppState;',
+      '',
+    ].join('\n'));
+    assert.throws(() => checkArchitecture({ root, baseline }), /forbidden dependency ui -> app/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function testArchitectureCheckBaselineOnlyAllowsRecordedForbiddenDependencies() {
+  const { root, baseline } = createArchitectureFixture();
+  try {
+    writeFixtureFile(root, 'client/app/state.js', 'window.ChatUIAppState = Object.freeze({});\n');
+    const legacyFile = 'client/features/messages/legacy.js';
+    writeFixtureFile(root, legacyFile, 'const app = root?.ChatUIAppState;\n');
+    assert.throws(() => checkArchitecture({ root, baseline }), /forbidden dependency features -> app/);
+
+    const legacyBaseline = {
+      ...baseline,
+      legacyForbiddenDependencies: { [legacyFile]: ['app'] },
+    };
+    assert.doesNotThrow(() => checkArchitecture({ root, baseline: legacyBaseline }));
+
+    writeFixtureFile(root, 'client/core/rules.js', "require('../ui/legacy-ui');\n");
+    assert.throws(() => checkArchitecture({ root, baseline: legacyBaseline }), /forbidden dependency core -> ui/);
+    fs.rmSync(path.join(root, 'client/core/rules.js'));
+
+    fs.rmSync(path.join(root, legacyFile));
+    assert.throws(
+      () => checkArchitecture({ root, baseline: legacyBaseline }),
+      /no longer has the recorded forbidden dependency to app/
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -308,6 +445,10 @@ module.exports = [
   testProjectCheckRejectsVersionMirrorDrift,
   testProjectCheckRequiresRegularStaticAndRuntimeFiles,
   testArchitectureCheckFreezesLegacyGrowth,
+  testArchitectureCheckRejectsForbiddenDependencyDirections,
+  testArchitectureCheckIgnoresCommentsAndLiteralsInDependencyScan,
+  testArchitectureCheckTracksDependenciesAfterDivisionAndTemplateExpressions,
+  testArchitectureCheckBaselineOnlyAllowsRecordedForbiddenDependencies,
   testReleaseVerificationRequiresMatchingSemverTag,
   testReleaseVerificationRequiresVersionedReleaseNotes,
   testSyntaxCheckRecursivelyIncludesControlledSourcesAndExcludesGeneratedDirectories,

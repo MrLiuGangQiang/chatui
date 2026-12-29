@@ -7,6 +7,8 @@ const { JSDOM } = require('jsdom');
 const { createSessionUiWorkflow } = require('../../client/app/session-ui-workflow');
 const { createReasoningWorkflow } = require('../../client/app/reasoning-workflow');
 const { createConfigWorkflow } = require('../../client/app/config-workflow');
+const { createSession } = require('../../client/app/state');
+const { captureReasoningRequestSettings } = require('../../client/app/chat-workflow');
 const sessionConfig = require('../../client/app/session-config');
 const composerLayout = require('../../client/app/composer-layout-workflow');
 
@@ -156,6 +158,193 @@ function testReasoningLabelShowsCurrentEffortAndSupportsOff() {
   workflow.openReasoningMenu();
   assert.strictEqual(document.getElementById('reasoningMenu').classList.contains('show'), true, 'the effort menu must still open while thinking is off');
   assert.strictEqual(document.getElementById('reasoningMenu').getAttribute('aria-hidden'), 'false');
+}
+
+function testChatAndAgentDefaultReasoningStayScopedToModelRowsAndSessionOverrides() {
+  const dom = new JSDOM(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), { url: 'https://example.test/' });
+  try {
+    const { document, localStorage } = dom.window;
+    const $ = id => document.getElementById(id);
+    const chatDefault = $('defaultChatReasoningType');
+    const agentDefault = $('defaultAgentReasoningType');
+    assert.ok(chatDefault, 'chat model must expose its own default reasoning selector');
+    assert.ok(agentDefault, 'Agent model must expose its own default reasoning selector');
+    assert.strictEqual($('defaultReasoningType'), null, 'there must not be a separate default reasoning row');
+    assert.strictEqual(agentDefault.value, 'follow', 'Agent reasoning must default to following chat');
+    assert.strictEqual(agentDefault.selectedOptions[0]?.textContent, '跟随聊天');
+    const chatRow = chatDefault.closest('.model-config-row');
+    const agentRow = agentDefault.closest('.model-config-row');
+    assert.ok(chatRow?.closest('.chat-model-group'), 'chat default must sit in the conversation model group');
+    assert.ok(chatRow?.contains($('chatModel')), 'chat default must share the chat model row');
+    assert.ok(agentRow?.contains($('agentModel')), 'Agent default must share the Agent model row');
+    assert.notStrictEqual(chatRow, agentRow, 'chat and Agent defaults must be independent controls');
+    const menuValues = [...document.querySelectorAll('[data-reasoning-type]')].map(item => item.dataset.reasoningType);
+    assert.deepStrictEqual([...chatDefault.options].map(option => option.value), menuValues);
+    assert.deepStrictEqual([...chatDefault.options].map(option => option.dataset.level), menuValues,
+      'chat levels must retain their real English effort identifiers');
+    assert.deepStrictEqual([...agentDefault.options].map(option => option.value), ['follow', ...menuValues]);
+    assert.deepStrictEqual([...agentDefault.options].map(option => option.dataset.level), ['follow', ...menuValues],
+      'Agent levels must include follow and the real English effort identifiers');
+    assert.strictEqual(chatDefault.dataset.menuTitle, '思考强度');
+    assert.strictEqual(agentDefault.dataset.menuTitle, '思考强度');
+    assert.strictEqual(chatDefault.getAttribute('aria-label'), '聊天模型默认思考强度');
+    assert.strictEqual(agentDefault.getAttribute('aria-label'), 'Agent 模型默认思考强度');
+
+    assert.deepStrictEqual(
+      captureReasoningRequestSettings({}, { reasoningMode: true, reasoningType: 'high' }),
+      { enabled: true, effort: 'high' },
+      'callers without the new defaults must keep the legacy state fallback',
+    );
+
+    const state = { sessions: [], models: [] };
+    let session = createSession();
+    let refreshCount = 0;
+    let reasoning = null;
+    const config = createConfigWorkflow({
+      state, getElement: $, document, localStorage, window: dom.window, CONFIG_KEY: 'test-config',
+      renderModelOptions() {}, updateCustomSelect() {}, closeAllCustomSelects() {},
+      refreshReasoningPreference: () => { refreshCount += 1; reasoning?.loadReasoningPreference(); },
+    });
+    reasoning = createReasoningWorkflow({
+      state, $, document, localStorage, getActiveSession: () => session, isSessionBusy: () => false,
+    });
+    const readChat = () => captureReasoningRequestSettings(session, state, { target: 'chat' });
+    const readAgent = () => captureReasoningRequestSettings(session, state, { target: 'agent' });
+    config.loadConfig();
+    reasoning.loadReasoningPreference();
+    assert.strictEqual(chatDefault.value, 'none');
+    assert.strictEqual(agentDefault.value, 'follow');
+    assert.strictEqual(session.reasoningMode, undefined, 'an unset session must keep following configured defaults');
+    assert.strictEqual(session.reasoningType, '', 'loading defaults must not persist an explicit session choice');
+    assert.deepStrictEqual(readChat(), { enabled: false, effort: 'none' });
+    assert.deepStrictEqual(readAgent(), { enabled: false, effort: 'none' },
+      'Agent follow-chat must inherit a disabled chat default');
+
+    $('apiKey').value = 'test-key';
+    chatDefault.value = 'xhigh';
+    assert.strictEqual(config.saveConfig(true), true);
+    const followed = JSON.parse(localStorage.getItem('test-config'));
+    assert.strictEqual(followed.defaultChatReasoningType, 'xhigh');
+    assert.strictEqual(followed.defaultAgentReasoningType, 'follow');
+    assert.strictEqual(followed.reasoningDefaultsVersion, 2);
+    assert.strictEqual(Object.hasOwn(followed, 'defaultReasoningType'), false);
+    assert.strictEqual(refreshCount, 1, 'saving defaults must refresh an unset session control');
+    assert.strictEqual($('reasoningTypeLabel').textContent, '超高');
+    assert.deepStrictEqual(readChat(), { enabled: true, effort: 'xhigh' });
+    assert.deepStrictEqual(readAgent(), { enabled: true, effort: 'xhigh' },
+      'Agent follow-chat must resolve to the current chat default');
+    assert.strictEqual(captureReasoningRequestSettings(session, state).effort, 'xhigh',
+      'the chat target must remain the default when no target is provided');
+
+    chatDefault.value = 'high';
+    assert.strictEqual(config.saveConfig(true), true);
+    assert.strictEqual(refreshCount, 2);
+    assert.deepStrictEqual(readAgent(), { enabled: true, effort: 'high' },
+      'changing the chat default must immediately change Agent follow-chat');
+
+    agentDefault.value = 'low';
+    assert.strictEqual(config.saveConfig(true), true);
+    assert.strictEqual(refreshCount, 3);
+    assert.deepStrictEqual(readChat(), { enabled: true, effort: 'high' });
+    assert.deepStrictEqual(readAgent(), { enabled: true, effort: 'low' },
+      'an explicit Agent effort must stop following chat');
+
+    chatDefault.value = 'none';
+    agentDefault.value = 'max';
+    config.loadConfig();
+    assert.strictEqual(chatDefault.value, 'high');
+    assert.strictEqual(agentDefault.value, 'low');
+
+    session = createSession();
+    reasoning.loadReasoningPreference();
+    assert.strictEqual($('reasoningTypeLabel').textContent, '高');
+    assert.deepStrictEqual(readChat(), { enabled: true, effort: 'high' });
+    assert.deepStrictEqual(readAgent(), { enabled: true, effort: 'low' });
+    assert.strictEqual(session.reasoningMode, undefined);
+    assert.strictEqual(session.reasoningType, '');
+
+    reasoning.setReasoningType('none');
+    const explicitOff = session;
+    assert.strictEqual(explicitOff.reasoningMode, false);
+    assert.strictEqual(explicitOff.reasoningType, 'none');
+    session = createSession();
+    reasoning.loadReasoningPreference();
+    reasoning.setReasoningType('low');
+    const explicitLow = session;
+
+    chatDefault.value = 'max';
+    agentDefault.value = 'follow';
+    assert.strictEqual(config.saveConfig(true), true);
+    assert.strictEqual(refreshCount, 4);
+    session = createSession();
+    reasoning.loadReasoningPreference();
+    assert.strictEqual($('reasoningTypeLabel').textContent, '最高');
+    assert.deepStrictEqual(readChat(), { enabled: true, effort: 'max' });
+    assert.deepStrictEqual(readAgent(), { enabled: true, effort: 'max' });
+
+    for (const [current, expectedChat, expectedAgent] of [
+      [explicitOff, { enabled: false, effort: 'none' }, { enabled: false, effort: 'none' }],
+      [explicitLow, { enabled: true, effort: 'low' }, { enabled: true, effort: 'low' }],
+      [{ ...createSession(), reasoningMode: true, reasoningType: 'high' }, { enabled: true, effort: 'high' }, { enabled: true, effort: 'high' }],
+      [{ ...createSession(), reasoningMode: false, reasoningType: 'high' }, { enabled: false, effort: 'none' }, { enabled: false, effort: 'none' }],
+    ]) {
+      session = current;
+      reasoning.loadReasoningPreference();
+      assert.deepStrictEqual(readChat(), expectedChat);
+      assert.deepStrictEqual(readAgent(), expectedAgent);
+    }
+
+    localStorage.setItem('test-config', JSON.stringify({
+      reasoningDefaultsVersion: 2,
+      defaultChatReasoningType: 'invalid',
+      defaultAgentReasoningType: 'bogus',
+    }));
+    config.loadConfig();
+    assert.strictEqual(chatDefault.value, 'none');
+    assert.strictEqual(agentDefault.value, 'follow');
+    session = createSession();
+    reasoning.loadReasoningPreference();
+    assert.deepStrictEqual(readChat(), { enabled: false, effort: 'none' });
+    assert.deepStrictEqual(readAgent(), { enabled: false, effort: 'none' });
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testLegacyDefaultReasoningMigratesToChatAndAgentFollowsChat() {
+  const dom = new JSDOM(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), { url: 'https://example.test/' });
+  try {
+    const { document, localStorage } = dom.window;
+    const $ = id => document.getElementById(id);
+    localStorage.setItem('test-config', JSON.stringify({ defaultReasoningType: 'high' }));
+    const state = { sessions: [], models: [] };
+    const config = createConfigWorkflow({
+      state, getElement: $, document, localStorage, window: dom.window, CONFIG_KEY: 'test-config',
+      renderModelOptions() {}, updateCustomSelect() {}, closeAllCustomSelects() {},
+    });
+    config.loadConfig();
+    assert.strictEqual($('defaultChatReasoningType').value, 'high');
+    assert.strictEqual($('defaultAgentReasoningType').value, 'follow');
+    assert.strictEqual(state.defaultChatReasoningType, 'high');
+    assert.strictEqual(state.defaultAgentReasoningType, 'follow');
+    $('apiKey').value = 'test-key';
+    config.saveConfig(true);
+    const persisted = JSON.parse(localStorage.getItem('test-config'));
+    assert.strictEqual(persisted.defaultChatReasoningType, 'high');
+    assert.strictEqual(persisted.defaultAgentReasoningType, 'follow');
+    assert.strictEqual(persisted.reasoningDefaultsVersion, 2);
+    assert.strictEqual(Object.hasOwn(persisted, 'defaultReasoningType'), false);
+  } finally {
+    dom.window.close();
+  }
+}
+
+function testAppForwardsReasoningTargetAndRefreshesUnsetSessions() {
+  const appSource = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.ok(appSource.includes('captureReasoningRequestSettings?.(session,runState,options)'),
+    'the root entry must forward the Agent reasoning target through the chat workflow helper');
+  assert.ok(appSource.includes('refreshReasoningPreference:loadReasoningPreference'),
+    'saving reasoning defaults must refresh an unset active session without overwriting explicit choices');
 }
 
 function testSavingGlobalModelRefreshesVisibleSessionModel() {
@@ -360,6 +549,9 @@ module.exports = [
   testSessionModelLabelShowsEffectiveModelForCurrentSession,
   testSessionModelLabelFollowsConfiguredAgentModelUntilSessionOverride,
   testReasoningLabelShowsCurrentEffortAndSupportsOff,
+  testChatAndAgentDefaultReasoningStayScopedToModelRowsAndSessionOverrides,
+  testLegacyDefaultReasoningMigratesToChatAndAgentFollowsChat,
+  testAppForwardsReasoningTargetAndRefreshesUnsetSessions,
   testSavingGlobalModelRefreshesVisibleSessionModel,
   testSendButtonUsesCircularUpArrowAndMutedDisabledState,
   testComposerSendAvailabilityTracksPromptAndAttachments,

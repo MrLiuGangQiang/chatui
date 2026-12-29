@@ -93,6 +93,7 @@ function createImageBatchJobHandlers({
   errorLog,
   idempotencyTable = null,
   providerCapabilities = null,
+  imageCapability = null,
   notifyJob = () => {},
   syncJob = null,
   loadJob = null,
@@ -420,6 +421,7 @@ function createImageBatchJobHandlers({
           upstreamTimeoutMs,
           requestTrace,
           errorLog,
+          imageCapability,
         }), {
           signal: jobCancellationSignal(child),
           imageLimiter,

@@ -40,15 +40,52 @@
   ].join('\n');
 
 
-  function captureReasoningRequestSettings(session = {}, state = {}) {
+  function captureReasoningRequestSettings(session = {}, state = {}, options = {}) {
     const hasSessionMode = session?.reasoningMode !== undefined && session?.reasoningMode !== null;
-    const enabled = hasSessionMode ? !!session.reasoningMode : !!state.reasoningMode;
     const sessionEffort = String(session?.reasoningType || '').trim().toLowerCase();
+    if (hasSessionMode) {
+      const enabled = !!session.reasoningMode;
+      return Object.freeze({
+        enabled,
+        effort: enabled && REASONING_EFFORTS.has(sessionEffort) ? sessionEffort : enabled ? 'medium' : 'none',
+      });
+    }
+    if (sessionEffort === 'none' || REASONING_EFFORTS.has(sessionEffort)) {
+      const enabled = REASONING_EFFORTS.has(sessionEffort);
+      return Object.freeze({ enabled, effort: enabled ? sessionEffort : 'none' });
+    }
+
+    const target = String(options?.target || 'chat').trim().toLowerCase() === 'agent' ? 'agent' : 'chat';
+    const hasChatDefault = state?.defaultChatReasoningType !== undefined;
+    const chatDefault = hasChatDefault
+      ? String(state.defaultChatReasoningType || '').trim().toLowerCase()
+      : '';
+    const hasAgentDefault = state?.defaultAgentReasoningType !== undefined;
+    const agentDefault = hasAgentDefault
+      ? String(state.defaultAgentReasoningType || '').trim().toLowerCase()
+      : 'follow';
+    const explicitAgentDefault = agentDefault === 'none' || REASONING_EFFORTS.has(agentDefault);
+
+    if (target === 'chat' && hasChatDefault) {
+      const effort = REASONING_EFFORTS.has(chatDefault) ? chatDefault : 'none';
+      return Object.freeze({ enabled: effort !== 'none', effort });
+    }
+    if (target === 'agent' && explicitAgentDefault) {
+      const effort = REASONING_EFFORTS.has(agentDefault) ? agentDefault : 'none';
+      return Object.freeze({ enabled: effort !== 'none', effort });
+    }
+    if (target === 'agent' && hasChatDefault) {
+      const effort = REASONING_EFFORTS.has(chatDefault) ? chatDefault : 'none';
+      return Object.freeze({ enabled: effort !== 'none', effort });
+    }
+
+    const hasStateMode = state?.reasoningMode !== undefined && state?.reasoningMode !== null;
     const stateEffort = String(state?.reasoningType || '').trim().toLowerCase();
-    const effort = REASONING_EFFORTS.has(sessionEffort)
-      ? sessionEffort
-      : REASONING_EFFORTS.has(stateEffort) ? stateEffort : 'medium';
-    return Object.freeze({ enabled, effort: enabled ? effort : 'none' });
+    const enabled = hasStateMode ? !!state.reasoningMode : REASONING_EFFORTS.has(stateEffort);
+    return Object.freeze({
+      enabled,
+      effort: enabled ? (REASONING_EFFORTS.has(stateEffort) ? stateEffort : 'medium') : 'none',
+    });
   }
 
   function createChatWorkflow(deps = {}) {

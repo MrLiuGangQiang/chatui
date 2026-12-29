@@ -41,20 +41,31 @@
     return current;
   }
 
-  function registerWithAppContext(rootRef = root, apiRef = null) {
-    const appContext = rootRef?.ChatUIApp?.appContext;
+  function resolveWorkflowRegistry(rootRef = root) {
+    return rootRef?.[Symbol.for('chatui.module-registry.v1')]?.get('workflowRegistry')
+      || root?.[Symbol.for('chatui.module-registry.v1')]?.get('workflowRegistry')
+      || (typeof require === 'function' ? require('../runtime/workflow-registry') : null);
+  }
+
+  function registerWithWorkflowRegistry(rootRef = root, apiRef = null) {
+    const workflowRegistry = resolveWorkflowRegistry(rootRef);
     const moduleApi = apiRef || { applyModelRecommendation: renderModelRecommendation, renderModelRecommendation };
-    if (typeof appContext?.registerWorkflowModule !== 'function') return false;
-    appContext.registerWorkflowModule('modelRecommendationUi', moduleApi);
+    if (typeof workflowRegistry?.registerWorkflowModule !== 'function') return false;
+    workflowRegistry.registerWorkflowModule('modelRecommendationUi', moduleApi);
     return true;
+  }
+
+  function registerWithAppContext(rootRef = root, apiRef = null) {
+    return registerWithWorkflowRegistry(rootRef, apiRef);
   }
 
   const api = Object.freeze({
     applyModelRecommendation: renderModelRecommendation,
     renderModelRecommendation,
     getCurrentModelRecommendation: () => currentRecommendation,
+    registerWithWorkflowRegistry,
     registerWithAppContext,
   });
-  registerWithAppContext(root, api);
+  registerWithWorkflowRegistry(root, api);
   return api;
 });

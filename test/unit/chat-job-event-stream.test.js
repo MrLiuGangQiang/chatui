@@ -385,6 +385,45 @@ async function testHiddenAgentStreamFailureResumesPollingWhenPageReturns() {
   }
 }
 
+async function testConcurrentAgentWaitersLeaveCapacityForImageDownloads() {
+  const { FakeEventSource, instances } = fakeEventSource();
+  const clock = fakeClock();
+  const controllers = Array.from({ length: 4 }, () => new AbortController());
+  const delivered = [];
+  const polls = [0, 0, 0, 0];
+  const waiters = controllers.map((controller, index) => jobWorkflow.waitJobEvent(
+    `/api/agent-jobs/agentjob-images-${index}/events`,
+    job => { if (job.data?.artifacts?.length) delivered.push(index); },
+    {
+      EventSource: FakeEventSource, signal: controller.signal,
+      setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+      pollJob: async () => ({
+        status: 'running', data: { artifacts: ++polls[index] > 1 ? [{ id: 'art_img_1' }] : [] },
+      }),
+    },
+  ).catch(error => { assert.strictEqual(error.name, 'AbortError'); }));
+  try {
+    await nextTurn();
+    const open = () => instances.filter(source => !source.closed);
+    assert.strictEqual(open().length, 2, 'two background feeds plus four jobs must not exhaust the six browser connections');
+    for (const source of open()) source.emit('update', { status: 'running', data: {} });
+    clock.runNext();
+    await nextTurn();
+    assert.deepStrictEqual(delivered, [2], 'overflow jobs must still get live image metadata via snapshots');
+    controllers[0].abort();
+    await waiters[0];
+    clock.runNext();
+    await nextTurn();
+    assert.strictEqual(open().length, 2, 'an overflow job takes the released stream slot');
+    assert.ok(delivered.includes(3));
+  } finally {
+    for (const controller of controllers) controller.abort();
+    await Promise.all(waiters);
+  }
+  assert.strictEqual(clock.pending(), 0);
+  assert.ok(instances.every(source => source.closed));
+}
+
 async function testLateAgentPollCannotReplaceTerminalStreamFailure() {
   const { FakeEventSource, instances } = fakeEventSource();
   const statuses = [];
@@ -414,5 +453,6 @@ module.exports = [
   testDefaultChatJobPollingUsesServiceGet,
   testAgentRunningArtifactSnapshotUsesUpdateEventBranch,
   testHiddenAgentStreamFailureResumesPollingWhenPageReturns,
+  testConcurrentAgentWaitersLeaveCapacityForImageDownloads,
   testLateAgentPollCannotReplaceTerminalStreamFailure,
 ];

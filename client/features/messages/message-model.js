@@ -1,9 +1,8 @@
 (function initChatUIFeaturesMessagesModel(root) {
   'use strict';
 
-  const appContext = root?.ChatUIApp?.appContext || (() => {
-    try { return typeof require === 'function' ? require('../../app/app-context') : null; } catch { return null; }
-  })();
+  const workflowRegistry = root?.[Symbol.for('chatui.module-registry.v1')]?.get('workflowRegistry')
+    || (typeof require === 'function' ? require('../../runtime/workflow-registry') : null);
 
   const messagePrimitives = root?.[Symbol.for('chatui.module-registry.v1')]?.get('messagePrimitives')
     || (() => { try { return typeof require === 'function' ? require('../../core/message-primitives') : {}; } catch { return {}; } })();
@@ -59,5 +58,5 @@
   });
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  if (appContext?.registerWorkflowModule) appContext.registerWorkflowModule('messageModel', api);
+  if (workflowRegistry?.registerWorkflowModule) workflowRegistry.registerWorkflowModule('messageModel', api);
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

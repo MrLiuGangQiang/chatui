@@ -1,11 +1,40 @@
 (function initChatUIAppConfigWorkflow(root) {
   'use strict';
 
+  const agentContract = root?.[Symbol.for('chatui.module-registry.v1')]?.get('agentContract')
+    || (typeof require === 'function' ? require('../../shared/agent-contract') : null);
+  const reasoningEfforts = agentContract?.AGENT_REASONING_EFFORTS || Object.freeze([]);
+  const REASONING_DEFAULTS_VERSION = 2;
+  const FOLLOW_CHAT_REASONING = 'follow';
+  function normalizeDefaultReasoningType(value, { allowFollow = false } = {}) {
+    const type = String(value || '').trim().toLowerCase();
+    if (allowFollow && type === FOLLOW_CHAT_REASONING) return FOLLOW_CHAT_REASONING;
+    return type === 'none' || reasoningEfforts.includes(type) ? type : allowFollow ? FOLLOW_CHAT_REASONING : 'none';
+  }
+  function readDefaultReasoningTypes(config = {}) {
+    const legacy = config?.defaultReasoningType;
+    const chat = normalizeDefaultReasoningType(config?.defaultChatReasoningType !== undefined ? config.defaultChatReasoningType : legacy);
+    const version = Number(config?.reasoningDefaultsVersion) || 0;
+    const storedAgent = config?.defaultAgentReasoningType;
+    let agent;
+    if (version >= REASONING_DEFAULTS_VERSION) {
+      agent = normalizeDefaultReasoningType(storedAgent, { allowFollow: true });
+    } else if (storedAgent !== undefined && reasoningEfforts.includes(String(storedAgent).trim().toLowerCase())) {
+      agent = String(storedAgent).trim().toLowerCase();
+    } else {
+      agent = FOLLOW_CHAT_REASONING;
+    }
+    return {
+      chat,
+      agent,
+    };
+  }
+
   const DEFAULT_BASE_URL = 'https://ingress.lfans.cn/v1';
-  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', agentModel: '', imageModel: '', imageSize: 'auto', systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
+  const defaults = Object.freeze({ baseUrl: DEFAULT_BASE_URL, apiKey: '', chatModel: '', agentModel: '', defaultChatReasoningType: 'none', defaultAgentReasoningType: FOLLOW_CHAT_REASONING, reasoningDefaultsVersion: REASONING_DEFAULTS_VERSION, imageModel: '', imageSize: 'auto', systemPrompt: '', imageStylePrompt: '', models: [], context: {}, editingIndex: null, editingNode: null, attachments: [] });
 
   function createConfigWorkflow(deps = {}) {
-    const { state, getElement, localStorage, document, window, setTimeout, renderModelOptions, updateCustomSelect, enhanceConfigSelects, closeAllCustomSelects, saveSessionsMeta, toast, renderSessionModelArea = () => {} } = deps;
+    const { state, getElement, localStorage, document, window, setTimeout, renderModelOptions, updateCustomSelect, enhanceConfigSelects, closeAllCustomSelects, saveSessionsMeta, toast, renderSessionModelArea = () => {}, refreshReasoningPreference } = deps;
     const CONFIG_KEY = deps.CONFIG_KEY;
     const API_KEY_STORAGE_KEY = `${CONFIG_KEY}:api-key`;
     const sessionStorage = deps.sessionStorage || window?.sessionStorage;
@@ -401,7 +430,14 @@
       const legacyApiKey=String(stored.apiKey||"");
       const persistedApiKey=readPersistedApiKey()||readLegacySessionApiKey();
       if(legacyApiKey)delete stored.apiKey;
-      const config={...defaults,...stored,apiKey:persistedApiKey||legacyApiKey};
+      const defaultReasoning=readDefaultReasoningTypes(stored);
+      const config={...defaults,...stored,apiKey:persistedApiKey||legacyApiKey,defaultChatReasoningType:defaultReasoning.chat,defaultAgentReasoningType:defaultReasoning.agent};
+      state.defaultChatReasoningType = defaultReasoning.chat;
+      state.defaultAgentReasoningType = defaultReasoning.agent;
+      for (const [id, value] of [['defaultChatReasoningType', defaultReasoning.chat], ['defaultAgentReasoningType', defaultReasoning.agent]]) {
+        const effort=getElement(id);
+        if(effort){effort.value=value;updateCustomSelect(effort)}
+      }
       if(config.apiKey&&!readPersistedApiKey())writePersistedApiKey(config.apiKey);
       const baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),sizeEl=getElement("imageSize");
       if(baseEl){baseEl.value=config.baseUrl||defaults.baseUrl;baseEl.readOnly=!1}
@@ -420,7 +456,7 @@
     }
 
     function getConfig(){
-      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),agentEl=getElement("agentModel"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize");
+      const stored=readJsonStorage(CONFIG_KEY,{}),baseEl=getElement("baseUrl"),apiEl=getElement("apiKey"),chatEl=getElement("chatModel"),agentEl=getElement("agentModel"),chatEffortEl=getElement("defaultChatReasoningType"),agentEffortEl=getElement("defaultAgentReasoningType"),imageEl=getElement("imageModel"),sizeEl=getElement("imageSize"),storedDefaultReasoning=readDefaultReasoningTypes(stored);
       const storedPromptsAsRichHtml=stored.promptFormat===PROMPT_FORMAT;
       const storedModels=Array.isArray(stored.models)?stored.models:[],models=Array.isArray(state.models)&&state.models.length?state.models:storedModels,context=state.publicContext&&"object"==typeof state.publicContext?state.publicContext:stored.context&&"object"==typeof stored.context?stored.context:{};
       return{
@@ -428,6 +464,8 @@
         apiKey:String(apiEl?apiEl.value:readPersistedApiKey()||"").trim(),
         chatModel:String(chatEl?chatEl.value:stored.chatModel||"").trim(),
         agentModel:String(agentEl?agentEl.value:stored.agentModel||"").trim(),
+        defaultChatReasoningType: normalizeDefaultReasoningType(chatEffortEl?.value ?? storedDefaultReasoning.chat),
+        defaultAgentReasoningType: normalizeDefaultReasoningType(agentEffortEl?.value ?? storedDefaultReasoning.agent, { allowFollow: true }),
         imageModel:String(imageEl?imageEl.value:stored.imageModel||"").trim(),
         imageSize:String(sizeEl?sizeEl.value:stored.imageSize||defaults.imageSize).trim()||defaults.imageSize,
         systemPrompt:readPromptPlainText("systemPrompt",stored,storedPromptsAsRichHtml),
@@ -444,7 +482,7 @@
     function restoreSavedModel(id,saved={}){const element=getElement(id);if(!element)return;element.value=String(saved[id]||"");updateCustomSelect(element)}
 
     function saveConfig(e=!1,options={}){
-      const previous=readJsonStorage(CONFIG_KEY,{}),config=getConfig(),chatModelChanged=String(previous.chatModel||"").trim()!==config.chatModel,agentModelChanged=String(previous.agentModel||"").trim()!==config.agentModel,apiKeyEl=getElement("apiKey");
+      const previous=readJsonStorage(CONFIG_KEY,{}),previousDefaultReasoning=readDefaultReasoningTypes(previous),config=getConfig(),chatModelChanged=String(previous.chatModel||"").trim()!==config.chatModel,agentModelChanged=String(previous.agentModel||"").trim()!==config.agentModel,reasoningDefaultsChanged=previousDefaultReasoning.chat!==config.defaultChatReasoningType||previousDefaultReasoning.agent!==config.defaultAgentReasoningType,apiKeyEl=getElement("apiKey");
       if(!options?.skipApiKeyValidation&&!config.apiKey){
         apiKeyEl?.setAttribute?.("aria-invalid","true");
         try{apiKeyEl?.focus?.({preventScroll:!0})}catch{try{apiKeyEl?.focus?.()}catch{}}
@@ -470,6 +508,9 @@
         baseUrl:config.baseUrl,
         chatModel:config.chatModel,
         agentModel:config.agentModel,
+        defaultChatReasoningType:config.defaultChatReasoningType,
+        defaultAgentReasoningType:config.defaultAgentReasoningType,
+        reasoningDefaultsVersion:REASONING_DEFAULTS_VERSION,
         imageModel:config.imageModel,
         imageSize:config.imageSize,
         systemPrompt:storedPrompts.systemPrompt,
@@ -478,6 +519,9 @@
         models:Array.isArray(state.models)?state.models:[],
         modelMeta:state.modelMeta||{},
       }));
+      state.defaultChatReasoningType = config.defaultChatReasoningType;
+      state.defaultAgentReasoningType = config.defaultAgentReasoningType;
+      if (reasoningDefaultsChanged && typeof refreshReasoningPreference === 'function') refreshReasoningPreference();
       if (typeof renderSessionModelArea === 'function') renderSessionModelArea();
       if(!e)closeConfigModal();
       return!0

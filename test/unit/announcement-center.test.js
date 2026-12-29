@@ -13,6 +13,7 @@ const {
   parseAnnouncementDocument,
   readAnnouncements,
 } = require('../../server/services/announcements.service');
+const { withModuleRegistryEntries } = require('../helpers/module-registry-fixture');
 
 function announcementDom() {
   return new JSDOM(`<!doctype html><body class="announcement-pending">
@@ -141,6 +142,26 @@ async function testUnreadLatestAnnouncementLocksTheApplicationUntilAcknowledged(
   assert.strictEqual(dom.window.document.body.classList.contains('announcement-locked'), false);
   assert.deepStrictEqual(JSON.parse(dom.window.localStorage.getItem(READ_ANNOUNCEMENTS_KEY)).sort(), ['v1.0.0', 'v1.1.0']);
   assert.strictEqual(dom.window.document.querySelector('[data-announcement-open]').getAttribute('data-unread-announcement'), '0');
+}
+
+async function testAnnouncementMarkdownFallsBackToNeutralRendererCapability() {
+  const dom = announcementDom();
+  const releases = [release('v1.2.0', '中立能力公告')];
+  await withModuleRegistryEntries([
+    ['markdownRenderer', {
+      renderMarkdown: markdown => `<p data-neutral-markdown="1">${markdown.replace(/^## /, '')}</p>`,
+    }],
+  ], async () => {
+    const controller = createAnnouncementCenterController({
+      document: dom.window.document,
+      storage: dom.window.localStorage,
+      fetchImpl: async () => ({ ok: true, json: async () => ({ announcements: releases }) }),
+    });
+    controller.bind();
+    await controller.initialize();
+    const body = dom.window.document.getElementById('announcementBody');
+    assert.ok(body.innerHTML.includes('data-neutral-markdown="1"'));
+  });
 }
 
 async function testNewAnnouncementVersionResetsTheForcedGate() {
@@ -538,6 +559,7 @@ module.exports = [
   testAnnouncementDocumentParsesVersionedMetadata,
   testAnnouncementFeedUsesOnlyTheFixedRuntimeFilename,
   testUnreadLatestAnnouncementLocksTheApplicationUntilAcknowledged,
+  testAnnouncementMarkdownFallsBackToNeutralRendererCapability,
   testNewAnnouncementVersionResetsTheForcedGate,
   testNewAnnouncementPublishedWhileOpenResetsGate,
   testAcknowledgedAnnouncementsOpenAsNormalHistoryModal,

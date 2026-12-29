@@ -15,8 +15,7 @@
     const storage = options.storage || root?.localStorage;
     const configuredOpenImagePreview = options.openImagePreview;
     const markdownRenderer = options.renderMarkdown
-      || root?.ChatUIMarkdown?.renderMarkdown
-      || root?.ChatUIApp?.markdown?.renderMarkdown;
+      || root?.[Symbol.for('chatui.module-registry.v1')]?.get('markdownRenderer')?.renderMarkdown;
     const requestTimeoutMs = Number.isFinite(Number(options.requestTimeoutMs))
       ? Math.max(0, Number(options.requestTimeoutMs))
       : DEFAULT_REQUEST_TIMEOUT_MS;
@@ -161,9 +160,7 @@
     }
 
     function resolveImagePreview() {
-      return configuredOpenImagePreview
-        || root?.ChatUIApp?.images?.openImagePreview
-        || root?.ChatUIAppImagePreviewWorkflow?.controller?.openImagePreview;
+      return configuredOpenImagePreview || null;
     }
 
     function openSharedImagePreview(source, filename = 'announcement.png') {
@@ -176,7 +173,34 @@
       image.alt = filename;
       image.src = source;
       preview.classList.add('show');
+      preview.classList.remove('has-multiple-images');
       preview.setAttribute('aria-hidden', 'false');
+      const filenameLabel = getElement('imagePreviewFilename');
+      if (filenameLabel) {
+        filenameLabel.textContent = filename;
+        filenameLabel.title = filename;
+        filenameLabel.hidden = false;
+      }
+      const position = getElement('imagePreviewPosition');
+      if (position) {
+        position.textContent = '';
+        position.hidden = true;
+      }
+      const previous = getElement('imagePreviewPrevious');
+      if (previous) previous.hidden = true;
+      const next = getElement('imagePreviewNext');
+      if (next) next.hidden = true;
+      const thumbnails = getElement('imagePreviewThumbnails');
+      if (thumbnails) {
+        thumbnails.hidden = true;
+        if (typeof thumbnails.replaceChildren === 'function') thumbnails.replaceChildren();
+        else thumbnails.textContent = '';
+      }
+      const dimensions = getElement('imagePreviewDimensions');
+      if (dimensions) {
+        dimensions.textContent = '';
+        dimensions.hidden = true;
+      }
       const download = getElement('imagePreviewDownload');
       if (download) {
         download.dataset.persistedHref = source;
@@ -187,6 +211,8 @@
       if (copy) {
         copy.dataset.persistedHref = source;
         copy.dataset.filename = filename;
+        copy.disabled = false;
+        copy.classList.remove('is-disabled');
         copy.hidden = false;
       }
       return true;

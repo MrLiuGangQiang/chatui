@@ -36,6 +36,7 @@ function createAgentToolRuntime({
   baseUrl = '',
   providerCapabilities = null,
   webSearchCapability = null,
+  imageCapability = null,
   webSearchConfig = null,
   loadResources = null,
   onArtifactsReady = null,
@@ -51,6 +52,7 @@ function createAgentToolRuntime({
     artifacts,
     upstream,
     providerCapabilities,
+    imageCapability,
     onArtifactsReady,
     loadResources,
   });
@@ -113,6 +115,7 @@ function createAgentToolRuntime({
       return imageAdapter.execute({
         name,
         args: call.args,
+        imagePlanPrompts: call.imagePlanPrompts,
         signal: call.signal,
         timeoutMs: call.timeoutMs,
         request: call.request,

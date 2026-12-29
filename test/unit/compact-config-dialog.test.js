@@ -27,8 +27,8 @@ function testConfigDialogKeepsOnlyOperationalCopy() {
   assert.ok(index.includes('contenteditable="true"'));
   assert.ok(index.includes('data-prompt-fullscreen="systemPrompt"'));
   assert.ok(index.includes('data-prompt-fullscreen="imageStylePrompt"'));
-  assert.ok(index.includes('flat-theme.css?v=2.2.34-compact-session-prompts'));
-  assert.ok(index.includes('config-workflow.js?v=1.3.4-session-rich-prompts'));
+  assert.ok(index.includes('flat-theme.css?v=2.2.38-mobile-copy-success'));
+  assert.ok(index.includes('config-workflow.js?v=1.3.6-agent-reasoning-follow'));
 }
 
 function testBackupActionsLiveInsideConnectionCard() {
@@ -160,7 +160,7 @@ function testConfigDialogUsesCompactResponsiveLayout() {
   assert.ok(css.includes('#configModal .config-grid{\n  grid-template-columns:minmax(0,1fr)!important'));
   assert.ok(css.includes('container-type:inline-size!important'));
   assert.ok(css.includes('#configModal .config-primary-grid{\n  display:grid!important'));
-  assert.ok(css.includes('grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr)!important'));
+  assert.ok(css.includes('#configModal .config-primary-grid{\n  display:grid!important;\n  grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr)!important'));
   assert.ok(css.includes('#configModal .connection-config-card{\n  display:grid!important'));
   assert.ok(css.includes('#configModal .config-primary-grid>.config-card:not(.connection-config-card),'),
     'generic primary-card flex styling must not override the connection card grid');
@@ -172,9 +172,11 @@ function testConfigDialogUsesCompactResponsiveLayout() {
   assert.ok(!css.includes('grid-template-areas:"head head" "key url"!important'));
   assert.ok(css.includes('#configModal .config-required-mark{'));
   assert.ok(css.includes('#configModal #apiKey[aria-invalid="true"]{'));
+  assert.ok(css.includes('#configModal .config-dialog input.sr-only{'),
+    'hidden accessibility inputs must not create horizontal overflow in the config grid');
   assert.ok(css.includes('#configModal .connection-backup-actions{\n  display:flex!important'));
   assert.ok(css.includes('#configModal .model-config-layout{\n  display:grid!important'));
-  assert.ok(css.includes('grid-template-columns:repeat(2,minmax(0,1fr))!important'));
+  assert.ok(css.includes('#configModal .model-config-layout{\n  display:grid!important;\n  grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr)!important'));
   assert.ok(css.includes('#configModal .model-config-group{\n  display:grid!important'));
   assert.ok(css.includes('grid-template-columns:minmax(0,1fr)!important'));
   assert.ok(!/#configModal \.model-config-group\{[^}]*grid-template-columns:repeat\(3,/.test(css));

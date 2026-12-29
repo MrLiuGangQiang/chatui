@@ -97,11 +97,10 @@ function createRealtimeRenderer(render, options = {}) {
   };
 }
 
-const createStreamingRenderer = root?.ChatUIAppMarkdownStreamingRenderer?.createStreamingRenderer
-  || root?.window?.ChatUIAppMarkdownStreamingRenderer?.createStreamingRenderer
-  || root?.ChatUIApp?.markdown?.createStreamingRenderer
-  || root?.window?.ChatUIApp?.markdown?.createStreamingRenderer
-  || (typeof require === 'function' ? require('../app/markdown/streaming-renderer').createStreamingRenderer : undefined);
+function createStreamingRenderer(options) {
+  const renderer = root?.[Symbol.for('chatui.module-registry.v1')]?.get('markdownRenderer')?.createStreamingRenderer;
+  return renderer?.(options);
+}
 
 const api = Object.freeze({ createRealtimeRenderer, createStreamingRenderer });
 

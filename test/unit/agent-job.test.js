@@ -5,6 +5,7 @@ const { Readable } = require('stream');
 const { EventEmitter } = require('events');
 const contract = require('../../shared/agent-contract');
 const { publicJob } = require('../../server/jobs/events');
+const { createAgentToolRuntime } = require('../../server/services/agent/tool-registry.service');
 const { createAgentJob, runAgentJob, createAgentJobHandlers, publicAgentError, makeAgentJobId } = require('../../server/jobs/agent');
 const { createAgentResourceBroker, releaseAgentResourceBroker } = require('../../server/jobs/agent-resource-broker');
 const { buildJobSnapshot } = require('../../server/jobs/redis-state');
@@ -195,6 +196,50 @@ async function testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot(
   assert.ok(!Object.prototype.hasOwnProperty.call(snapshot, 'request'));
   assert.ok(!Object.prototype.hasOwnProperty.call(snapshot, 'resources'));
   assert.ok(!Object.prototype.hasOwnProperty.call(snapshot, 'apiKey'));
+}
+
+async function testRunAgentJobShowsImagePlanInProgressBeforeTheToolCallIsKnown() {
+  const job = createAgentJob('agentjob-image-plan', {
+    request: makeRequest({ capabilities: { webSearch: false, images: true, mcp: { enabled: false } } }),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '',
+  });
+  const snapshots = [];
+  const prefix = '我将为你绘制首都海报，';
+  const plan = prefix + '横版构图。';
+  const result = await runAgentJob(job, {
+    notifyJob(current) {
+      const snapshot = publicJob(current);
+      snapshots.push({
+        content: snapshot.data.choices[0].message.content,
+        progress: snapshot.agentTrace.progressText,
+        runningImage: snapshot.agentTrace.steps.some(step => step.capability === 'image' && step.status === 'running'),
+      });
+    },
+    createDriver: () => fakeDriver(({ onTextDelta, round }) => {
+      assert.strictEqual(round, 1);
+      onTextDelta(prefix);
+      onTextDelta(plan.slice(prefix.length));
+      return { text: plan, streamedText: true, functionCalls: [{
+        callId: 'img_plan', name: 'image_generate',
+        arguments: JSON.stringify({ prompt: '海报', count: 1, task_count: 1, image_only: true }),
+      }] };
+    }),
+    createRuntime: options => ({
+      listTools: createAgentToolRuntime(options).listTools,
+      execute() {
+        const image = { id: 'art_plan', kind: 'image', mime: 'image/png', filename: 'poster.png', byteLength: 4 };
+        options.artifacts.push(image);
+        return { content: 'ok', artifacts: [image] };
+      },
+    }),
+  });
+  assert.strictEqual(result.status, 'done', result.error);
+  assert.deepStrictEqual([...new Set(snapshots.map(item => item.content))], [''], 'no snapshot may flash image narration in the body');
+  assert.strictEqual(result.agentTextRevision, 0, 'tool selection must not retract an earlier answer');
+  assert.ok(snapshots.some(item => item.progress === prefix && !item.runningImage));
+  assert.ok(snapshots.some(item => item.progress === plan && item.runningImage));
+  assert.strictEqual(result.agentTrace.progressText, plan);
 }
 
 async function testRunAgentJobAppliesTextResetBeforeReplacementAnswer() {
@@ -1439,6 +1484,7 @@ async function testAgentJobHandlersDoNotRunLosingRedisClaim() {
 
 module.exports = [
   testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot,
+  testRunAgentJobShowsImagePlanInProgressBeforeTheToolCallIsKnown,
   testRunAgentJobAppliesTextResetBeforeReplacementAnswer,
   testRunAgentJobKeepsToolNarrationInTraceAndNeverClearsBody,
   testRunAgentJobDeliversNonStreamingResponseAsOneCompleteUpdate,

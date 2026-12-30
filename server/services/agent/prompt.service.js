@@ -28,15 +28,14 @@ const TOOL_RULES = `## 工具调用
 - 调用工具前不写计划或过渡语，正文只放在最终回答。\`commentary\` 须简短，不承诺超限或未执行的操作。`;
 
 const MCP_RULES = `- **MCP**：优先用户点名的专用服务，不用综合平台替代。本轮已有 \`mcp__<服务>__<工具>\` 就直接调用，不重复选服务。
-- **查询**：按说明优先精确查询，缺少标识再泛搜。单点查询用同步只读工具，不做异步委派。不换近义词反复搜索；未命中最多精准补查一次，仍无结果则说明缺少的条件。
-- **轮询**：仅收到 \`taskId\` 或待轮询状态时按说明间隔查询，不连续空轮询。`;
+- **工具说明**：严格遵循每个 MCP 工具 description 中的调用方式、调用顺序、停止条件和后续动作；description 明确规定某类任务必须使用某个工具时，直接按要求调用，不要先用其他工具反复探索替代；description 要求结束时立即给出最终回答，不自行追加其中没有的步骤。若出现“MCP 服务与使用规范”，其优先级高于 MCP 工具自身描述，冲突时以 MCP 服务与使用规范为准。`;
 
 function toolGuidance(turnTools) {
   const names = new Set(turnTools.filter(tool => tool.type === 'function').map(tool => tool.name));
   const rules = [TOOL_RULES];
-  if (turnTools.some(tool => tool.name?.startsWith('mcp__'))) rules.push(MCP_RULES);
+  if (turnTools.some(tool => tool.name?.startsWith('mcp__') || tool.name === TOOL_NAMES.mcpSelectServer)) rules.push(MCP_RULES);
   if (names.has(TOOL_NAMES.mcpSelectServer)) {
-    rules.push('- **MCP 目录**：仅在需要选服务、切换或翻页时调用 `mcp_select_server`。按业务说明和代表工具选择，优先点名的服务，翻页沿用 `next_cursor`。');
+    rules.push('- **MCP 目录**：仅在需要选服务、切换或翻页时调用 `mcp_select_server`。按业务说明选择，优先点名的服务，翻页沿用 `next_cursor`。');
   }
   const search = names.has(TOOL_NAMES.webSearch) ? '`search_web`'
     : turnTools.some(tool => contract.isWebSearchProviderType(tool.type)) ? '原生联网工具' : '';
@@ -67,6 +66,27 @@ function xmlText(value) {
   return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function mcpInstructionsGuidance(instructions = []) {
+  const entries = (Array.isArray(instructions) ? instructions : [])
+    .filter(item => item && item.id && (item.businessDescription || item.instructions));
+  if (!entries.length) return '';
+  const lines = [
+    '## MCP 服务与使用规范',
+    '- 以下内容只适用于对应 MCP；管理端配置优先于 MCP 服务端说明，且均优先于该 MCP 工具自身 description。',
+  ];
+  for (const item of entries) {
+    const blocks = [`### MCP：${xmlText(item.label || item.id)}（${xmlText(item.id)}）`];
+    if (item.businessDescription) {
+      blocks.push(`业务说明：\n${xmlText(item.businessDescription)}`);
+    }
+    if (item.instructions) {
+      blocks.push(`使用规范：\n${xmlText(item.instructions)}`);
+    }
+    lines.push(blocks.join('\n\n'));
+  }
+  return lines.join('\n\n');
+}
+
 function resourceGuidance(manifest) {
   const lines = [
     '## 资源清单\n',
@@ -82,9 +102,11 @@ function resourceGuidance(manifest) {
   return [...lines, '', '```json', json, '```'].join('\n');
 }
 
-function buildAgentSystemPrompt({ now, turnTools = [], historySummaryTexts = [], currentFollowsInterruptedBoundary, manifest } = {}) {
+function buildAgentSystemPrompt({ now, turnTools = [], mcpInstructions = [], historySummaryTexts = [], currentFollowsInterruptedBoundary, manifest } = {}) {
   const sections = [AGENT_SYSTEM_PROMPT];
   if (turnTools.length) sections.push(toolGuidance(turnTools));
+  const mcpRules = mcpInstructionsGuidance(mcpInstructions);
+  if (mcpRules) sections.push(mcpRules);
   sections.push('## 本轮数据', currentDatePrompt(now));
   for (const summary of historySummaryTexts) {
     sections.push(`<history_summary>\n${xmlText(summary)}\n</history_summary>`);

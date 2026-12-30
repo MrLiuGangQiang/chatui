@@ -11,10 +11,10 @@
   const AGENT_RUN_VERSION = 'agent_run.v1';
   const AGENT_EVENT_VERSION = 'agent_event.v1';
   const AGENT_TRACE_VERSION = 'agent_trace.v1';
-  // Tool budgets remain bounded while the wall-clock deadline prevents runaway runs.
+  // The default stays 64; operators can raise it to 256 through the documented environment variables.
+  const AGENT_TOOL_LIMIT_MAX = 256;
   const AGENT_MAX_TOOL_CALLS = 64;
   const AGENT_MAX_TOOL_ACTIONS = 64;
-  const AGENT_TOOL_LIMIT_MAX = 256;
   const AGENT_WEB_SEARCH_MAX_CALLS = 1;
   const AGENT_MCP_TOOL_BATCH_SIZE = 128;
   const AGENT_READY_TOOL_NAME = 'chatui_ready_to_answer';
@@ -52,7 +52,6 @@
     'image/webp',
     'image/gif',
   ]);
-  const AGENT_MAX_TRACE_STEPS = 64;
   const AGENT_MAX_MESSAGES = 512;
   const AGENT_MAX_EVENT_TEXT = 240;
   const AGENT_MAX_TRACE_PROGRESS_TEXT = 16 * 1024;
@@ -120,6 +119,7 @@
     unavailableCapability: 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。',
     invalidOutput: 'AI 返回的内容无法理解，请重试；如果反复失败，请切换模型。',
     repeatedToolCall: 'AI 在重复调用同一能力，已停止继续尝试。请缩小问题范围或补充更明确的定位信息后重试。',
+    finalizeToolCall: 'AI 在最终回答阶段仍尝试调用工具，已停止；请重试。',
   });
 
   function isPlainObject(value) {
@@ -768,7 +768,7 @@
     const normalized = normalizeTraceStep(step);
     if (!normalized) return current;
     const progressText = traceProgressText(current.progressText);
-    const steps = [...(Array.isArray(current.steps) ? current.steps : []), normalized].slice(-AGENT_MAX_TRACE_STEPS);
+    const steps = [...(Array.isArray(current.steps) ? current.steps : []), normalized];
     return {
       schema_version: AGENT_TRACE_VERSION,
       status: ['ready', 'failed', 'cancelled'].includes(current.status) ? current.status : 'running',
@@ -798,7 +798,7 @@
       status: ['ready', 'failed', 'cancelled'].includes(current.status) ? current.status : 'running',
       title: stringValue(current.title, 80) || '正在处理你的请求',
       ...(progressText ? { progressText } : {}),
-      steps: list.slice(-AGENT_MAX_TRACE_STEPS),
+      steps: list,
       updatedAt: Date.now(),
     };
   }
@@ -807,8 +807,7 @@
     const status = ['running', 'ready', 'failed', 'cancelled'].includes(trace.status) ? trace.status : 'running';
     const steps = (Array.isArray(trace.steps) ? trace.steps : [])
       .map(normalizeTraceStep)
-      .filter(Boolean)
-      .slice(-AGENT_MAX_TRACE_STEPS);
+      .filter(Boolean);
     const progressText = traceProgressText(trace.progressText);
     return {
       schema_version: AGENT_TRACE_VERSION,
@@ -846,7 +845,6 @@
     AGENT_IMAGE_TASK_MAX_BYTES,
     AGENT_READABLE_IMAGE_MIMES,
     AGENT_EDITABLE_IMAGE_MIMES,
-    AGENT_MAX_TRACE_STEPS,
     AGENT_MAX_MESSAGES,
     AGENT_MAX_EVENT_TEXT,
     AGENT_MAX_TRACE_PROGRESS_TEXT,

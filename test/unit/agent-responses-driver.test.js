@@ -95,7 +95,9 @@ async function testTurnGuidanceFollowsOnlyTheToolsActuallySentToTheModel() {
   }
   try {
     assert.doesNotMatch(await turn([]), /## 工具调用|## 图片任务|MCP|next_cursor/);
-    assert.match(await turn(['mcp_select_server']), /next_cursor/);
+    const selectorPrompt = await turn(['mcp_select_server']);
+    assert.match(selectorPrompt, /next_cursor/);
+    assert.match(selectorPrompt, /严格遵循每个 MCP 工具 description/);
     assert.doesNotMatch(await turn(['mcp__orders__query']), /next_cursor|mcp_select_server/);
     assert.match(await turn(['image_generate']), /## 图片任务/);
     assert.match(await turn(['image_edit']), /## 图片任务/);
@@ -171,13 +173,29 @@ function testAgentSendsOneCompactMarkdownSystemPrompt() {
 function testAgentSystemPromptLimitsToolCallsAndProtectsOutput() {
   const [system] = buildAgentInput(makeRequest(), {
     turnTools: buildTurnTools(['mcp__orders__query', 'mcp_select_server'].map(toolForPrompt)),
+    mcpInstructions: [{
+      id: 'orders',
+      label: 'AuthineX',
+      businessDescription: '订单与售后工单服务。',
+      instructions: '返回任务编号后立即结束本轮，不要自动轮询。',
+    }],
   });
   const prompt = system.content;
   assert.match(prompt, /只按需使用本轮提供的工具.*不重复提交/);
-  assert.match(prompt, /优先精确查询.*单点查询.*不做异步委派/);
   assert.match(prompt, /独立的只读查询同轮并行.*有依赖则等待/);
-  assert.match(prompt, /不换近义词反复搜索.*最多精准补查一次.*说明缺少的条件/);
-  assert.match(prompt, /仅收到 .*taskId.*待轮询状态.*不连续空轮询/);
+  assert.match(prompt, /严格遵循每个 MCP 工具 description 中的调用方式、调用顺序、停止条件和后续动作/);
+  assert.match(prompt, /description 要求结束时立即给出最终回答/);
+  assert.match(prompt, /若出现“MCP 服务与使用规范”.*优先级高于 MCP 工具自身描述.*冲突时以 MCP 服务与使用规范为准/);
+  assert.match(prompt, /## MCP 服务与使用规范/);
+  assert.doesNotMatch(prompt, /## MCP 使用规范/);
+  assert.match(prompt, /### MCP：AuthineX（orders）/);
+  assert.match(prompt, /业务说明：\n订单与售后工单服务。/);
+  assert.match(prompt, /使用规范：\n返回任务编号后立即结束本轮，不要自动轮询。/);
+  assert.strictEqual(prompt.split('订单与售后工单服务。').length - 1, 1,
+    'each MCP business description must appear once in the round prompt');
+  assert.strictEqual(prompt.split('返回任务编号后立即结束本轮，不要自动轮询。').length - 1, 1,
+    'each MCP usage instruction must appear once in the round prompt');
+  assert.doesNotMatch(prompt, /taskId/, 'MCP task semantics must come from each tool description');
   assert.match(prompt, /用户点名的专用服务.*不用综合平台替代/);
   assert.match(prompt, /本轮已有 .*mcp__<服务>__<工具>.*直接调用.*不重复选服务/);
   assert.match(prompt, /切换或翻页.*mcp_select_server.*业务说明.*next_cursor/);

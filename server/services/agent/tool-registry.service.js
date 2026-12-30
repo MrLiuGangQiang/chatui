@@ -80,6 +80,9 @@ function createAgentToolRuntime({
       }),
       'MCP 工具',
     );
+    const mcpInstructions = typeof mcpAdapter.mcpInstructions === 'function'
+      ? mcpAdapter.mcpInstructions()
+      : [];
     const functionTools = [...builtinTools, ...mcpTools];
     const names = new Set();
     for (const tool of functionTools) {
@@ -95,7 +98,7 @@ function createAgentToolRuntime({
         400,
       );
     }
-    return { functionTools, providerTools };
+    return { functionTools, providerTools, mcpInstructions };
   }
 
   async function execute(call = {}) {

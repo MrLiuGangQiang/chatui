@@ -6,6 +6,7 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 const executionStatus = require('../../client/app/execution-status');
 const formatting = require('../../client/app/formatting');
+const contract = require('../../shared/agent-contract');
 
 const root = path.join(__dirname, '../..');
 const WAITING_ROW_HEIGHT = 36;
@@ -963,9 +964,34 @@ function testWaitingTraceDisplaysPerStepDuration() {
   assert.match(css, /\.intent-reasoning-step-duration\{[^}]*color:var\(--intent-reasoning-muted-strong\)[^}]*text-align:right/);
 }
 
+function testAgentWaitingPanelShowsEveryActualStep() {
+  const steps = Array.from({ length: 300 }, (_, index) => ({
+    id: `tool-${index}`,
+    stage: 'execute_capability',
+    capability: 'mcp',
+    status: 'completed',
+    summary: `步骤 ${index}`,
+    serverName: 'AuthineX平台',
+    toolName: 'search_code',
+  }));
+  const trace = contract.normalizeTrace({
+    schema_version: 'agent_trace.v1',
+    status: 'running',
+    title: '处理中',
+    steps,
+  });
+  const rendered = formatting.intentReasoningHtml(trace);
+  assert.strictEqual(trace.steps.length, 300, 'the normalized trace must keep every actual step');
+  assert.ok(rendered.html.includes('data-step-count="300"'), 'the panel count must equal the actual step count');
+  assert.ok(rendered.html.includes('>300 步<'), 'the visible count must not be capped');
+  assert.strictEqual((rendered.html.match(/class="intent-reasoning-step(?:\s|")/g) || []).length, 300,
+    'the panel must render every actual step row');
+}
+
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
   testWaitingTraceDisplaysPerStepDuration,
+  testAgentWaitingPanelShowsEveryActualStep,
   testWaitingImageLimitPromptStaysInUnderstandStep,
   testWaitingTraceStartsExpandedWithAllDetailsVisible,
   testWaitingPreviewsRenderSafeMarkdownForPlansAndSearchResults,

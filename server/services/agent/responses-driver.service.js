@@ -367,10 +367,14 @@ function buildAgentInput(request, options) {
   return assembleAgentInput(request, options).input;
 }
 
-function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds = null, turnTools = [] } = {}) {
+function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds = null, turnTools = [], mcpInstructions = [] } = {}) {
   if (!Array.isArray(request.messages) || !Array.isArray(request.resources)) {
     throw driverError('Agent 请求缺少合法消息或资源数组。', 'AGENT_RUN_INVALID', 400);
   }
+  if (!Array.isArray(mcpInstructions)) {
+    throw driverError('MCP 服务与使用规范格式无效。', 'AGENT_RUN_INVALID', 400);
+  }
+
   const rawMessages = request.messages;
   const resources = request.resources;
   for (const resource of resources) {
@@ -492,6 +496,7 @@ function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds
   systemTexts.push(buildAgentSystemPrompt({
     now,
     turnTools,
+    mcpInstructions,
     historySummaryTexts,
     currentFollowsInterruptedBoundary,
     manifest: resources.length ? manifestForResources(resources) : null,
@@ -2925,8 +2930,11 @@ function createResponsesDriver({
       });
     }
 
-    async function runTurn({ round = 1, tools = [], providerTools = [], functionOutputs = null, historyOutputs = null, finalize = false, requireToolCall = false, allowEmptyText = false, signal: turnSignal = signal } = {}) {
+    async function runTurn({ round = 1, tools = [], providerTools = [], mcpInstructions = [], functionOutputs = null, historyOutputs = null, finalize = false, requireToolCall = false, allowEmptyText = false, signal: turnSignal = signal } = {}) {
       if (closed) throw abortError();
+      if (!Array.isArray(mcpInstructions)) {
+        throw driverError('MCP 服务与使用规范格式无效。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
+      }
       const outputProjection = Array.isArray(historyOutputs) && historyOutputs.length
         ? historyOutputs
         : (Array.isArray(functionOutputs) ? functionOutputs : []);
@@ -2972,7 +2980,12 @@ function createResponsesDriver({
       const turnTools = buildTurnTools(finalize ? [] : tools, effectiveProviderTools);
       // The broker hydrates resources in place. Pin their original user messages
       // for this Run only, even after the tool receipts have been compressed.
-      const { input: baseInput, protectedMessages } = assembleAgentInput(request, { now: baseNow, deferredHistoryIds, turnTools });
+      const { input: baseInput, protectedMessages } = assembleAgentInput(request, {
+        now: baseNow,
+        deferredHistoryIds,
+        turnTools,
+        mcpInstructions: finalize ? [] : mcpInstructions,
+      });
       const input = [...baseInput, ...historyItems];
       const effectiveInput = finalize
         ? [{ role: 'system', content: AGENT_FINALIZE_NOTICE }, ...input]

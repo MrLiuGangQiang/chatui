@@ -282,6 +282,7 @@ function testMcpServersConfigNormalizesAndRejectsLegacyShapes() {
         description: '旧服务说明',
         businessScope: ' 工单管理  \r\n  项目管理 ',
         businessDescription: ' <p>查询<strong>工单进度</strong></p><p>并创建工单</p> ',
+        usageInstructions: ' 任一工具创建异步任务并返回任务编号后结束本轮，不自动轮询。\r\n  仅用户明确要求时查询任务。 ',
         headers: { Authorization: 'Bearer server-token' },
       },
     },
@@ -312,15 +313,20 @@ function testMcpServersConfigNormalizesAndRejectsLegacyShapes() {
   assert.strictEqual(Object.prototype.hasOwnProperty.call(publicBusiness, 'businessDescription'), false,
     'routing business description must not be exposed in the ordinary public view');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(publicBusiness, 'businessDescriptionText'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(publicBusiness, 'usageInstructions'), false,
+    'host usage instructions must not be exposed in the ordinary public view');
   assert.ok(!JSON.stringify(publicBusiness).includes('server-token'));
   const routingBusiness = pluginContract.routingMetadata(business.plugins[0]);
   assert.deepStrictEqual(
     Object.keys(routingBusiness).sort(),
-    ['businessDescription', 'businessDescriptionText', 'connectionId', 'connectionLabel', 'id', 'label'],
-    'routing metadata v2 must expose only canonical business fields',
+    ['businessDescription', 'businessDescriptionText', 'connectionId', 'connectionLabel', 'id', 'label', 'usageInstructions', 'usageInstructionsText'],
+    'routing metadata v2 must expose canonical routing and host usage fields',
   );
   assert.strictEqual(routingBusiness.businessDescription, business.plugins[0].businessDescription);
   assert.strictEqual(routingBusiness.businessDescriptionText, '工单管理\n项目管理\n查询工单进度\n并创建工单');
+  assert.strictEqual(routingBusiness.usageInstructions,
+    '任一工具创建异步任务并返回任务编号后结束本轮，不自动轮询。\n仅用户明确要求时查询任务。');
+  assert.strictEqual(routingBusiness.usageInstructionsText, routingBusiness.usageInstructions);
   assert.strictEqual(Object.prototype.hasOwnProperty.call(business.plugins[0], 'description'), false,
     'MCP service-level description is no longer part of the normalized config');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(publicBusiness, 'description'), false,
@@ -329,6 +335,27 @@ function testMcpServersConfigNormalizesAndRejectsLegacyShapes() {
 
 function testRichTextSanitizationAndMultilineNormalization() {
   assert.strictEqual(pluginContract.MAX_BUSINESS_DESCRIPTION_LENGTH, 2000);
+  assert.strictEqual(pluginContract.MAX_USAGE_INSTRUCTIONS_LENGTH, 4000);
+  assert.strictEqual(
+    richText.richTextToMarkdown('<p><strong>规则</strong></p><ul><li>一</li><li><strong>二</strong></li></ul>'),
+    '**规则**\n\n- 一\n- **二**',
+    'model-facing usage instructions must preserve Markdown structure',
+  );
+  assert.strictEqual(
+    pluginContract.normalizeUsageInstructions('  规则一  \r\n\r\n\r\n规则二  '),
+    '规则一\n\n规则二',
+    'usage instructions must normalize plain text into the shared rich-text format',
+  );
+  assert.strictEqual(
+    pluginContract.normalizeUsageInstructions('<p onclick="x">规则一<script>alert(1)</script></p>'),
+    '<p>规则一</p>',
+    'usage instructions must use the shared rich-text whitelist',
+  );
+  assert.strictEqual(
+    richText.richTextToPlainText(pluginContract.normalizeUsageInstructions('甲'.repeat(4100))).length,
+    4000,
+    'usage instructions must stay within their plain-text limit',
+  );
   assert.strictEqual(
     pluginContract.normalizeBusinessDescription('  工单管理  \r\n  项目管理\t\t审批\r\n\r\n\r\n知识库  '),
     '工单管理\n项目管理 审批\n\n知识库',
@@ -442,10 +469,12 @@ function testRoutingMetadataSchemaV2MigratesLegacyV1Payload() {
   assert.strictEqual(legacy.schemaVersion, 'mcp_routing_metadata.v2');
   assert.deepStrictEqual(
     Object.keys(legacy.servers[0]).sort(),
-    ['businessDescription', 'businessDescriptionText', 'connectionId', 'connectionLabel', 'id', 'label'],
+    ['businessDescription', 'businessDescriptionText', 'connectionId', 'connectionLabel', 'id', 'label', 'usageInstructions', 'usageInstructionsText'],
   );
   assert.strictEqual(legacy.servers[0].businessDescription, '<p><strong>工单管理</strong></p><p>查询工单</p>');
   assert.strictEqual(legacy.servers[0].businessDescriptionText, '工单管理\n查询工单');
+  assert.strictEqual(legacy.servers[0].usageInstructions, '', 'legacy routing metadata must default usage instructions to empty');
+  assert.strictEqual(legacy.servers[0].usageInstructionsText, '');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(legacy.servers[0], 'businessScope'), false);
   assert.strictEqual(Object.prototype.hasOwnProperty.call(legacy.servers[0], 'businessScopeText'), false);
   assert.deepStrictEqual(
@@ -499,6 +528,19 @@ function testMcpToolDiscoveryUsesAnnotationsForRiskLabelsAndKeepsAllToolsSelecta
   assert.strictEqual(tools.find(tool => tool.name === 'unannotated').risk, 'write');
   assert.ok(tools.every(tool => tool.requiresApproval === false),
     'risk annotations are labels only; every discovered tool must remain selectable');
+}
+
+function testMcpToolDescriptionsPreserveFullUsageInstructions() {
+  const description = `提交成功后立即返回 taskId 并结束本轮，不要自动轮询。\n${'规范'.repeat(1200)}\nEND_OF_USAGE`;
+  const remote = {
+    name: 'delegate',
+    description,
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  };
+  const [discovered] = pluginContract.normalizeMcpToolList([remote]);
+  assert.strictEqual(discovered.description, description);
+  const [cached] = pluginContract.normalizeCachedMcpToolList([{ ...discovered }]);
+  assert.strictEqual(cached.description, description);
 }
 
 function testMcpToolSchemasRequireExplicitTypeAndNoSyntheticFallback() {
@@ -2452,6 +2494,7 @@ async function testMcpBusinessMetadataUsesLocalL1Cache() {
         type: 'http',
         label: 'AuthineX',
         businessDescription: '<p>查询<strong>工单进度</strong></p><p>并创建工单</p>',
+        usageInstructions: '<p>使用规范：<strong>委派后结束</strong>。</p>',
         url: 'https://secret-mcp.example.com/authinex',
         headers: { Authorization: 'Bearer server-secret-token' },
       },
@@ -2480,6 +2523,8 @@ async function testMcpBusinessMetadataUsesLocalL1Cache() {
     assert.deepStrictEqual(first.map(item => item.id), ['authinex']);
     assert.strictEqual(first[0].businessDescription, '<p>查询<strong>工单进度</strong></p><p>并创建工单</p>');
     assert.strictEqual(first[0].businessDescriptionText, '查询工单进度\n并创建工单');
+    assert.strictEqual(first[0].usageInstructions, '<p>使用规范：<strong>委派后结束</strong>。</p>');
+    assert.strictEqual(first[0].usageInstructionsText, '使用规范：委派后结束。');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(first[0], 'businessScope'), false);
     assert.strictEqual(Object.prototype.hasOwnProperty.call(first[0], 'businessScopeText'), false);
     assert.ok(!JSON.stringify(first).includes('secret-mcp.example.com'));
@@ -2493,6 +2538,7 @@ async function testMcpBusinessMetadataUsesLocalL1Cache() {
     assert.strictEqual(Object.prototype.hasOwnProperty.call(publicRoutingView, 'businessDescription'), false,
       'public plugin view must not expose internal routing business description');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(publicRoutingView, 'businessDescriptionText'), false);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(publicRoutingView, 'usageInstructions'), false);
 
     const mutated = service.routingMetadata();
     mutated[0].businessDescription = '调用方修改';
@@ -2505,6 +2551,7 @@ async function testMcpBusinessMetadataUsesLocalL1Cache() {
       label: 'AuthineX',
       businessScope: '工单管理\r\n项目管理\r\n审批管理',
       businessDescription: '<p onclick="x">查询工单、创建工单并查看<em>审批流</em></p><script>alert(1)</script>',
+      usageInstructions: '<p>使用规范：<strong>保存后生效</strong>。</p>',
       url: 'https://secret-mcp.example.com/authinex',
       authMode: 'server',
       enabled: true,
@@ -2514,9 +2561,12 @@ async function testMcpBusinessMetadataUsesLocalL1Cache() {
     assert.strictEqual(Object.prototype.hasOwnProperty.call(saved, 'businessScope'), false,
       'admin save must write only the canonical businessDescription field');
     assert.strictEqual(saved.businessDescription, '工单管理\n项目管理\n审批管理<br><p>查询工单、创建工单并查看<em>审批流</em></p>');
+    assert.strictEqual(saved.usageInstructions, '<p>使用规范：<strong>保存后生效</strong>。</p>');
     const afterSave = service.routingMetadata();
     assert.strictEqual(afterSave[0].businessDescription, saved.businessDescription);
     assert.strictEqual(afterSave[0].businessDescriptionText, '工单管理\n项目管理\n审批管理\n查询工单、创建工单并查看审批流');
+    assert.strictEqual(afterSave[0].usageInstructions, saved.usageInstructions);
+    assert.strictEqual(afterSave[0].usageInstructionsText, '使用规范：保存后生效。');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(afterSave[0], 'businessScope'), false);
     assert.ok(!cache.store.has('chatui:plugins:routing-metadata:v1'), 'admin save must keep routing metadata out of Redis');
     assert.ok(!cache.store.has('chatui:plugins:routing-metadata:v2'), 'admin save must keep routing metadata out of Redis');
@@ -2532,6 +2582,8 @@ async function testMcpBusinessMetadataUsesLocalL1Cache() {
     assert.strictEqual(Object.prototype.hasOwnProperty.call(preserved, 'businessScope'), false);
     assert.strictEqual(preserved.businessDescription, saved.businessDescription,
       'omitted businessDescription must preserve existing metadata');
+    assert.strictEqual(preserved.usageInstructions, saved.usageInstructions,
+      'omitted usageInstructions must preserve existing host usage rules');
 
     const onDisk = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     delete onDisk.mcpServers.authinex.businessDescription;
@@ -3441,6 +3493,7 @@ module.exports = [
   testMcpBusinessMetadataUsesLocalL1Cache,
   testClientAuthModeUsesAuthorizationAsTestToken,
   testMcpToolDiscoveryUsesAnnotationsForRiskLabelsAndKeepsAllToolsSelectable,
+  testMcpToolDescriptionsPreserveFullUsageInstructions,
   testMcpToolSchemasRequireExplicitTypeAndNoSyntheticFallback,
   testMcpToolSchemasSupportRealWorldConstraintForms,
   testMcpDiscoveryAcceptsRealWorldToolSchemas,

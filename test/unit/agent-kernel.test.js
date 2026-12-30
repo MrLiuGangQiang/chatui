@@ -117,6 +117,35 @@ async function testAgentKernelReportsOfferedToolsForRequestTrace() {
   assert.deepStrictEqual(offered[0].request.model, { chat: 'deepseek-pro', image: 'gpt-image-flash' });
 }
 
+async function testAgentKernelPassesMcpInstructionsOncePerServer() {
+  const received = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async ({ mcpInstructions }) => {
+      received.push(mcpInstructions);
+      return { text: '完成', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => ({
+        functionTools: [tool('mcp__work__run', { source: 'mcp', serverName: 'Work', toolName: 'run' })],
+        providerTools: [],
+        mcpInstructions: [
+          { id: 'work', label: 'Work', businessDescription: '工单处理服务。', instructions: '第一份规则' },
+          { id: 'work', label: 'Work', businessDescription: '重复说明应被丢弃', instructions: '重复规则应被丢弃' },
+          { id: 'business-only', label: 'Business', businessDescription: '仅业务说明' },
+          { id: 'empty', label: 'Empty', instructions: '' },
+        ],
+      }),
+      execute: async () => 'ok',
+    },
+  });
+  assert.strictEqual(result.status, 'done');
+  assert.deepStrictEqual(received, [[
+    { id: 'work', label: 'Work', businessDescription: '工单处理服务。', instructions: '第一份规则' },
+    { id: 'business-only', label: 'Business', businessDescription: '仅业务说明' },
+  ]], 'MCP service descriptions and instructions must reach the driver once per server and remain scoped to the round');
+}
+
 async function testAgentKernelUnwrapsNestedToolEnvelopeOnlyForDeclaredArguments() {
   const descriptor = tool('image_generate', {
     source: 'builtin',
@@ -1017,8 +1046,8 @@ async function testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget() {
     },
   });
 
-  assert.strictEqual(contract.AGENT_MAX_TOOL_CALLS, 64, 'default tool-call budget must allow 64 tool calls per run');
-  assert.strictEqual(contract.AGENT_MAX_TOOL_ACTIONS, 64, 'default tool-action budget must allow 64 tool actions per run');
+  assert.strictEqual(contract.AGENT_MAX_TOOL_CALLS, 64, 'default tool-call budget must remain 64');
+  assert.strictEqual(contract.AGENT_MAX_TOOL_ACTIONS, 64, 'default tool-action budget must remain 64');
   assert.strictEqual(result.status, 'done');
   assert.strictEqual(result.rounds, 20);
   assert.strictEqual(result.toolCalls, 19);
@@ -1027,15 +1056,14 @@ async function testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget() {
   assert.ok(result.trace.steps.some(step => step.id === 'tool-select_1'), 'early tool steps must remain visible in long workflows');
   assert.strictEqual(result.trace.steps.filter(step => step.summary === '已完成理解').length, 1);
   assert.strictEqual(result.trace.steps.filter(step => step.id === 'stage-compose').length, 1);
-  assert.ok(contract.AGENT_MAX_TRACE_STEPS >= 64, 'trace cap must keep room for multi-tool workflows');
 }
 
 async function testAgentKernelHonorsConfiguredToolCallLimits() {
-  const calls = Array.from({ length: 70 }, (_, index) => toolCall(`bulk_${index}`, 'lookup', { id: index }));
+  const calls = Array.from({ length: 128 }, (_, index) => toolCall(`bulk_${index}`, 'lookup', { id: index }));
   let turn = 0;
   const result = await runAgentKernel({
     request: makeRequest({ messages: [{ role: 'user', content: '执行批量查询' }] }),
-    limits: { maxToolCalls: 80, maxToolActions: 80 },
+    limits: { maxToolCalls: 128, maxToolActions: 128 },
     driver: fakeDriver(async () => {
       turn += 1;
       if (turn === 1) return { text: '', functionCalls: calls, streamedText: false };
@@ -1047,8 +1075,14 @@ async function testAgentKernelHonorsConfiguredToolCallLimits() {
     },
   });
   assert.strictEqual(result.status, 'done');
-  assert.strictEqual(result.toolCalls, 70, 'configured tool limits above the default must reach the kernel');
+  assert.strictEqual(result.toolCalls, 128, 'configured tool limits above the default must reach the kernel');
   assert.strictEqual(result.rounds, 2);
+  assert.strictEqual(result.trace.steps.length, 130,
+    'a configured 128-action run must retain the understand stage, all 128 tool steps, and the compose stage');
+  assert.ok(result.trace.steps.some(step => step.id === 'stage-understand'),
+    'the understand stage must not be dropped after 64 steps');
+  assert.ok(result.trace.steps.some(step => step.id === 'stage-compose'),
+    'the final compose stage must remain in the trace');
 
   let limitedTurn = 0;
   await assert.rejects(
@@ -1479,6 +1513,28 @@ async function testAgentKernelStopsPollingToolAfterUnchangedResults() {
   assert.strictEqual(executions, MAX_UNCHANGED_TOOL_RESULTS);
   assert.strictEqual(result.rounds, MAX_UNCHANGED_TOOL_RESULTS + 1);
   assert.strictEqual(result.text, '任务仍在处理中。');
+}
+
+async function testAgentKernelReportsFinalizeToolCallWithoutClaimingDuplicate() {
+  let turn = 0;
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest(),
+      driver: fakeDriver(() => {
+        turn += 1;
+        if (turn <= 2) return { text: '', functionCalls: [toolCall(`poll_${turn}`, 'poll', { task: 'a' })] };
+        assert.strictEqual(turn, 3);
+        return { text: '', functionCalls: [toolCall('late_poll', 'poll', { task: 'a' })] };
+      }),
+      toolRuntime: {
+        listTools: () => [tool('poll', { repeatPolicy: 'polling' })],
+        execute: async () => 'pending',
+      },
+    }),
+    error => error.code === 'AGENT_FINALIZE_TOOL_CALL'
+      && error.message === contract.AGENT_ERROR_MESSAGES.finalizeToolCall,
+  );
+  assert.strictEqual(turn, 3);
 }
 
 async function testAgentKernelLetsModelRecoverAfterRepeatedMcpSelection() {
@@ -2586,6 +2642,7 @@ async function testAgentKernelRecordsPerStepDurations() {
 
 module.exports = [
   testAgentKernelReportsOfferedToolsForRequestTrace,
+  testAgentKernelPassesMcpInstructionsOncePerServer,
   testAgentKernelUnwrapsNestedToolEnvelopeOnlyForDeclaredArguments,
   testAgentKernelHidesRecoverableImageArgumentRejectionsFromUserTrace,
   testAgentKernelFinishesWithAvailableToolsWithoutRequestingAHandoff,
@@ -2640,6 +2697,7 @@ module.exports = [
   testAgentKernelBoundsPollingPerTaskEvenWhenInterleaved,
   testAgentKernelRechecksAfterUnconfirmedWriteAndNeverReissuesIt,
   testAgentKernelStopsPollingToolAfterUnchangedResults,
+  testAgentKernelReportsFinalizeToolCallWithoutClaimingDuplicate,
   testAgentKernelRejectsIncompleteToolDescriptorsAndOversizedDefinitions,
   testKernelToolOutputsAreBoundedAt512KiBAndContextIsCompressed,
   testAgentKernelToolTimeoutReturnsNonFatalFailureToModel,

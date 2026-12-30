@@ -494,6 +494,7 @@ function testPublicAgentErrorMapsProtocolFailuresToPlainCopy() {
     ['PLUGIN_SERVER_SELECTION_INVALID', '模型选择了不可用的 MCP 服务，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
     ['PLUGIN_TOOL_NOT_AUTHORIZED', '模型请求了不可用的 MCP 工具，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
     ['AGENT_REPEATED_TOOL_CALL', '模型重复调用同一个工具，已停止执行。', contract.AGENT_ERROR_MESSAGES.repeatedToolCall],
+    ['AGENT_FINALIZE_TOOL_CALL', '模型在最终回答阶段仍尝试调用工具。', contract.AGENT_ERROR_MESSAGES.finalizeToolCall],
     ['CONTEXT_REQUIRED_CONTENT_TOO_LARGE', '模型上下文溢出', '本轮上下文超出模型窗口，已停止发送。请缩短问题、减少附件或减少历史上下文后重试。'],
   ];
   for (const [code, rawMessage, expected] of cases) {

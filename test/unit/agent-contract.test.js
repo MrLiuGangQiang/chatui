@@ -487,9 +487,42 @@ function testAgentContractPreservesTraceStepTiming() {
   }
 }
 
+function testAgentTraceDoesNotCapActualSteps() {
+  const steps = Array.from({ length: 300 }, (_, index) => ({
+    id: `step-${index}`,
+    stage: 'execute_capability',
+    status: 'completed',
+    summary: `step ${index}`,
+  }));
+  const normalized = contract.normalizeTrace({
+    schema_version: 'agent_trace.v1',
+    status: 'ready',
+    title: '处理完成',
+    steps,
+  });
+  assert.strictEqual(normalized.steps.length, 300, 'trace normalization must not drop actual steps');
+
+  const appended = contract.appendAgentTraceStep(normalized, {
+    id: 'step-300',
+    stage: 'execute_capability',
+    status: 'completed',
+    summary: 'step 300',
+  });
+  assert.strictEqual(appended.steps.length, 301, 'appending a step must preserve the full trace');
+
+  const upserted = contract.upsertAgentTraceStep(normalized, {
+    id: 'step-299',
+    stage: 'execute_capability',
+    status: 'running',
+    summary: 'step 299 running',
+  });
+  assert.strictEqual(upserted.steps.length, 300, 'updating an existing step must preserve the full trace');
+}
+
 module.exports = [
   testAgentContractPreservesImageTraceCounts,
   testAgentContractPreservesTraceStepTiming,
+  testAgentTraceDoesNotCapActualSteps,
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
   testAgentContractSupportsBackendDefaultMcpSelection,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,

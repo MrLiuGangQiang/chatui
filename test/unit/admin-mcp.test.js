@@ -46,7 +46,7 @@ const DISCOVERED_TOOLS = [
   },
 ];
 
-function createMcpFetch(calls, { tools = DISCOVERED_TOOLS, failToken = '' } = {}) {
+function createMcpFetch(calls, { tools = DISCOVERED_TOOLS, failToken = '', instructions = '' } = {}) {
   return async (_url, init) => {
     const body = JSON.parse(init.body);
     const authorization = init.headers.Authorization || '';
@@ -55,7 +55,15 @@ function createMcpFetch(calls, { tools = DISCOVERED_TOOLS, failToken = '' } = {}
       return new Response('', { status: 401 });
     }
     if (body.method === 'initialize') {
-      return jsonResponse({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }, 200, { 'Mcp-Session-Id': 'session-1' });
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          ...(instructions ? { instructions } : {}),
+        },
+      }, 200, { 'Mcp-Session-Id': 'session-1' });
     }
     if (body.method === 'tools/list') {
       return jsonResponse({ jsonrpc: '2.0', id: body.id, result: { tools } });
@@ -101,6 +109,7 @@ async function testAdminMcpMenuSeparatesSecretsAndPreservesExistingValues() {
         label: 'Authinex',
         businessScope: '工单管理\n项目管理',
         businessDescription: '<p>查询<strong>工单进度</strong></p><p>并创建工单</p>',
+        usageInstructions: '<p>初始<strong>使用规范</strong></p>',
         url: 'https://mcp.example.com/authinex',
         headers: { Authorization: 'Bearer stored-server-token', 'X-Tenant': 'demo' },
       },
@@ -131,6 +140,7 @@ async function testAdminMcpMenuSeparatesSecretsAndPreservesExistingValues() {
       'admin GET must return only the unified businessDescription field');
     assert.strictEqual(list.find(item => item.id === 'authinex').businessDescription,
       '工单管理\n项目管理<br><p>查询<strong>工单进度</strong></p><p>并创建工单</p>');
+    assert.strictEqual(list.find(item => item.id === 'authinex').usageInstructions, '<p>初始<strong>使用规范</strong></p>');
     assert.strictEqual(list.find(item => item.id === 'authinex').hasToken, true);
     assert.deepStrictEqual(list.find(item => item.id === 'authinex').extraHeaderNames, ['X-Tenant']);
     assert.strictEqual(list.find(item => item.id === 'clientone').enabled, false);
@@ -144,6 +154,8 @@ async function testAdminMcpMenuSeparatesSecretsAndPreservesExistingValues() {
     assert.strictEqual(Object.prototype.hasOwnProperty.call(publicServer, 'businessDescription'), false,
       'admin-only rich business description must not leak into the ordinary public plugin view');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(publicServer, 'businessDescriptionText'), false);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(publicServer, 'usageInstructions'), false,
+      'admin-only host usage instructions must not leak into the ordinary public plugin view');
 
     const saved = await service.saveMcpServers([
       {
@@ -151,6 +163,7 @@ async function testAdminMcpMenuSeparatesSecretsAndPreservesExistingValues() {
         label: 'Authinex',
         businessScope: '工单管理\r\n审批管理\r\n',
         businessDescription: '<p onclick="x">查询工单、创建工单并查看<em>审批流</em></p><script>alert(1)</script>',
+        usageInstructions: '<p>保存后的<strong>使用规范</strong></p>',
         url: 'https://mcp.example.com/authinex',
         authMode: 'server',
         enabled: true,
@@ -179,6 +192,7 @@ async function testAdminMcpMenuSeparatesSecretsAndPreservesExistingValues() {
       raw.mcpServers.authinex.businessDescription,
       '工单管理\n审批管理<br><p>查询工单、创建工单并查看<em>审批流</em></p>',
     );
+    assert.strictEqual(raw.mcpServers.authinex.usageInstructions, '<p>保存后的<strong>使用规范</strong></p>');
     assert.strictEqual(raw.mcpServers.authinex.authMode, undefined, 'default server auth stays a standard mcpServers entry');
     assert.strictEqual(raw.mcpServers.clientone.headers.Authorization, 'Bearer stored-test-token');
     assert.deepStrictEqual(raw.mcpServers.clientone.headers, { Authorization: 'Bearer stored-test-token', 'X-Demo': '1' });
@@ -201,6 +215,8 @@ async function testAdminMcpMenuSeparatesSecretsAndPreservesExistingValues() {
     assert.strictEqual(noAuth.mcpServers.authinex.businessDescription,
       '工单管理\n审批管理<br><p>查询工单、创建工单并查看<em>审批流</em></p>',
       'omitted business fields must preserve the existing unified description');
+    assert.strictEqual(noAuth.mcpServers.authinex.usageInstructions, '<p>保存后的<strong>使用规范</strong></p>',
+      'omitted usageInstructions must preserve existing host usage rules');
     assert.strictEqual(Object.prototype.hasOwnProperty.call(noAuth.mcpServers.authinex, 'businessScope'), false);
 
     await service.saveMcpServers([]);
@@ -375,13 +391,18 @@ async function testMcpDiscoveryUsesRedisCacheAndSkipsDisabledServers() {
     cache,
     discoveryTtlMs: 60000,
     assertUrl: async () => true,
-    fetchImpl: createMcpFetch(calls),
+    fetchImpl: createMcpFetch(calls, { instructions: '服务端标准说明' }),
   });
   await service.ensureTools();
   assert.ok(calls.length >= 2);
-  const cacheKey = [...cache.store.keys()].find(key => key.startsWith('chatui:plugins:tools:v2:mcp-authinex:'));
+  const cacheKey = [...cache.store.keys()].find(key => key.startsWith('chatui:plugins:tools:v4:mcp-authinex:'));
   assert.ok(cacheKey, 'MCP discovery should populate Redis-compatible cache');
   assert.strictEqual(service.publicPlugins().length, 1);
+  assert.strictEqual(
+    service.resolveSelectedTools(['authinex:search_kb'])[0].plugin.serverInstructions,
+    '服务端标准说明',
+    'standard MCP initialize instructions must be retained for the model prompt',
+  );
 
   let upstreamCalls = 0;
   const cachedService = createPluginService({
@@ -394,6 +415,11 @@ async function testMcpDiscoveryUsesRedisCacheAndSkipsDisabledServers() {
   const displayed = await cachedService.publicPluginsForDisplay();
   assert.strictEqual(upstreamCalls, 0, 'second service must read discovered tools from Redis cache');
   assert.strictEqual(displayed.length, 1);
+  assert.strictEqual(
+    cachedService.resolveSelectedTools(['authinex:search_kb'])[0].plugin.serverInstructions,
+    '服务端标准说明',
+    'cached MCP discovery must retain standard server instructions',
+  );
   assert.strictEqual(displayed[0].tools.find(tool => tool.name === 'search_kb').risk, 'read');
   assert.strictEqual(
     displayed[0].tools.find(tool => tool.name === 'create_ticket').risk,
@@ -505,6 +531,7 @@ function createWorkflowFixture({ initialSession, servers = [], tools = null, tes
           id: item.id,
           label: item.label || item.id,
           businessDescription: item.businessDescription || '',
+          usageInstructions: item.usageInstructions || '',
           url: item.url,
           authMode: item.authMode,
           enabled: item.enabled !== false,
@@ -564,6 +591,7 @@ async function testAdminMcpWorkflowSupportsRegisterEditTestImportAndDirectSave()
       label: 'Authinex',
       businessScope: '<p><strong>工单管理</strong></p><p>项目管理</p><script>alert(2)</script>',
       businessDescription: '<p>查询<strong>工单进度</strong>并创建工单</p><script>alert(1)</script>',
+      usageInstructions: '<p>查询工单时<strong>优先使用准确条件</strong>。</p>',
       url: 'https://test-integration.cloudpivot.cn/api/authinex/mcp',
       authMode: 'server',
       enabled: true,
@@ -654,6 +682,7 @@ async function testAdminMcpWorkflowSupportsRegisterEditTestImportAndDirectSave()
   document.getElementById('adminServerLabel').value = 'Client One';
   assert.strictEqual(document.getElementById('adminServerBusinessScope'), null, 'editor must expose only one business description field');
   document.getElementById('adminServerBusinessDescription').innerHTML = '<p>查询<strong>客户资料</strong>与联系人</p><script>alert(1)</script>';
+  document.getElementById('adminServerUsageInstructions').innerHTML = '<p>查询客户资料时先按<strong>客户编号</strong>精确检索。</p>';
   document.getElementById('adminServerUrl').value = 'https://client.example.com/mcp';
   document.getElementById('adminServerAuthMode').value = 'client';
   document.getElementById('adminServerToken').value = 'Bearer client-secret-token';
@@ -664,6 +693,7 @@ async function testAdminMcpWorkflowSupportsRegisterEditTestImportAndDirectSave()
   assert.strictEqual(Object.prototype.hasOwnProperty.call(state.savedPayloads[0].servers[1], 'businessScope'), false,
     'admin editor save must submit only businessDescription');
   assert.strictEqual(state.savedPayloads[0].servers[1].businessDescription, '<p>查询<strong>客户资料</strong>与联系人</p>');
+  assert.strictEqual(state.savedPayloads[0].servers[1].usageInstructions, '<p>查询客户资料时先按<strong>客户编号</strong>精确检索。</p>');
   assert.strictEqual(state.savedPayloads[0].servers[1].token, 'client-secret-token');
   assert.strictEqual(state.savedPayloads[0].servers[1].authMode, 'client');
   assert.ok(!document.body.innerHTML.includes('client-secret-token'));
@@ -678,6 +708,7 @@ async function testAdminMcpWorkflowSupportsRegisterEditTestImportAndDirectSave()
   assert.strictEqual(state.savedPayloads[1].servers[1].label, 'Client One Updated');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(state.savedPayloads[1].servers[1], 'businessScope'), false);
   assert.strictEqual(state.savedPayloads[1].servers[1].businessDescription, '<p>查询<strong>客户资料</strong>与联系人</p>');
+  assert.strictEqual(state.savedPayloads[1].servers[1].usageInstructions, '<p>查询客户资料时先按<strong>客户编号</strong>精确检索。</p>');
   const addedRow = document.querySelectorAll('.admin-mcp-card')[1];
   assert.match(addedRow.textContent, /Client One Updated/);
   assert.strictEqual(addedRow.querySelector('.admin-mcp-scope'), null);
@@ -1157,6 +1188,7 @@ async function testAdminMcpEditorUsesSingleFormAndTokenControls() {
       id: 'authinex',
       label: 'Authinex',
       businessDescription: '<p>查询<strong>工单进度</strong>并创建工单</p>',
+      usageInstructions: '<p>查询工单时<strong>优先使用准确条件</strong>。</p>',
       url: 'https://mcp.example.com/authinex',
       authMode: 'server',
       enabled: true,
@@ -1192,8 +1224,8 @@ async function testAdminMcpEditorUsesSingleFormAndTokenControls() {
     assert.strictEqual(document.getElementById('adminServerBusinessScope'), null, 'editor must not render the retired business scope field');
     assert.strictEqual(document.getElementById('adminBody').textContent.includes('业务范围'), false,
       'editor copy must use only the unified business description concept');
-    assert.strictEqual(form.querySelectorAll('.admin-rich-content[contenteditable="true"]').length, 1,
-      'editor must expose exactly one rich-text business description field');
+    assert.strictEqual(form.querySelectorAll('.admin-rich-content[contenteditable="true"]').length, 2,
+      'editor must expose rich-text business description and usage instruction fields');
     const richEditor = document.getElementById('adminServerBusinessDescription');
     assert.strictEqual(richEditor.tagName, 'DIV');
     assert.strictEqual(richEditor.getAttribute('contenteditable'), 'true');
@@ -1211,6 +1243,20 @@ async function testAdminMcpEditorUsesSingleFormAndTokenControls() {
     assert.strictEqual(businessGroup.querySelector('.admin-editor-group-title').id, 'adminServerBusinessDescriptionLabel');
     const businessCounter = document.getElementById('adminBusinessDescriptionCount');
     assert.strictEqual(businessCounter.textContent, '11/2000');
+    const usageEditor = document.getElementById('adminServerUsageInstructions');
+    assert.ok(usageEditor && usageEditor.tagName === 'DIV', 'host usage instructions must render as a rich-text editor');
+    assert.strictEqual(usageEditor.getAttribute('contenteditable'), 'true');
+    assert.strictEqual(usageEditor.getAttribute('role'), 'textbox');
+    assert.strictEqual(usageEditor.getAttribute('aria-labelledby'), 'adminServerUsageInstructionsLabel');
+    assert.strictEqual(usageEditor.innerHTML, '<p>查询工单时<strong>优先使用准确条件</strong>。</p>');
+    const usageCounter = document.getElementById('adminUsageInstructionsCount');
+    assert.strictEqual(usageCounter.textContent, '14/4000');
+    usageEditor.innerHTML = '<p>先查<strong>任务号</strong>，再决定是否查询状态。</p>';
+    usageEditor.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.strictEqual(usageCounter.textContent, '16/4000', 'usage instructions counter must follow plain text extracted from rich HTML');
+    const usageToolbar = usageEditor.closest('.admin-rich-editor').querySelector('.admin-rich-toolbar');
+    assert.ok(usageToolbar, 'usage instructions must retain the shared rich-text toolbar');
+    assert.strictEqual(usageToolbar.getAttribute('aria-label'), '使用规范格式');
     const richToolbar = richEditor.closest('.admin-rich-editor').querySelector('.admin-rich-toolbar');
     assert.ok(richToolbar, 'business description must retain the rich-text toolbar');
     assert.strictEqual(richToolbar.getAttribute('aria-label'), '业务说明格式');
@@ -1263,6 +1309,21 @@ async function testAdminMcpEditorUsesSingleFormAndTokenControls() {
     assert.strictEqual(execCalls.length, 1);
     assert.strictEqual(execCalls[0][0], 'insertText');
     assert.strictEqual(execCalls[0][2].length, 2000, 'large pastes must be limited to 2000 plain-text characters');
+    execCalls.length = 0;
+    const usagePaste = new dom.window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(usagePaste, 'clipboardData', {
+      value: {
+        getData(type) {
+          return type === 'text/html'
+            ? '<p onclick="x">使用 <strong>规范</strong><script>alert(1)</script></p>'
+            : '';
+        },
+      },
+    });
+    usageEditor.dispatchEvent(usagePaste);
+    assert.strictEqual(usagePaste.defaultPrevented, true);
+    assert.deepStrictEqual(execCalls, [['insertHTML', false, '<p>使用 <strong>规范</strong></p>']],
+      'usage instructions must use the rich-text paste sanitizer');
     document.execCommand = originalExecCommand;
 
     assert.ok(document.querySelector('.admin-editor-bar .admin-editor-switch #adminServerEnabled'));
@@ -1386,11 +1447,11 @@ async function testAdminMcpEditorUsesSingleSpaciousSurface() {
     assert.ok(bar.querySelector('#adminEditorSaveBtn'), 'utility bar must keep save');
     assert.strictEqual(form.querySelector('.admin-editor-aside'), null, 'editor must not keep a separate side rail');
     const groups = [...body.children].filter(element => element.classList.contains('admin-editor-group'));
-    assert.strictEqual(groups.length, 3, 'editor body must contain three field groups');
+    assert.strictEqual(groups.length, 4, 'editor body must contain four field groups');
     assert.deepStrictEqual(
       groups.map(group => group.querySelector('.admin-editor-group-title')?.textContent.trim()),
-      ['基本信息', '连接与鉴权', '业务说明 可选'],
-      'field groups must follow the basic, connection, and business-description order',
+      ['基本信息', '连接与鉴权', '业务说明 可选', '使用规范 可选'],
+      'field groups must follow the basic, connection, business-description, and usage-instructions order',
     );
     const basicGrid = groups[0].querySelector('.admin-editor-basic-grid');
     assert.ok(basicGrid?.querySelector('#adminServerId') && basicGrid.querySelector('#adminServerLabel'));
@@ -1407,10 +1468,14 @@ async function testAdminMcpEditorUsesSingleSpaciousSurface() {
     const routingGrid = groups[2].querySelector('.admin-editor-routing-grid');
     assert.ok(routingGrid?.querySelector('#adminServerBusinessDescription'), 'business description group must render the unified rich-text editor');
     assert.strictEqual(routingGrid.querySelector('#adminServerBusinessScope'), null, 'business scope editor must be removed');
+    const usageTitle = groups[3].querySelector('.admin-editor-group-head .admin-editor-group-title');
+    assert.strictEqual(usageTitle?.id, 'adminServerUsageInstructionsLabel');
+    assert.strictEqual(usageTitle?.textContent.replace(/\s+/g, ' ').trim(), '使用规范 可选');
+    assert.ok(groups[3].querySelector('#adminServerUsageInstructions'), 'usage instructions group must render the host usage editor');
     assert.strictEqual(document.getElementById('adminBody').textContent.includes('业务范围'), false);
     assert.strictEqual(form.querySelectorAll('textarea').length, 0, 'editor must not keep a plain textarea');
-    assert.strictEqual(form.querySelectorAll('.admin-editor-routing-grid .admin-rich-editor .admin-rich-content[contenteditable="true"]').length, 1, 'routing must render exactly one rich-text business description editor');
-    assert.strictEqual(form.querySelectorAll('.admin-editor-routing-grid .admin-rich-toolbar').length, 1, 'the single business description editor must expose one rich-text toolbar');
+    assert.strictEqual(form.querySelectorAll('.admin-editor-routing-grid .admin-rich-editor .admin-rich-content[contenteditable="true"]').length, 2, 'routing must render two rich-text editors');
+    assert.strictEqual(form.querySelectorAll('.admin-editor-routing-grid .admin-rich-toolbar').length, 2, 'both rich-text editors must expose one toolbar');
     assert.strictEqual(form.querySelectorAll('.admin-form-section, .admin-editor-side-card').length, 0);
 
     const adminCss = fs.readFileSync(path.join(__dirname, '../../styles/admin.css'), 'utf8');
@@ -1905,8 +1970,10 @@ function testAdminMcpUiAndDeploymentWiring() {
   assert.strictEqual(adminWorkflowSource.includes('adminServerBusinessScope'), false, 'retired business scope editor must be removed');
   assert.strictEqual(adminWorkflowSource.includes('adminBusinessScopeCount'), false, 'retired business scope counter must be removed');
   assert.ok(adminWorkflowSource.includes('id="adminServerBusinessDescription"'));
-  assert.strictEqual((adminWorkflowSource.match(/contenteditable="true"/g) || []).length, 1, 'business description must be the only contenteditable rich-text editor');
+  assert.ok(adminWorkflowSource.includes('id="adminServerUsageInstructions"'), 'admin editor must include the host usage instructions field');
+  assert.strictEqual((adminWorkflowSource.match(/contenteditable="true"/g) || []).length, 2, 'business description and usage instructions must both use contenteditable rich-text editors');
   assert.ok(adminWorkflowSource.includes("richToolbar('业务说明格式')"), 'business description must render one shared rich-text toolbar');
+  assert.ok(adminWorkflowSource.includes("richToolbar('使用规范格式')"), 'usage instructions must render one shared rich-text toolbar');
   assert.strictEqual(adminWorkflowSource.includes('业务范围'), false, 'admin workflow must not expose the retired business scope wording');
   assert.strictEqual(adminWorkflowSource.includes('业务路由'), false, 'editor must not expose a second business-routing heading');
   assert.strictEqual((adminWorkflowSource.match(/admin-subpage-head/g) || []).length, 2,
@@ -1917,8 +1984,8 @@ function testAdminMcpUiAndDeploymentWiring() {
     'editor and import must share the styled return button');
   assert.strictEqual((adminWorkflowSource.match(/<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5-7 7 7 7"\/><path d="M5 12h14"\/><\/svg>/g) || []).length, 2,
     'both return buttons must use the shared arrow icon');
-  assert.strictEqual((adminWorkflowSource.match(/admin-editor-group-head/g) || []).length, 1,
-    'business description must render one unified group heading');
+  assert.strictEqual((adminWorkflowSource.match(/admin-editor-group-head/g) || []).length, 2,
+    'business description and usage instructions must each render one unified group heading');
   assert.strictEqual(adminWorkflowSource.includes('业务描述'), false, 'admin workflow must use only the unified business description wording');
   assert.strictEqual(adminWorkflowSource.includes('admin-table-scope'), false);
   assert.strictEqual(adminWorkflowSource.includes('admin-mcp-scope'), false);

@@ -51,6 +51,11 @@ async function testAgentToolLimitsReadFromEnvironment() {
     'invalid environment values must fall back to defaults',
   );
   assert.deepStrictEqual(
+    readConfiguredLimits({ AGENT_MAX_TOOL_ACTIONS: '128' }),
+    { calls: 128, actions: 128 },
+    'the legacy unprefixed per-task variable must be honored',
+  );
+  assert.deepStrictEqual(
     readConfiguredLimits({ AGENT_MAX_TOOL_CALLS: '80' }),
     { calls: 80, actions: 80 },
     'the legacy unprefixed environment alias must remain supported',

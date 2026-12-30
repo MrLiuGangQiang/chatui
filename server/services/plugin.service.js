@@ -241,6 +241,10 @@ function buildRawServer(input, existingPlugin = null) {
   const businessDescription = hasBusinessInput
     ? pluginContract.normalizeServerBusinessDescription(input)
     : pluginContract.normalizeBusinessDescription(existingPlugin?.businessDescription);
+  const hasUsageInstructionsInput = Object.prototype.hasOwnProperty.call(input, 'usageInstructions');
+  const usageInstructions = hasUsageInstructionsInput
+    ? pluginContract.normalizeUsageInstructions(input.usageInstructions)
+    : pluginContract.normalizeUsageInstructions(existingPlugin?.usageInstructions);
   let toolsDefaultEnabled;
   if (Object.prototype.hasOwnProperty.call(input, 'toolsDefaultEnabled')) {
     if (typeof input.toolsDefaultEnabled !== 'boolean') {
@@ -294,6 +298,7 @@ function buildRawServer(input, existingPlugin = null) {
   const raw = { type: 'http', url };
   if (label && label !== id) raw.label = label;
   if (businessDescription) raw.businessDescription = businessDescription;
+  if (usageInstructions) raw.usageInstructions = usageInstructions;
   if (toolsDefaultEnabled === false) raw.toolsDefaultEnabled = false;
   if (enabled === false) raw.enabled = false;
   if (authMode !== 'server') raw.authMode = authMode;
@@ -826,11 +831,18 @@ function createPluginService(options = {}) {
   async function ensureMcpSession(plugin, context = {}) {
     const authContext = mcpContext(plugin, context);
     if (mcpSessions.has(authContext.sessionKey)) return authContext;
-    await mcpRpc(plugin, 'initialize', {
+    const initializeResult = await mcpRpc(plugin, 'initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
       clientInfo: { name: 'chatui-plugins', version: '1' },
     }, authContext);
+    const rawInstructions = isPlainObject(initializeResult) && typeof initializeResult.instructions === 'string'
+      ? initializeResult.instructions.trim()
+      : '';
+    const instructionLimit = pluginContract.MAX_USAGE_INSTRUCTIONS_LENGTH;
+    plugin.serverInstructions = rawInstructions.length > instructionLimit
+      ? `${rawInstructions.slice(0, instructionLimit - 1).trimEnd()}…`
+      : rawInstructions;
     // Streamable HTTP servers may return 202 for notifications. The safe fetch
     // contract still resolves it; no response body means the notification is
     // complete. Invalid session IDs fail on the next tools/list call.
@@ -893,7 +905,10 @@ function createPluginService(options = {}) {
       seenCursors.add(nextCursor);
       cursor = nextCursor;
     }
-    return tools;
+    return {
+      tools,
+      instructions: String(plugin.serverInstructions || '').trim(),
+    };
   }
 
   function cacheUsable() {
@@ -911,7 +926,7 @@ function createPluginService(options = {}) {
       extraHeaders: plugin.extraHeaders || {},
     });
     const fingerprint = crypto.createHash('sha256').update(material, 'utf8').digest('hex').slice(0, 24);
-    return `chatui:plugins:tools:v2:${plugin.connectionId || plugin.id}:${fingerprint}`;
+    return `chatui:plugins:tools:v4:${plugin.connectionId || plugin.id}:${fingerprint}`;
   }
 
   function cloneRoutingMetadata(servers = []) {
@@ -965,9 +980,11 @@ function createPluginService(options = {}) {
       if (cachedTools) {
         try {
           const normalized = pluginContract.normalizeCachedMcpToolList(cachedTools);
+          const instructions = typeof cachedRemote?.instructions === 'string' ? cachedRemote.instructions.trim() : '';
           plugin.tools = normalized;
+          plugin.serverInstructions = instructions;
           plugin.availability = 'ready';
-          discoveryCache.set(cacheKey, { tools: normalized, expiresAt: Date.now() + discoveryTtlMs });
+          discoveryCache.set(cacheKey, { tools: normalized, instructions, expiresAt: Date.now() + discoveryTtlMs });
           return normalized;
         } catch {}
       }
@@ -975,11 +992,12 @@ function createPluginService(options = {}) {
     const cached = discoveryCache.get(cacheKey);
     if (!force && cached && cached.expiresAt > Date.now()) {
       plugin.tools = cached.tools;
+      plugin.serverInstructions = String(cached.instructions || '').trim();
       plugin.availability = 'ready';
       return cached.tools;
     }
     try {
-      const tools = await listMcpTools(plugin, {
+      const discovered = await listMcpTools(plugin, {
         authToken: authToken(plugin.auth, { mode: 'discovery' }),
         sessionScope: 'discovery',
         signal,
@@ -987,16 +1005,21 @@ function createPluginService(options = {}) {
         timeoutCode: 'MCP_DISCOVERY_TIMEOUT',
         abortedCode: 'MCP_DISCOVERY_ABORTED',
       });
-      const normalizedTools = pluginContract.normalizeMcpToolList(tools);
+      const normalizedTools = pluginContract.normalizeMcpToolList(discovered.tools);
+      plugin.serverInstructions = String(discovered.instructions || '').trim();
       plugin.tools = normalizedTools;
       plugin.availability = 'ready';
       plugin.lastDiscoveryErrorCode = '';
-      discoveryCache.set(cacheKey, { tools: normalizedTools, expiresAt: Date.now() + discoveryTtlMs });
+      discoveryCache.set(cacheKey, {
+        tools: normalizedTools,
+        instructions: plugin.serverInstructions,
+        expiresAt: Date.now() + discoveryTtlMs,
+      });
       if (discoveryTtlMs > 0 && cacheUsable()) {
         try {
           await cache.setJson(
             remoteKey,
-            { version: 1, tools: normalizedTools },
+            { version: 2, tools: normalizedTools, instructions: plugin.serverInstructions },
             Math.max(1, Math.ceil(discoveryTtlMs / 1000)),
           );
         } catch {}
@@ -1004,6 +1027,7 @@ function createPluginService(options = {}) {
       return normalizedTools;
     } catch (error) {
       plugin.tools = [];
+      plugin.serverInstructions = '';
       plugin.availability = 'unavailable';
       plugin.lastDiscoveryErrorCode = String(error?.code || 'MCP_DISCOVERY_FAILED');
       discoveryCache.delete(cacheKey);
@@ -1147,6 +1171,7 @@ function createPluginService(options = {}) {
       id: plugin.id,
       label: plugin.label,
       businessDescription: plugin.businessDescription || '',
+      usageInstructions: plugin.usageInstructions || '',
       type: 'http',
       url: plugin.serverUrl,
       authMode: plugin.auth?.type || 'none',
@@ -1258,7 +1283,7 @@ function createPluginService(options = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const remoteTools = await listMcpTools(plugin, {
+      const discovered = await listMcpTools(plugin, {
         authToken: authToken(plugin.auth, { mode: 'discovery' }),
         sessionScope: 'admin-test',
         signal: controller.signal,
@@ -1266,7 +1291,7 @@ function createPluginService(options = {}) {
         timeoutCode: 'MCP_DISCOVERY_TIMEOUT',
         abortedCode: 'MCP_DISCOVERY_ABORTED',
       });
-      const tools = pluginContract.normalizeMcpToolList(remoteTools);
+      const tools = pluginContract.normalizeMcpToolList(discovered.tools);
       const toolsDefaultEnabled = plugin.toolsDefaultEnabled !== false;
       return {
         connected: true,

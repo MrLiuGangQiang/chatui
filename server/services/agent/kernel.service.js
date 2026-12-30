@@ -344,9 +344,32 @@ function normalizeDescriptor(descriptor) {
   return normalized;
 }
 
+function normalizeMcpInstructions(value = []) {
+  if (!Array.isArray(value)) return [];
+  const instructions = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (!isPlainObject(item)) continue;
+    const id = String(item.id || '').trim().slice(0, 64);
+    const label = String(item.label || id).trim().slice(0, 80) || id;
+    const businessDescription = String(item.businessDescription || '').trim();
+    const text = String(item.instructions || '').trim();
+    if (!id || (!businessDescription && !text) || seen.has(id)) continue;
+    seen.add(id);
+    instructions.push({
+      id,
+      label,
+      ...(businessDescription ? { businessDescription } : {}),
+      ...(text ? { instructions: text } : {}),
+    });
+  }
+  return instructions;
+}
+
 function normalizeRoundTools(roundTools = {}) {
   let listed = null;
   let providerList = [];
+  let mcpInstructionList = [];
   if (Array.isArray(roundTools)) {
     listed = roundTools;
   } else if (isPlainObject(roundTools)) {
@@ -358,6 +381,7 @@ function normalizeRoundTools(roundTools = {}) {
     }
     listed = roundTools.functionTools;
     providerList = Array.isArray(roundTools.providerTools) ? roundTools.providerTools : [];
+    mcpInstructionList = roundTools.mcpInstructions;
   } else {
     throw kernelError('工具目录格式无效。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
   }
@@ -392,7 +416,7 @@ function normalizeRoundTools(roundTools = {}) {
       400,
     );
   }
-  return { functionTools, providerTools };
+  return { functionTools, providerTools, mcpInstructions: normalizeMcpInstructions(mcpInstructionList) };
 }
 
 function toolLimitError() {
@@ -544,6 +568,7 @@ function kernelFailureSummary(error = {}) {
     AGENT_TOOL_NOT_FOUND: 'AI 尝试了当前不可用的能力，已停止',
     AGENT_INVALID_TOOL_ARGUMENTS: 'AI 返回的工具参数无效，已停止',
     AGENT_REPEATED_TOOL_CALL: 'AI 在重复调用同一能力，已停止',
+    AGENT_FINALIZE_TOOL_CALL: 'AI 在最终回答阶段仍尝试调用工具，已停止',
   }[code];
   if (mapped) return mapped;
   return '任务失败，请稍后重试。';
@@ -1231,7 +1256,7 @@ async function runAgentKernel({
       // Never offer an action if there is no budget to execute it and return its result.
       forceFinalAnswer ||= toolCalls >= maxToolActions;
       let roundTools = forceFinalAnswer
-        ? { functionTools: [], providerTools: [] }
+        ? { functionTools: [], providerTools: [], mcpInstructions: [] }
         : normalizeRoundTools(await waitWithAbort(() => toolRuntime.listTools({ request, round }), effectiveSignal));
       throwIfStopped();
       if (roundTools.functionTools.some(tool => tool.name === AGENT_READY_TOOL_NAME)) {
@@ -1271,6 +1296,7 @@ async function runAgentKernel({
             round,
             tools: roundTools.functionTools,
             providerTools: roundTools.providerTools,
+            mcpInstructions: roundTools.mcpInstructions,
             functionOutputs,
             historyOutputs,
             signal: effectiveSignal,
@@ -1324,6 +1350,7 @@ async function runAgentKernel({
           roundTools = normalizeRoundTools({
             functionTools: roundTools.functionTools,
             providerTools: nextProviderTools,
+            mcpInstructions: roundTools.mcpInstructions,
           });
           attemptedWebSearchSignatures.add(nextSignature);
         }
@@ -1362,7 +1389,7 @@ async function runAgentKernel({
       keepPendingNarration();
       if (forceFinalAnswer) {
         if (toolCalls >= maxToolActions) throw toolLimitError();
-        throw kernelError(contract.AGENT_ERROR_MESSAGES.repeatedToolCall, 'AGENT_REPEATED_TOOL_CALL', 502);
+        throw kernelError(contract.AGENT_ERROR_MESSAGES.finalizeToolCall, 'AGENT_FINALIZE_TOOL_CALL', 502);
       }
       const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds, maxToolCalls);
       // Only a consistently declared, image-only run may finish without a model reply.

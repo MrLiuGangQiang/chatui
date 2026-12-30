@@ -8,11 +8,7 @@ const SELECT_SERVER_TOOL = contract.AGENT_TOOL_NAMES.mcpSelectServer;
 const MCP_TOOL_BATCH_SIZE = contract.AGENT_MCP_TOOLS_PER_TURN;
 const TOOL_DEFINITION_BUDGET = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_TOOL_NAME_LENGTH = 64;
-const MAX_TOOL_DESCRIPTION = 1800;
 const MAX_SELECTOR_DESCRIPTION = contract.MCP_SELECTOR_DESCRIPTION_MAX;
-const MAX_BUSINESS_TEXT = 900;
-const MAX_TOOL_BUSINESS_TEXT_COMPACT = 200;
-const MAX_TOOL_BUSINESS_TEXT = 360;
 const MCP_TOOL_TIMEOUT_MS = contract.AGENT_MCP_TIMEOUT_DEFAULT_MS;
 const MCP_TOOL_OUTPUT_BUDGET_BYTES = contract.AGENT_TOOL_OUTPUT_BUDGET;
 
@@ -37,12 +33,6 @@ function normalizeClientToken(value = '') {
   const token = stringValue(match ? match[1] || '' : raw);
   if (!token || token.length > 4096 || /\s/.test(token)) return null;
   return token;
-}
-
-function truncate(value = '', limit = 0) {
-  const text = String(value || '').trim();
-  if (!limit || text.length <= limit) return text;
-  return `${text.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
 
 function mcpToolError(message, code = 'PLUGIN_TOOL_FAILED', statusCode = 502, options = {}) {
@@ -93,43 +83,53 @@ function truncateUtf8(value = '', maxBytes = 0, suffix = '…') {
   return result.trimEnd() + suffix;
 }
 
-function representativeToolNames(server, limit = 8) {
-  return (server.tools || []).slice(0, Math.max(0, limit)).map(tool => tool.toolName);
-}
-
-function selectorServiceLines(servers = [], totalBudget = 0) {
+function selectorServiceLines(servers = [], totalBudget = 0, { activeServerId = '' } = {}) {
   const budget = Math.max(0, Math.floor(Number(totalBudget) || 0));
   const list = Array.isArray(servers) ? servers : [];
   if (!list.length) return [];
-  let representativeLimit = 8;
-  const fixedLines = () => list.map(server => {
-    const representatives = representativeToolNames(server, representativeLimit);
-    const representativeText = representatives.length ? `；代表工具：${representatives.join('、')}` : '';
-    return `- ${server.id}（${truncateUtf8(server.label, 120)}）：可选工具 ${server.tools.length} 个${representativeText}`;
-  });
-  let fixed = fixedLines();
-  const fixedBytes = () => fixed.reduce((sum, line, index) => sum + contract.utf8ByteLength(line) + (index ? 1 : 0), 0);
-  while (representativeLimit > 1 && fixedBytes() > Math.floor(budget * 0.72)) {
-    representativeLimit -= 1;
-    fixed = fixedLines();
-  }
-  if (fixedBytes() > budget) {
-    representativeLimit = 0;
-    fixed = fixedLines();
-  }
-  const fixedTotal = fixedBytes();
+  const fixed = list.map(server => `- ${server.id}（${truncateUtf8(server.label, 120)}）`);
+  const fixedTotal = fixed.reduce((sum, line, index) => sum + contract.utf8ByteLength(line) + (index ? 1 : 0), 0);
   if (fixedTotal > budget) {
     const share = Math.max(24, Math.floor(budget / list.length) - 1);
     return fixed.map(line => truncateUtf8(line, share));
   }
-  const prefix = '；业务说明：';
+  const activeId = stringValue(activeServerId);
+  // The active server's description is already in the system prompt; keep
+  // selector descriptions only for services the model may switch to.
+  const describedServers = list.filter(server => server.id !== activeId && server.businessDescriptionText);
+  const prefix = '：业务说明：';
   const prefixBytes = contract.utf8ByteLength(prefix);
-  const perServer = Math.floor(Math.max(0, budget - fixedTotal) / list.length);
+  const perServer = describedServers.length
+    ? Math.floor(Math.max(0, budget - fixedTotal) / describedServers.length)
+    : 0;
   return list.map((server, index) => {
-    if (!server.businessDescriptionText || perServer <= prefixBytes + 4) return fixed[index];
+    if (server.id === activeId || !server.businessDescriptionText || perServer <= prefixBytes + 4) return fixed[index];
     const piece = truncateUtf8(server.businessDescriptionText, perServer - prefixBytes);
     return `${fixed[index]}${prefix}${piece}`;
   });
+}
+
+function mcpInstructionForServer(server = {}) {
+  const businessDescription = stringValue(server.businessDescriptionMarkdown || server.businessDescriptionText);
+  const parts = [];
+  if (server.usageInstructions) parts.push(server.usageInstructions);
+  if (server.serverInstructions) {
+    parts.push(`MCP 服务端说明：\n${server.serverInstructions}`);
+  }
+  const instructions = parts.join('\n\n').trim();
+  if (!businessDescription && !instructions) return null;
+  return {
+    id: server.id,
+    label: server.label || server.id,
+    ...(businessDescription ? { businessDescription } : {}),
+    ...(instructions ? { instructions } : {}),
+  };
+}
+
+function mcpInstructionsForServers(servers = []) {
+  return (Array.isArray(servers) ? servers : [])
+    .map(mcpInstructionForServer)
+    .filter(Boolean);
 }
 
 function invalidBatchCursorError(server = {}) {
@@ -278,6 +278,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
   const definitions = new WeakMap();
   let directDefinitions = null;
   let cachedPage = null;
+  let currentRoundInstructions = [];
 
   function catalogRevision(servers = []) {
     const material = servers.map(server => ({
@@ -316,14 +317,9 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
     return { ok: true, offset: data.o };
   }
 
-  function toolDescriptor(entry, { includeBusinessDescription = false } = {}) {
-    const contextParts = [];
-    if (entry.businessDescriptionText) {
-      const limit = includeBusinessDescription ? MAX_TOOL_BUSINESS_TEXT : MAX_TOOL_BUSINESS_TEXT_COMPACT;
-      contextParts.push(`业务说明：${truncate(entry.businessDescriptionText, limit)}`);
-    }
-    const context = `所属 MCP：${entry.serverLabel}${contextParts.length ? `；${contextParts.join('；')}` : ''}。`;
-    const description = truncate(`${entry.description ? `${entry.description}\n` : ''}${context}`, MAX_TOOL_DESCRIPTION);
+  function toolDescriptor(entry) {
+    const context = `所属 MCP：${entry.serverLabel}（${entry.serverId}）。`;
+    const description = [entry.description, context].filter(Boolean).join('\n\n');
     const descriptor = {
       name: entry.modelName,
       title: entry.title || entry.toolName,
@@ -352,10 +348,14 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       ? `当前已加载：${activeBatch.server.id}（第 ${activeBatch.meta.start}-${activeBatch.meta.end} 个，共 ${activeBatch.server.tools.length} 个${activeBatch.nextCursor ? `；next_cursor=${activeBatch.nextCursor}` : '；已是最后一批'}）`
       : '当前尚未选择服务';
     const header = servers.length === 1
-      ? `当前 MCP 目录超过单轮工具预算，已按预算自动暴露预算内第 1 批工具。每轮最多提供 ${MCP_TOOL_BATCH_SIZE} 个 MCP 工具；当前批次已包含所需工具时请直接调用，不要重复调用本工具，仅在按 next_cursor 翻页时再次调用。${activeStatus}\n可选服务（1 个）：\n`
-      : `当前 MCP 目录超过单轮工具预算，请按用户问题、各服务的业务说明和代表工具选择最合适的服务；选定服务后再调用该服务提供的工具。每轮最多提供 ${MCP_TOOL_BATCH_SIZE} 个 MCP 工具；当前批次已包含所需工具时不要重复调用本工具，仅在切换服务或按 next_cursor 翻页时再次调用。用户明确点名系统时，优先选择同名或对应的专用服务。\n${activeStatus}\n可选服务（${servers.length} 个）：\n`;
+      ? `当前 MCP 目录超过单轮工具预算，已按预算自动暴露当前批次的工具。每轮最多提供 ${MCP_TOOL_BATCH_SIZE} 个 MCP 工具；当前批次已包含所需工具时请直接调用，不要重复调用本工具，仅在按 next_cursor 翻页时再次调用。${activeStatus}\n可选服务（1 个）：\n`
+      : activeBatch
+        ? `当前已选择 MCP 服务；当前 MCP 目录超过单轮工具预算，已加载当前批次。当前批次已包含所需工具时请直接调用，不要重复调用本工具，仅在切换服务或按 next_cursor 翻页时再次调用。每轮最多提供 ${MCP_TOOL_BATCH_SIZE} 个 MCP 工具。用户明确点名系统时，优先选择同名或对应的专用服务。\n${activeStatus}\n可选服务（${servers.length} 个）：\n`
+        : `当前 MCP 目录超过单轮工具预算，请按用户问题、各服务的业务说明选择最合适的服务；选定服务后再调用该服务提供的工具。每轮最多提供 ${MCP_TOOL_BATCH_SIZE} 个 MCP 工具；加载后当前批次已包含所需工具时请直接调用，不要重复调用本工具，仅在切换服务或按 next_cursor 翻页时再次调用。用户明确点名系统时，优先选择同名或对应的专用服务。\n${activeStatus}\n可选服务（${servers.length} 个）：\n`;
     const summaryBudget = Math.max(0, MAX_SELECTOR_DESCRIPTION - contract.utf8ByteLength(header));
-    const lines = selectorServiceLines(servers, summaryBudget);
+    const lines = selectorServiceLines(servers, summaryBudget, {
+      activeServerId: activeBatch?.server?.id || '',
+    });
     const description = truncateUtf8(`${header}${lines.join('\n')}`, MAX_SELECTOR_DESCRIPTION);
     return {
       name: SELECT_SERVER_TOOL,
@@ -392,7 +392,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
   function definitionFor(entry) {
     let definition = definitions.get(entry);
     if (!definition) {
-      const tool = Object.freeze(toolDescriptor(entry, { includeBusinessDescription: catalog.servers.length === 1 }));
+      const tool = Object.freeze(toolDescriptor(entry));
       definition = { tool, bytes: contract.responsesToolsByteLength([tool]) };
       definitions.set(entry, definition);
     }
@@ -569,11 +569,23 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       const label = stringValue(meta.label || plugin.label || plugin.connectionLabel || serverId).slice(0, 80) || serverId;
       const businessDescriptionSource = meta.businessDescriptionText || plugin.businessDescriptionText
         || richText.richTextToPlainText(meta.businessDescription || plugin.businessDescription || '');
-      const businessDescriptionText = truncate(businessDescriptionSource, MAX_BUSINESS_TEXT);
+      const businessDescriptionText = stringValue(businessDescriptionSource);
+      const businessDescriptionMarkdown = stringValue(
+        richText.richTextToMarkdown(meta.businessDescription || plugin.businessDescription || ''),
+      ) || businessDescriptionText;
+      const usageInstructions = stringValue(
+        richText.richTextToMarkdown(meta.usageInstructions || plugin.usageInstructions || '')
+        || meta.usageInstructionsText
+        || '',
+      );
+      const serverInstructions = stringValue(plugin.serverInstructions || '');
       const server = {
         id: serverId,
         label,
         businessDescriptionText,
+        businessDescriptionMarkdown,
+        usageInstructions,
+        serverInstructions,
         connectionId: stringValue(meta.connectionId || plugin.connectionId || `mcp-${serverId}`),
         tools: [],
       };
@@ -593,12 +605,11 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
           timeoutMs: selectedItem.timeoutMs ?? MCP_TOOL_TIMEOUT_MS,
           serverLabel: label,
           connectionId: server.connectionId,
-          businessDescriptionText,
           toolId: stringValue(selectedItem.toolId),
           toolName,
           modelName,
           title: stringValue(tool.title || tool.name || toolName).slice(0, 120),
-          description: stringValue(tool.description).slice(0, 1000),
+          description: stringValue(tool.description),
           inputSchema: tool.inputSchema,
           risk,
           ...(repeatPolicy ? { repeatPolicy } : {}),
@@ -633,17 +644,26 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
   }
 
   async function listTools(options = {}) {
+    currentRoundInstructions = [];
     const current = await ensureCatalog();
     if (!current.servers.length) return [];
     const reservedFunctionTools = Array.isArray(options.reservedFunctionTools) ? options.reservedFunctionTools : [];
     const reservedProviderTools = Array.isArray(options.reservedProviderTools) ? options.reservedProviderTools : [];
     reservedBytes = contract.responsesToolsByteLength(reservedFunctionTools, reservedProviderTools);
     const direct = directTools(current);
-    if (direct) return direct.slice();
+    if (direct) {
+      currentRoundInstructions = mcpInstructionsForServers(current.servers);
+      return direct.slice();
+    }
     const activeServer = current.servers.find(server => server.id === activeServerId);
     if (!activeServer) return [selectorDescriptor(current)];
     const compiled = compileBatch(current, activeServer, activeToolOffset);
+    currentRoundInstructions = mcpInstructionsForServers([activeServer]);
     return [compiled.selector, ...compiled.tools];
+  }
+
+  function mcpInstructions() {
+    return currentRoundInstructions.map(item => ({ ...item }));
   }
 
   async function execute({ name = '', args = {}, signal = null, timeoutMs } = {}) {
@@ -812,7 +832,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
     };
   }
 
-  return Object.freeze({ listTools, execute, ensureCatalog });
+  return Object.freeze({ listTools, execute, ensureCatalog, mcpInstructions });
 }
 module.exports = {
   SELECT_SERVER_TOOL,

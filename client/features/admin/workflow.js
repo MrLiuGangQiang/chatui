@@ -2,6 +2,7 @@
   'use strict';
 
   const MAX_BUSINESS_DESCRIPTION_LENGTH = 2000;
+  const MAX_USAGE_INSTRUCTIONS_LENGTH = 4000;
   const RICH_TEXT_COMMANDS = new Set([
     'bold',
     'italic',
@@ -67,24 +68,32 @@
     return String(match ? match[1] : raw).trim();
   }
 
-  function sanitizeBusinessDescription(value, sdk = richTextSdk()) {
+  function sanitizeRichField(value, maxLength, sdk = richTextSdk()) {
     const source = String(value ?? '').trim();
     if (!source) return '';
     const hasMarkup = /<\s*\/?\s*[a-zA-Z][^>]*>/.test(source);
     if (typeof sdk.sanitizeRichTextWithTextLimit === 'function') {
       const normalized = hasMarkup
         ? source
-        : sdk.normalizeMultilineText(source, MAX_BUSINESS_DESCRIPTION_LENGTH);
-      return sdk.sanitizeRichTextWithTextLimit(normalized, MAX_BUSINESS_DESCRIPTION_LENGTH);
+        : sdk.normalizeMultilineText(source, maxLength);
+      return sdk.sanitizeRichTextWithTextLimit(normalized, maxLength);
     }
     const normalized = hasMarkup
       ? source
-      : sdk.normalizeMultilineText(source, MAX_BUSINESS_DESCRIPTION_LENGTH);
-    const sanitized = sdk.sanitizeRichText(normalized, { maxLength: MAX_BUSINESS_DESCRIPTION_LENGTH });
+      : sdk.normalizeMultilineText(source, maxLength);
+    const sanitized = sdk.sanitizeRichText(normalized, { maxLength });
     const plain = sdk.richTextToPlainText(sanitized);
-    return plain.length <= MAX_BUSINESS_DESCRIPTION_LENGTH
+    return plain.length <= maxLength
       ? sanitized
-      : sdk.sanitizeRichText(plain, { maxLength: MAX_BUSINESS_DESCRIPTION_LENGTH });
+      : sdk.sanitizeRichText(plain, { maxLength });
+  }
+
+  function sanitizeBusinessDescription(value, sdk = richTextSdk()) {
+    return sanitizeRichField(value, MAX_BUSINESS_DESCRIPTION_LENGTH, sdk);
+  }
+
+  function sanitizeUsageInstructions(value, sdk = richTextSdk()) {
+    return sanitizeRichField(value, MAX_USAGE_INSTRUCTIONS_LENGTH, sdk);
   }
 
   function mergeBusinessDescriptions(scopeValue, descriptionValue, sdk = richTextSdk()) {
@@ -134,6 +143,7 @@
       id: String(row.id || ''),
       label: String(row.label || row.id || ''),
       businessDescription: mergeBusinessDescriptions(row.businessScope, row.businessDescription, sdk),
+      usageInstructions: sanitizeUsageInstructions(row.usageInstructions, sdk),
       url: String(row.url || ''),
       authMode: ['server', 'client', 'client-first', 'none'].includes(row.authMode) ? row.authMode : 'none',
       enabled: row.enabled !== false,
@@ -181,6 +191,7 @@
       id: String(item.id || ''),
       label: String(item.label || ''),
       businessDescription,
+      usageInstructions: sanitizeUsageInstructions(item.usageInstructions, richText),
       url: String(item.url || ''),
       authMode: ['server', 'client', 'client-first', 'none'].includes(item.authMode) ? item.authMode : 'none',
       enabled: item.enabled !== false,
@@ -837,6 +848,7 @@
         id: '',
         label: '',
         businessDescription: '',
+        usageInstructions: '',
         url: '',
         authMode: 'server',
         enabled: true,
@@ -883,6 +895,8 @@
       const tokenCopy = editorTokenCopy(item.authMode, item.hasToken === true);
       const businessDescriptionHtml = sanitizeBusinessDescription(item.businessDescription, richText);
       const businessDescriptionLength = richText.richTextToPlainText(businessDescriptionHtml).length;
+      const usageInstructionsHtml = sanitizeUsageInstructions(item.usageInstructions, richText);
+      const usageInstructionsLength = richText.richTextToPlainText(usageInstructionsHtml).length;
       const detailsIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>';
       const richToolbar = label => `
         <div class="admin-rich-toolbar" role="toolbar" aria-label="${label}">
@@ -934,7 +948,7 @@
                       <span>服务标识 <em class="${isEdit ? '' : 'is-required'}">${isEdit ? '不可修改' : '必填'}</em></span>
                       <small class="admin-field-hint">用于配置文件中的 mcpServers 键名</small>
                     </div>
-                    <input id="adminServerId" name="serverId" type="text" value="${escapeHtml(item.id)}" ${isEdit ? 'disabled' : ''} placeholder="例如 authinex" required />
+                    <input id="adminServerId" name="serverId" type="text" value="${escapeHtml(item.id)}" ${isEdit ? 'disabled' : ''} placeholder="例如 example-mcp" required />
                   </label>
                   <label class="admin-field">
                     <div class="admin-field-head">
@@ -997,6 +1011,23 @@
                   </div>
                 </div>
               </section>
+              <section class="admin-editor-group">
+                <div class="admin-editor-group-head">
+                  <h2 id="adminServerUsageInstructionsLabel" class="admin-editor-group-title">使用规范 <em>可选</em></h2>
+                  <div class="admin-editor-group-meta">
+                    <small class="admin-editor-group-hint">工具选定后交给 Agent；与 MCP 工具描述冲突时以此为准</small>
+                    <span id="adminUsageInstructionsCount" class="admin-char-count">${usageInstructionsLength}/${MAX_USAGE_INSTRUCTIONS_LENGTH}</span>
+                  </div>
+                </div>
+                <div class="admin-editor-routing-grid">
+                  <div class="admin-field admin-rich-field">
+                    <div class="admin-rich-editor">
+                      ${richToolbar('使用规范格式')}
+                      <div id="adminServerUsageInstructions" class="admin-rich-content" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="adminServerUsageInstructionsLabel" data-placeholder="例如：创建异步任务并返回任务编号后立即结束本轮，不要自动等待或轮询。">${usageInstructionsHtml}</div>
+                    </div>
+                  </div>
+                </div>
+              </section>
             </div>
           </form>
         </section>`;
@@ -1023,7 +1054,7 @@
               </div>
             </div>
             <div class="admin-form-body">
-              <textarea id="adminImportJson" class="admin-json-editor" rows="14" spellcheck="false" placeholder='{"mcpServers":{"authinex":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer your-token"}}}}'></textarea>
+              <textarea id="adminImportJson" class="admin-json-editor" rows="14" spellcheck="false" placeholder='{"mcpServers":{"example-mcp":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer your-token"}}}}'></textarea>
             </div>
             <div class="admin-form-actions admin-form-footer">
               <span class="admin-form-spacer"></span>
@@ -1317,6 +1348,10 @@
         form.querySelector('#adminServerBusinessDescription')?.innerHTML || '',
         richText,
       );
+      const usageInstructions = sanitizeUsageInstructions(
+        form.querySelector('#adminServerUsageInstructions')?.innerHTML || '',
+        richText,
+      );
       const url = validateHttpsUrl(form.querySelector('#adminServerUrl')?.value || '');
       const authMode = String(form.querySelector('#adminServerAuthMode')?.value || 'server');
       if (!['server', 'client', 'client-first', 'none'].includes(authMode)) throw new Error('鉴权方式无效');
@@ -1342,6 +1377,7 @@
         id,
         label,
         businessDescription,
+        usageInstructions,
         url,
         authMode,
         enabled: form.querySelector('#adminServerEnabled')?.checked !== false,
@@ -1765,6 +1801,10 @@
               richText,
             )
           : mergeBusinessDescriptions(existing?.businessScope, existing?.businessDescription, richText);
+        const hasUsageInstructions = Object.prototype.hasOwnProperty.call(config, 'usageInstructions');
+        const usageInstructions = hasUsageInstructions
+          ? sanitizeUsageInstructions(config.usageInstructions, richText)
+          : sanitizeUsageInstructions(existing?.usageInstructions, richText);
         const hasEnabled = Object.prototype.hasOwnProperty.call(config, 'enabled');
         if (hasEnabled && typeof config.enabled !== 'boolean') {
           throw new Error(`服务 ${id} 的启用设置必须是布尔值`);
@@ -1781,6 +1821,7 @@
           id,
           label: String(config.label || rawKey || id).trim().slice(0, 80) || id,
           businessDescription,
+          usageInstructions,
           url,
           authMode,
           enabled,
@@ -1945,6 +1986,14 @@
       counter.textContent = `${length}/${MAX_BUSINESS_DESCRIPTION_LENGTH}`;
     }
 
+    function updateUsageInstructionsCounter() {
+      const input = bodyView.querySelector?.('#adminServerUsageInstructions');
+      const counter = bodyView.querySelector?.('#adminUsageInstructionsCount');
+      if (!input || !counter) return;
+      const length = richText.richTextToPlainText(input.innerHTML || '').length;
+      counter.textContent = `${length}/${MAX_USAGE_INSTRUCTIONS_LENGTH}`;
+    }
+
     function applyRichTextCommand(button) {
       const command = String(button?.dataset?.richCommand || '');
       if (!RICH_TEXT_COMMANDS.has(command)) return;
@@ -1963,6 +2012,7 @@
     function handleBodyInput(event) {
       const targetId = event.target?.getAttribute?.('id');
       if (targetId === 'adminServerBusinessDescription') updateBusinessDescriptionCounter();
+      if (targetId === 'adminServerUsageInstructions') updateUsageInstructionsCounter();
       if (targetId === 'adminServerToken') syncTokenToggleState();
       if (targetId === 'adminWebSearchApiKey') syncWebSearchKeyUi({ preserveVisibility: true });
     }
@@ -1975,21 +2025,25 @@
       const html = clipboard.getData('text/html');
       const text = clipboard.getData('text/plain');
       if (!html && !text) return;
+      const usageEditor = editor.id === 'adminServerUsageInstructions';
+      const maxLength = usageEditor ? MAX_USAGE_INSTRUCTIONS_LENGTH : MAX_BUSINESS_DESCRIPTION_LENGTH;
+      const sanitize = usageEditor ? sanitizeUsageInstructions : sanitizeBusinessDescription;
+      const updateCounter = usageEditor ? updateUsageInstructionsCounter : updateBusinessDescriptionCounter;
       event.preventDefault();
       if (typeof documentRef?.execCommand !== 'function') return;
       if (html) {
-        const safe = sanitizeBusinessDescription(html, richText);
+        const safe = sanitize(html, richText);
         if (safe) {
           documentRef.execCommand('insertHTML', false, safe);
-          updateBusinessDescriptionCounter();
+          updateCounter();
           return;
         }
       }
       const plainText = typeof richText.normalizeMultilineText === 'function'
-        ? richText.normalizeMultilineText(text, MAX_BUSINESS_DESCRIPTION_LENGTH)
-        : String(text || '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_BUSINESS_DESCRIPTION_LENGTH);
+        ? richText.normalizeMultilineText(text, maxLength)
+        : String(text || '').replace(/\r\n?/g, '\n').trim().slice(0, maxLength);
       if (plainText) documentRef.execCommand('insertText', false, plainText);
-      updateBusinessDescriptionCounter();
+      updateCounter();
     }
     function handleBodyClick(event) {
       const target = event.target?.closest?.('[data-admin-action]');

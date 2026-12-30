@@ -193,6 +193,47 @@
       .trim();
   }
 
+  function richTextToMarkdown(value) {
+    let text = String(value ?? '');
+    if (!text) return '';
+    text = text.replace(/<\s*(ul|ol)\s*>([\s\S]*?)<\s*\/\s*\1\s*>/gi, (_match, tag, body) => {
+      const ordered = String(tag).toLowerCase() === 'ol';
+      let index = 0;
+      const items = [];
+      String(body).replace(/<\s*li\s*>([\s\S]*?)<\s*\/\s*li\s*>/gi, (_item, content) => {
+        index += 1;
+        const cleaned = String(content)
+          .replace(/<\s*br\s*\/?\s*>/gi, ' ')
+          .replace(/<\s*(?:strong|b)\s*>/gi, '**')
+          .replace(/<\s*\/\s*(?:strong|b)\s*>/gi, '**')
+          .replace(/<\s*(?:em|i)\s*>/gi, '*')
+          .replace(/<\s*\/\s*(?:em|i)\s*>/gi, '*')
+          .replace(/<\s*\/?\s*(?:p|div|u|s)\s*>/gi, '')
+          .replace(/<[^>]*>/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (cleaned) items.push(`${ordered ? `${index}.` : '-'} ${cleaned}`);
+      });
+      return `\n${items.join('\n')}\n`;
+    });
+    text = text
+      .replace(/<\s*br\s*\/?\s*>/gi, '\n')
+      .replace(/<\s*(?:strong|b)\s*>/gi, '**')
+      .replace(/<\s*\/\s*(?:strong|b)\s*>/gi, '**')
+      .replace(/<\s*(?:em|i)\s*>/gi, '*')
+      .replace(/<\s*\/\s*(?:em|i)\s*>/gi, '*')
+      .replace(/<\s*\/\s*(?:p|div)\s*>/gi, '\n')
+      .replace(/<\s*(?:p|div|u|s)\s*>/gi, '')
+      .replace(/<\s*\/\s*(?:u|s)\s*>/gi, '')
+      .replace(/<[^>]*>/g, '');
+    return decodeBasicEntities(text)
+      .replace(/\u00a0/g, ' ')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   function isRichTextEmpty(value) {
     return richTextToPlainText(value) === '';
   }
@@ -201,6 +242,7 @@
     sanitizeRichText,
     sanitizeRichTextWithTextLimit,
     richTextToPlainText,
+    richTextToMarkdown,
     isRichTextEmpty,
     normalizeMultilineText,
   });

@@ -48,7 +48,9 @@ function plugin(id, overrides = {}) {
     availability: overrides.availability || 'ready',
     auth: overrides.auth || { type: 'server', token: 'server-token' },
     toolsDefaultEnabled: overrides.toolsDefaultEnabled !== false,
+    businessDescription: overrides.businessDescription || '',
     businessDescriptionText: overrides.businessDescriptionText || '',
+    usageInstructions: overrides.usageInstructions || '',
     tools: overrides.tools || [],
   };
 }
@@ -90,7 +92,10 @@ function makePluginService(plugins, { callResults = {} } = {}) {
         label: item.label,
         connectionId: item.connectionId,
         connectionLabel: item.label,
+        businessDescription: item.businessDescription,
         businessDescriptionText: item.businessDescriptionText,
+        usageInstructions: item.usageInstructions,
+        usageInstructionsText: item.usageInstructions,
       }));
     },
     async callTool(toolId, args, context) {
@@ -347,11 +352,15 @@ async function testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata() {
   assert.strictEqual(descriptors[0].title, '查询工单');
   assert.strictEqual(descriptors[0].serverName, 'AuthineX 工单');
   assert.strictEqual(descriptors[0].toolName, 'query');
-  assert.ok(descriptors[0].description.includes('业务说明：查询工单、客户与售后状态，用于售后问题定位。'));
-  assert.ok(descriptors[0].description.includes('甲'.repeat(300)),
-    'single-server tools must carry a useful portion of the business description');
-  assert.ok(!descriptors[0].description.includes('甲'.repeat(360)),
-    'single-server business context must stay within 360 characters');
+  assert.strictEqual(descriptors[0].description.includes('业务说明'), false,
+    'the MCP business description must not be repeated in each tool description');
+  assert.ok(descriptors[0].description.includes('所属 MCP：AuthineX 工单（orders）。'));
+  const [instructions] = adapter.mcpInstructions();
+  assert.deepStrictEqual(instructions, {
+    id: 'orders',
+    label: 'AuthineX 工单',
+    businessDescription: '查询工单、客户与售后状态，用于售后问题定位。' + '甲'.repeat(500),
+  });
   assert.strictEqual(descriptors[0].description.includes('业务范围'), false,
     'Agent tool context must not revive the retired businessScope concept');
   assert.ok(!descriptors.some(item => item.name === SELECT_SERVER_TOOL));
@@ -362,6 +371,102 @@ async function testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata() {
   assert.strictEqual(result.display.toolName, 'query');
   assert.strictEqual(service.calls.length, 1);
   assert.strictEqual(service.calls[0].toolId, 'orders:query');
+}
+
+async function testMcpBusinessDescriptionIsRenderedAsMarkdown() {
+  const orders = plugin('orders', {
+    label: 'AuthineX',
+    businessDescription: '<p><strong>订单与工单服务</strong></p><ul><li>查询订单</li><li>创建工单</li></ul>',
+    businessDescriptionText: '订单与工单服务\n查询订单\n创建工单',
+    tools: [tool('query')],
+  });
+  const service = makePluginService([orders]);
+  const request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['orders:query'], clientTokens: {} } } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  const [instructions] = adapter.mcpInstructions();
+  assert.strictEqual(instructions.businessDescription, '**订单与工单服务**\n\n- 查询订单\n- 创建工单');
+  assert.strictEqual(descriptors[0].description.includes('订单与工单服务'), false);
+}
+
+async function testMcpToolDescriptionIsDeliveredInFullWithinDefinitionBudget() {
+  const description = `提交成功后立即返回 taskId 并结束本轮，不要自动轮询。\n${'规范'.repeat(1200)}\nEND_OF_USAGE`;
+  const businessTail = '委派后结束、不要轮询。';
+  const usageInstructions = '创建异步任务并返回任务编号后立即结束本轮，不要自动等待或轮询；仅用户明确要求查询任务编号时才调用查询工具。';
+  const work = plugin('work', {
+    businessDescriptionText: '业务说明'.repeat(100) + businessTail,
+    usageInstructions,
+    tools: [tool('start_async_work', { description })],
+  });
+  work.serverInstructions = 'MCP 服务端标准说明。';
+  const service = makePluginService([work]);
+  const request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['work:start_async_work'], clientTokens: {} } } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const [descriptor] = await adapter.listTools();
+  const [instructions] = adapter.mcpInstructions();
+  assert.strictEqual(descriptor.description.includes(usageInstructions), false,
+    'MCP usage instructions must not be repeated in every tool description');
+  assert.strictEqual(descriptor.description.includes(work.serverInstructions), false,
+    'MCP server instructions must not be repeated in every tool description');
+  assert.ok(descriptor.description.includes(description), 'the complete MCP tool description must reach the model');
+  assert.ok(descriptor.description.includes('END_OF_USAGE'));
+  assert.strictEqual(descriptor.description.includes(businessTail), false,
+    'the MCP business description must not be repeated in each tool description');
+  assert.strictEqual(instructions.businessDescription, '业务说明'.repeat(100) + businessTail,
+    'the complete server business description must reach the model once');
+  assert.strictEqual(instructions.id, 'work');
+  assert.ok(instructions.instructions.includes(usageInstructions));
+  assert.ok(instructions.instructions.includes(work.serverInstructions));
+  assert.ok(instructions.instructions.indexOf(usageInstructions) < instructions.instructions.indexOf(work.serverInstructions),
+    'admin-configured MCP usage instructions must take precedence over server instructions');
+}
+
+async function testMcpUsageInstructionsStayScopedToTheirServer() {
+  const work = plugin('work', {
+    usageInstructions: '仅该服务在返回新任务编号后结束本轮，不要自动轮询。',
+    tools: [tool('launch', { risk: 'write' })],
+  });
+  const other = plugin('other', {
+    tools: [tool('launch', { risk: 'write' })],
+  });
+  const service = makePluginService([work, other]);
+  const request = makeRequest({ capabilities: {
+    mcp: { enabled: true, allowedToolIds: ['work:launch', 'other:launch'], clientTokens: {} },
+  } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  const instructions = adapter.mcpInstructions();
+  const workDescriptor = descriptors.find(item => item.name === 'mcp__work__launch');
+  const otherDescriptor = descriptors.find(item => item.name === 'mcp__other__launch');
+  assert.deepStrictEqual(instructions.map(item => item.id), ['work']);
+  assert.ok(instructions[0].instructions.includes(work.usageInstructions));
+  assert.strictEqual(workDescriptor.description.includes(work.usageInstructions), false);
+  assert.strictEqual(otherDescriptor.description.includes(work.usageInstructions), false,
+    'one MCP server usage rule must not leak into another MCP server');
+}
+
+async function testAgentToolRuntimeCarriesMcpInstructionsOnce() {
+  const work = plugin('work', {
+    businessDescriptionText: '工单处理服务。',
+    usageInstructions: '该服务返回任务编号后立即结束本轮。',
+    tools: [tool('run', { risk: 'write' })],
+  });
+  const service = makePluginService([work]);
+  const request = makeRequest({ capabilities: { mcp: { enabled: true, allowedToolIds: ['work:run'], clientTokens: {} } } });
+  const runtime = createAgentToolRuntime({ pluginService: service, request });
+  const listed = await runtime.listTools();
+  assert.deepStrictEqual(listed.mcpInstructions, [{
+    id: 'work',
+    label: 'work',
+    businessDescription: '工单处理服务。',
+    instructions: work.usageInstructions,
+  }]);
+  const toolDescriptor = listed.functionTools.find(item => item.name === 'mcp__work__run');
+  assert.ok(toolDescriptor);
+  assert.strictEqual(toolDescriptor.description.includes(work.usageInstructions), false,
+    'tool definitions must not repeat MCP-level instructions');
+  assert.strictEqual(toolDescriptor.description.includes('工单处理服务。'), false,
+    'tool definitions must not repeat the MCP business description');
 }
 
 async function testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhenOverBudget() {
@@ -388,6 +493,16 @@ async function testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhen
   );
   assert.ok(!descriptors.some(item => item.name === SELECT_SERVER_TOOL));
   const ordersDescriptor = descriptors.find(item => item.name === 'mcp__orders__query');
+  const crmDescriptor = descriptors.find(item => item.name === 'mcp__crm__lookup');
+  assert.ok(ordersDescriptor && crmDescriptor);
+  assert.strictEqual(ordersDescriptor.description.includes('订单与工单'), false,
+    'direct MCP business descriptions must not be repeated in tool definitions');
+  assert.strictEqual(crmDescriptor.description.includes('客户资料'), false,
+    'direct MCP business descriptions must not be repeated in tool definitions');
+  const directInstructions = adapter.mcpInstructions();
+  assert.deepStrictEqual(directInstructions.map(item => item.id), ['orders', 'crm']);
+  assert.strictEqual(directInstructions[0].businessDescription, '订单与工单');
+  assert.strictEqual(directInstructions[1].businessDescription, '客户资料');
   assert.strictEqual(ordersDescriptor.serverName, 'AuthineX');
   assert.strictEqual(ordersDescriptor.toolName, 'query');
   const ordersResult = await adapter.execute({ name: 'mcp__orders__query', args: { id: '1' } });
@@ -465,9 +580,12 @@ async function testMcpSelectedServerToolsKeepGuidanceFirstAndMarkPollingTools() 
   assert.ok(search && status);
   assert.ok(search.description.startsWith(guidance), 'tool-specific guidance must appear before repeated server context');
   assert.ok(search.description.includes('所属 MCP：AuthineX'));
-  assert.ok(search.description.includes('业务说明：源码检索与版本分析。' + '乙'.repeat(150)));
-  assert.strictEqual(search.description.includes('乙'.repeat(220)), false,
-    'multi-server tool context must stay within the compact 200-character business description limit');
+  assert.strictEqual(search.description.includes('业务说明'), false,
+    'the selected MCP business description must live in the service guidance, not every tool');
+  const instructions = adapter.mcpInstructions();
+  assert.deepStrictEqual(instructions.map(item => item.id), ['orders', 'crm']);
+  assert.strictEqual(instructions[0].businessDescription, '源码检索与版本分析。' + '乙'.repeat(500));
+  assert.strictEqual(instructions[1].businessDescription, '客户资料');
   assert.strictEqual(search.description.includes('业务范围'), false);
   assert.ok(search.description.length < 1000, 'tool descriptions must stay compact');
   assert.strictEqual(search.repeatPolicy, undefined);
@@ -475,22 +593,58 @@ async function testMcpSelectedServerToolsKeepGuidanceFirstAndMarkPollingTools() 
 }
 
 async function testMcpMultipleServersReplaceActiveBatchWhenSwitching() {
-  const { adapter } = makeLargeMultiServerFixture();
+  const { adapter, orders, crm } = makeLargeMultiServerFixture();
+  orders.usageInstructions = '订单服务使用规范。';
+  orders.serverInstructions = '订单服务端说明。';
   let descriptors = await adapter.listTools();
   assert.deepStrictEqual(descriptors.map(item => item.name), [SELECT_SERVER_TOOL]);
+  assert.deepStrictEqual(adapter.mcpInstructions(), [], 'MCP instructions must wait until a server is selected');
   assert.ok(descriptors[0].description.includes('AuthineX'));
   assert.ok(descriptors[0].description.includes('订单与工单'));
   assert.ok(descriptors[0].description.includes('CRM'));
+  assert.ok(descriptors[0].description.includes('请按用户问题、各服务的业务说明选择'),
+    'the first selector round must ask the model to choose a service');
   await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'orders' } });
   descriptors = await adapter.listTools();
   assert.strictEqual(descriptors.length, 71);
   assert.ok(descriptors.some(item => item.name === 'mcp__orders__order_001'));
   assert.ok(!descriptors.some(item => item.name === 'mcp__crm__customer_001'));
+  const ordersSelector = descriptors.find(item => item.name === SELECT_SERVER_TOOL);
+  assert.ok(ordersSelector);
+  assert.strictEqual(ordersSelector.description.includes('订单与工单'), false,
+    'the active server business description must not be repeated in the selector');
+  assert.ok(ordersSelector.description.includes('客户资料'),
+    'other MCP services must keep their business descriptions for switching');
+  assert.ok(ordersSelector.description.includes('当前已选择 MCP 服务'),
+    'an active selector must not ask the model to choose a service again');
+  assert.strictEqual(ordersSelector.description.includes('请按用户问题、各服务的业务说明选择'), false,
+    'an active selector must describe switching or paging, not initial selection');
+  const ordersInstructions = adapter.mcpInstructions();
+  assert.deepStrictEqual(ordersInstructions.map(item => item.id), ['orders']);
+  assert.strictEqual(ordersInstructions[0].businessDescription, '订单与工单');
+  assert.ok(ordersInstructions[0].instructions.includes(orders.usageInstructions));
+  assert.ok(ordersInstructions[0].instructions.includes(orders.serverInstructions));
+  assert.strictEqual(descriptors.find(item => item.name === 'mcp__orders__order_001').description.includes('订单与工单'), false,
+    'the selected server business description must not be repeated in its tools');
   await adapter.execute({ name: SELECT_SERVER_TOOL, args: { server_id: 'crm' } });
   descriptors = await adapter.listTools();
   assert.strictEqual(descriptors.length, 61);
   assert.ok(descriptors.some(item => item.name === 'mcp__crm__customer_001'));
   assert.ok(!descriptors.some(item => item.name === 'mcp__orders__order_001'));
+  const crmSelector = descriptors.find(item => item.name === SELECT_SERVER_TOOL);
+  assert.ok(crmSelector);
+  assert.strictEqual(crmSelector.description.includes('客户资料'), false,
+    'the newly active server business description must not be repeated in the selector');
+  assert.ok(crmSelector.description.includes('订单与工单'),
+    'the previous server must remain selectable with its business description');
+  assert.ok(crmSelector.description.includes('当前已选择 MCP 服务'),
+    'the selector must remain in switching mode after changing services');
+  const crmInstructions = adapter.mcpInstructions();
+  assert.deepStrictEqual(crmInstructions, [{
+    id: 'crm',
+    label: 'CRM',
+    businessDescription: '客户资料',
+  }], 'switching MCPs must replace the round instructions');
   await expectReject(
     adapter.execute({ name: 'mcp__orders__order_001', args: {} }),
     error => error.code === 'PLUGIN_SERVER_SELECTION_INVALID' && error.fatal === true,
@@ -1887,6 +2041,8 @@ async function testMcpLargeSingleServerLoadsBatchesAcrossRounds() {
   assert.strictEqual(names[127], 'mcp__bulk__tool_128');
   const firstSelector = descriptors.find(item => item.name === SELECT_SERVER_TOOL);
   assert.ok(firstSelector, 'a large single MCP must expose the selector for paging');
+  assert.strictEqual(firstSelector.description.includes('大批量工具'), false,
+    'a single active MCP must not repeat its business description in the paging selector');
   assert.ok(firstSelector.inputSchema.properties.cursor, 'selector schema must accept an optional cursor');
   assert.deepStrictEqual(firstSelector.inputSchema.required, ['server_id']);
   const cursorMatch = firstSelector.description.match(/next_cursor=([A-Za-z0-9_.-]+)/);
@@ -1913,6 +2069,11 @@ async function testMcpLargeSingleServerLoadsBatchesAcrossRounds() {
   assert.strictEqual(names.length, 128);
   assert.strictEqual(names[0], 'mcp__bulk__tool_129');
   assert.strictEqual(names[127], 'mcp__bulk__tool_256');
+  const secondSelector = descriptors.find(item => item.name === SELECT_SERVER_TOOL);
+  assert.ok(secondSelector);
+  assert.ok(secondSelector.description.includes('当前批次的工具'));
+  assert.strictEqual(secondSelector.description.includes('第 1 批'), false,
+    'a paged selector must not claim to still be on the first batch');
   await adapter.execute({ name: 'mcp__bulk__tool_129', args: {} });
   assert.strictEqual(service.calls.at(-1).toolId, 'bulk:tool_129');
 
@@ -2033,8 +2194,12 @@ async function testMcpSelectorDescriptionCoversFiftyServersWithinBudget() {
   assert.ok(selector.description.length > 2000, '50-service selector must survive the old 2000-character driver cap');
   assert.ok(selector.description.includes('可选服务（50 个）'));
   assert.ok(selector.description.includes('当前 MCP 目录超过单轮工具预算'));
-  assert.ok(selector.description.includes('按用户问题、各服务的业务说明和代表工具选择最合适的服务'));
+  assert.ok(selector.description.includes('按用户问题、各服务的业务说明选择最合适的服务'));
+  assert.strictEqual(selector.description.includes('代表工具'), false,
+    'MCP selection must use the service business description, not an arbitrary first-N tool preview');
   assert.ok(selector.description.includes('选定服务后再调用该服务提供的工具'));
+  assert.ok(selector.description.includes('加载后当前批次已包含所需工具时请直接调用'),
+    'selector must not treat a pre-selection batch as already loaded');
   assert.ok(selector.description.includes('用户明确点名系统时'), 'selector must direct the model to the named system');
   assert.ok(selector.description.includes('每轮最多提供 128 个 MCP 工具'));
   assert.ok(selector.description.includes('不要重复调用本工具'), 'selector must stop repeat selection once tools are loaded');
@@ -2045,7 +2210,8 @@ async function testMcpSelectorDescriptionCoversFiftyServersWithinBudget() {
     const suffix = server.id.slice(-2);
     assert.ok(selector.description.includes(server.id), 'selector must include every server id');
     assert.ok(selector.description.includes(server.label), 'selector must include every server label');
-    assert.ok(selector.description.includes('可选工具 3 个'), 'selector must include every tool count');
+    assert.strictEqual(selector.description.includes('可选工具'), false,
+      'selector must not expose tool counts because tool volume is not service relevance');
     assert.ok(selector.description.includes('业务说明：说明' + suffix), 'selector must keep a business-description summary for every server');
   }
 }
@@ -2379,6 +2545,10 @@ module.exports = [
   testMcpExplicitWaitIsFreshOnlyAcrossTurnsAndNeverInferredForOrdinaryReads,
   testAgentKernelStopsMcpSelectorCyclesWithoutBlockingUsefulSwitches,
   testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata,
+  testMcpBusinessDescriptionIsRenderedAsMarkdown,
+  testMcpToolDescriptionIsDeliveredInFullWithinDefinitionBudget,
+  testMcpUsageInstructionsStayScopedToTheirServer,
+  testAgentToolRuntimeCarriesMcpInstructionsOnce,
   testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhenOverBudget,
   testMcpSelectedServerToolsKeepGuidanceFirstAndMarkPollingTools,
   testMcpMultipleServersReplaceActiveBatchWhenSwitching,

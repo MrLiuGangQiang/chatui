@@ -12,6 +12,7 @@ const TOOL_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const JSON_SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 const PLUGIN_ID_PATTERN = /^[a-z][a-z0-9_-]{1,63}$/;
 const MAX_BUSINESS_DESCRIPTION_LENGTH = 2000;
+const MAX_USAGE_INSTRUCTIONS_LENGTH = 4000;
 const ROUTING_METADATA_SCHEMA_VERSION = 'mcp_routing_metadata.v2';
 const LEGACY_ROUTING_METADATA_SCHEMA_VERSIONS = new Set(['mcp_routing_metadata.v1']);
 
@@ -36,6 +37,14 @@ function normalizeBusinessDescription(value) {
     ? source
     : richText.normalizeMultilineText(source, MAX_BUSINESS_DESCRIPTION_LENGTH);
   return richText.sanitizeRichTextWithTextLimit(normalized, MAX_BUSINESS_DESCRIPTION_LENGTH);
+}
+
+function normalizeUsageInstructions(value) {
+  const source = String(value ?? '');
+  const normalized = hasHtmlMarkup(source)
+    ? source
+    : richText.normalizeMultilineText(source, MAX_USAGE_INSTRUCTIONS_LENGTH);
+  return richText.sanitizeRichTextWithTextLimit(normalized, MAX_USAGE_INSTRUCTIONS_LENGTH);
 }
 
 function comparablePlainText(value) {
@@ -298,7 +307,7 @@ function normalizeMcpToolList(value = []) {
     const risk = readOnly ? 'read' : destructive ? 'destructive' : 'write';
     tools.push({
       name,
-      description: String(remote.description || remote.title || '').trim().slice(0, 1000),
+      description: String(remote.description || remote.title || '').trim(),
       risk,
       // Risk is shown as a label; the user's tool selection is the exposure boundary.
       requiresApproval: false,
@@ -344,6 +353,7 @@ function normalizeServer(key, value) {
     type: 'mcp',
     label,
     businessDescription: normalizeServerBusinessDescription(value),
+    usageInstructions: normalizeUsageInstructions(value.usageInstructions),
     enabled: value.enabled !== false,
     toolsDefaultEnabled: toolsDefaultEnabled !== false,
     serverUrl,
@@ -377,7 +387,7 @@ function normalizeCachedMcpToolList(value = []) {
     seen.add(name);
     tools.push({
       name,
-      description: String(cached.description || '').trim().slice(0, 1000),
+      description: String(cached.description || '').trim(),
       risk,
       requiresApproval: false,
       inputSchema,
@@ -446,11 +456,14 @@ function routingMetadata(plugin = {}) {
     const legacyText = plugin.businessDescriptionText ?? plugin.businessScopeText ?? '';
     businessDescription = normalizeBusinessDescription(legacyText);
   }
+  const usageInstructions = normalizeUsageInstructions(plugin.usageInstructions);
   return {
     id,
     label,
     businessDescription,
     businessDescriptionText: richText.richTextToPlainText(businessDescription),
+    usageInstructions,
+    usageInstructionsText: richText.richTextToPlainText(usageInstructions),
     connectionId: String(plugin.connectionId || `mcp-${id}`).trim().slice(0, 128) || `mcp-${id}`,
     connectionLabel: String(plugin.connectionLabel || label).trim().slice(0, 80) || label,
   };
@@ -510,6 +523,7 @@ module.exports = {
   MAX_MCP_SERVERS,
   MAX_HEADERS,
   MAX_BUSINESS_DESCRIPTION_LENGTH,
+  MAX_USAGE_INSTRUCTIONS_LENGTH,
   ROUTING_METADATA_SCHEMA_VERSION,
   TOOL_NAME_PATTERN,
   serverId,
@@ -518,6 +532,7 @@ module.exports = {
   normalizeMcpToolList,
   normalizeCachedMcpToolList,
   normalizeBusinessDescription,
+  normalizeUsageInstructions,
   mergeBusinessDescriptions,
   normalizeServerBusinessDescription,
   publicPlugin,

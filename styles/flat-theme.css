@@ -4643,6 +4643,15 @@ body{
   padding-bottom:44px!important;
   scroll-padding-bottom:44px!important;
 }
+/* History-anchor jumps to the newest question need tail scroll space. Keep that
+   space on the scroller instead of inserting a spacer between message nodes. */
+.messages.has-history-anchor-scroll-space::after{
+  content:"";
+  display:block;
+  width:100%;
+  height:var(--history-anchor-scroll-space,0px);
+  pointer-events:none;
+}
 @media (min-width:841px){
   .main{
     height:100vh!important;

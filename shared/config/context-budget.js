@@ -30,11 +30,23 @@ function normalizeContextWindowTokens(value, fallback = DEFAULT_CONTEXT_WINDOW_T
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : nextFallback;
 }
 
-function inputBudgetForContextWindow(contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS) {
+function outputBudgetForContextWindow(contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS) {
   const windowTokens = normalizeContextWindowTokens(contextWindowTokens);
-  const reserve = windowTokens <= MIN_RESERVED_OUTPUT_TOKENS * 2
-    ? Math.max(1, Math.ceil(windowTokens * 0.2))
-    : Math.max(MIN_RESERVED_OUTPUT_TOKENS, Math.min(MAX_RESERVED_OUTPUT_TOKENS, Math.ceil(windowTokens * 0.05)));
+  // Reserve a quarter of the configured window for the model's answer. The
+  // upstream default output cap is often much smaller than the model window;
+  // sending the same budget keeps long answers from being silently cut off.
+  const reserve = Math.max(MIN_RESERVED_OUTPUT_TOKENS, Math.floor(windowTokens * 0.25));
+  return Math.max(1, Math.min(windowTokens - 1, reserve));
+}
+
+function inputBudgetForContextWindow(contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, options = {}) {
+  const windowTokens = normalizeContextWindowTokens(contextWindowTokens);
+  const requestedOutput = Number(options?.outputBudgetTokens);
+  const reserve = Number.isFinite(requestedOutput) && requestedOutput > 0
+    ? Math.min(windowTokens - 1, Math.max(1, Math.floor(requestedOutput)))
+    : windowTokens <= MIN_RESERVED_OUTPUT_TOKENS * 2
+      ? Math.max(1, Math.ceil(windowTokens * 0.2))
+      : Math.max(MIN_RESERVED_OUTPUT_TOKENS, Math.min(MAX_RESERVED_OUTPUT_TOKENS, Math.ceil(windowTokens * 0.05)));
   return Math.max(1, windowTokens - reserve);
 }
 
@@ -271,6 +283,7 @@ function applyContextBudgetToOpenAiPayload(payload = {}, options = {}) {
 const api = Object.freeze({
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   normalizeContextWindowTokens,
+  outputBudgetForContextWindow,
   inputBudgetForContextWindow,
   estimateTextTokens,
   estimateMessageTokens,

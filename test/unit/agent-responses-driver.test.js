@@ -297,6 +297,34 @@ function testResponsesPayloadBuildsMultimodalInputAndTools() {
   }]);
 }
 
+async function testResponsesDriverDeclaresContextDerivedOutputBudget() {
+  const request = makeRequest();
+  const direct = buildResponsesPayload({
+    request,
+    input: buildAgentInput(request),
+    maxOutputTokens: 12345,
+  });
+  assert.strictEqual(direct.max_output_tokens, 12345,
+    'the Responses payload must carry the explicit output budget instead of relying on a gateway default');
+
+  const calls = [];
+  const session = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    contextWindowTokens: 262144,
+    upstreamFetch: mockUpstreamHandler([jsonResponse({
+      status: 'completed',
+      output: [{ type: 'output_text', text: 'ok' }],
+    })], calls),
+  }).createSession({ request });
+  try {
+    await session.runTurn();
+  } finally {
+    session.close();
+  }
+  assert.strictEqual(calls.at(-1).body.max_output_tokens, 65536,
+    'the driver must reserve a quarter of the configured context window for long answers');
+}
+
 function testResponsesPayloadPrefersDedicatedAgentModel() {
   const request = makeRequest({ model: { chat: 'chat-fallback', agent: 'qwen-plus', search: 'search-only' } });
   const payload = buildResponsesPayload({
@@ -2510,6 +2538,35 @@ async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsml
   assert.ok(!JSON.stringify(result).includes('DSML'));
 }
 
+async function testResponsesDriverRetriesWithoutUnsupportedOutputBudgetParameter() {
+  const calls = [];
+  const rejection = jsonResponse({
+    error: {
+      code: 'unsupported_parameter',
+      param: 'max_output_tokens',
+      message: 'Unsupported parameter: max_output_tokens',
+    },
+  }, 400);
+  const success = jsonResponse({
+    status: 'completed',
+    output: [{ type: 'output_text', text: 'ok' }],
+  });
+  const session = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([rejection, success], calls),
+  }).createSession({ request: makeRequest() });
+  try {
+    const result = await session.runTurn();
+    assert.strictEqual(result.text, 'ok');
+  } finally {
+    session.close();
+  }
+  assert.strictEqual(calls.length, 2,
+    'an upstream that rejects max_output_tokens must be retried without that optional budget field');
+  assert.strictEqual(calls[0].body.max_output_tokens, 65536);
+  assert.strictEqual(Object.hasOwn(calls[1].body, 'max_output_tokens'), false);
+}
+
 function testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter() {
   const inputFileError = httpErrorMessage(400, JSON.stringify({
     error: {
@@ -2998,12 +3055,14 @@ module.exports = [
   testAgentSystemPromptDefinesImageBatchesAndLimits,
   testAgentSystemPromptDefinesRecencyAndContextPriority,
   testResponsesPayloadBuildsMultimodalInputAndTools,
+  testResponsesDriverDeclaresContextDerivedOutputBudget,
   testResponsesPayloadPrefersDedicatedAgentModel,
   testResponsesPayloadSetsRequiredToolChoiceForToolPhase,
   testResponsesPayloadDisablesReasoningWithoutModelNameHeuristics,
   testResponsesDriverDropsReadyHandoffFromReplayHistory,
   testResponsesDriverMapsUnsupportedToolChoiceError,
   testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter,
+  testResponsesDriverRetriesWithoutUnsupportedOutputBudgetParameter,
   testAgentKernelWithResponsesDriverKeepsEarlyNarrationOutOfTheAnswer,
   testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
   testBuildAgentInputClosesSupersededUserRequestBeforeCurrentTask,

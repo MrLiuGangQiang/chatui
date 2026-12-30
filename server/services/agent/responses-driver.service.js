@@ -21,6 +21,7 @@ const {
   applyContextBudgetToResponsesPayload,
   estimateTextTokens,
   inputBudgetForContextWindow,
+  outputBudgetForContextWindow,
 } = require('../../../shared/config/context-budget');
 
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10 * 60 * 1000;
@@ -604,7 +605,7 @@ function buildTurnTools(tools = [], providerTools = []) {
   return result;
 }
 
-function buildResponsesPayload({ request, input, tools = [], requireToolCall = false, modelOverride = '' } = {}) {
+function buildResponsesPayload({ request, input, tools = [], requireToolCall = false, modelOverride = '', maxOutputTokens = 0 } = {}) {
   const model = stringValue(modelOverride || request?.model?.agent || request?.model?.chat);
   if (!model) throw driverError('请先选择 Agent 模型或聊天模型。', 'AGENT_MODEL_REQUIRED', 400);
   const payload = {
@@ -614,6 +615,10 @@ function buildResponsesPayload({ request, input, tools = [], requireToolCall = f
     // also accepts a complete JSON response and delivers it as one text block.
     stream: true,
   };
+  const outputTokens = Number(maxOutputTokens);
+  if (Number.isFinite(outputTokens) && outputTokens > 0) {
+    payload.max_output_tokens = Math.max(1, Math.floor(outputTokens));
+  }
   if (tools.length) {
     if (contract.utf8ByteLength(JSON.stringify(tools)) > contract.AGENT_TOOL_DEFINITION_BUDGET) {
       throw driverError(
@@ -1922,6 +1927,14 @@ function toolsRejected(info = {}) {
   return /(?:^|[^a-z])(?:tools?|functions?)(?:$|[^a-z])/.test(tokens);
 }
 
+function isUnsupportedOutputBudgetError(status = 0, raw = '') {
+  if (Number(status) !== 400) return false;
+  const text = String(raw || '');
+  if (!/\b(?:max_output_tokens|max_tokens)\b/i.test(text)) return false;
+  return /unsupported|unknown|unrecognized|invalid|not\s+allowed|extra_forbidden/i.test(text)
+    || /parameter|field/i.test(text);
+}
+
 function httpErrorMessage(status, rawText = '', { offeredWebSearch = false } = {}) {
   const parsed = safeParseJson(rawText);
   const provider = isPlainObject(parsed?.error) ? parsed.error : isPlainObject(parsed) ? parsed : {};
@@ -2577,8 +2590,13 @@ function createResponsesDriver({
   upstreamFetch = createUpstreamFetch,
   upstreamLimiter = limiter,
   errorLog = null,
+  maxOutputTokens = null,
   now = () => new Date(),
 } = {}) {
+  const configuredOutputTokens = Number(maxOutputTokens);
+  const outputBudgetTokens = Number.isFinite(configuredOutputTokens) && configuredOutputTokens > 0
+    ? Math.max(1, Math.floor(configuredOutputTokens))
+    : outputBudgetForContextWindow(contextWindowTokens);
   const targetUrl = joinResponsesUrl(baseUrl);
   const chatCompletionsTargetUrl = joinChatCompletionsUrl(baseUrl);
   const headers = {
@@ -2620,20 +2638,38 @@ function createResponsesDriver({
     onFunctionCall = () => {},
   } = {}) {
     const started = Date.now();
-    let requestHandle;
+    let requestHandle = null;
     try {
-      requestHandle = upstreamFetch(targetUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        upstreamTimeoutMs,
-        signal: turnSignal,
-        job: null,
-      });
-      const response = await requestHandle.response;
+      const open = async bodyPayload => {
+        const handle = upstreamFetch(targetUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(bodyPayload),
+          upstreamTimeoutMs,
+          signal: turnSignal,
+          job: null,
+        });
+        try {
+          const response = await handle.response;
+          if (response?.ok) return { handle, response, raw: '' };
+          const raw = await readBoundedText(response, handle.touch, MAX_ERROR_BYTES).catch(() => '');
+          return { handle, response, raw };
+        } catch (error) {
+          try { handle?.cleanup?.(); } catch {}
+          throw error;
+        }
+      };
+      let opened = await open(payload);
+      if (!opened.response?.ok && payload.max_output_tokens && isUnsupportedOutputBudgetError(opened.response?.status, opened.raw)) {
+        try { opened.handle?.cleanup?.(); } catch {}
+        const fallback = { ...payload };
+        delete fallback.max_output_tokens;
+        opened = await open(fallback);
+      }
+      requestHandle = opened.handle;
+      const response = opened.response;
       if (!response?.ok) {
-        const raw = await readBoundedText(response, requestHandle.touch, MAX_ERROR_BYTES).catch(() => '');
-        throw httpErrorMessage(Number(response?.status) || 502, raw, { offeredWebSearch });
+        throw httpErrorMessage(Number(response?.status) || 502, opened.raw, { offeredWebSearch });
       }
       const contentType = responseContentType(response);
       const accumulator = createStreamingAccumulator({
@@ -2995,6 +3031,7 @@ function createResponsesDriver({
         input: effectiveInput,
         tools: turnTools,
         requireToolCall: !finalize && requireToolCall === true,
+        maxOutputTokens: outputBudgetTokens,
       });
       const historyStart = (finalize ? 1 : 0) + baseInput.length;
       const protectedMessageIndexes = [];
@@ -3002,7 +3039,7 @@ function createResponsesDriver({
         if (index >= historyStart || protectedMessages.has(payload.input[index])) protectedMessageIndexes.push(index);
       }
       const toolTokens = estimateTextTokens(JSON.stringify(turnTools || []));
-      const inputBudgetTokens = Math.max(1, inputBudgetForContextWindow(contextWindowTokens) - toolTokens - 256);
+      const inputBudgetTokens = Math.max(1, inputBudgetForContextWindow(contextWindowTokens, { outputBudgetTokens }) - toolTokens - 256);
       payload = applyContextBudgetToResponsesPayload(payload, {
         contextWindowTokens,
         inputBudgetTokens,

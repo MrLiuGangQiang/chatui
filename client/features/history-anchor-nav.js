@@ -76,6 +76,8 @@
     let pinnedOpen = false;
 
     const clearJumpScrollSpace = () => {
+      messages?.classList?.remove?.('has-history-anchor-scroll-space');
+      messages?.style?.removeProperty?.('--history-anchor-scroll-space');
       messages?.querySelector?.('.history-anchor-scroll-spacer')?.remove?.();
     };
 
@@ -237,16 +239,14 @@
 
     const ensureJumpScrollSpace = (node, margin = 18) => {
       if (!messages || !node?.isConnected) return;
-      let spacer = messages.querySelector?.('.history-anchor-scroll-spacer');
-      if (!spacer) {
-        spacer = doc.createElement('div');
-        spacer.className = 'history-anchor-scroll-spacer';
-        spacer.setAttribute('aria-hidden', 'true');
-        messages.appendChild(spacer);
-      }
+      // Tail space is scroll-container presentation, not a message node. Keeping
+      // it off the child list prevents a later assistant reply from being inserted
+      // after an invisible spacer and leaving a large blank gap in the conversation.
       const nodeHeight = node.getBoundingClientRect?.().height || node.offsetHeight || 0;
       const needed = Math.max(0, (messages.clientHeight || 0) - nodeHeight - margin * 2);
-      spacer.style.height = `${Math.ceil(needed)}px`;
+      messages.classList?.add?.('has-history-anchor-scroll-space');
+      messages.style?.setProperty?.('--history-anchor-scroll-space', `${Math.ceil(needed)}px`);
+      messages.querySelector?.('.history-anchor-scroll-spacer')?.remove?.();
     };
 
     const isLastQuestionNode = node => {

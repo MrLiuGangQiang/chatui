@@ -853,7 +853,7 @@ async function testAgentKernelBlocksSecondBuiltinSearchWithoutExecutingOrAddingS
   });
   const request = makeAgentRequest();
   let secondOutput = null;
-  let secondRoundFinalized = false;
+  let secondRoundHadTools = false;
   const driver = {
     createSession() {
       return {
@@ -877,7 +877,7 @@ async function testAgentKernelBlocksSecondBuiltinSearchWithoutExecutingOrAddingS
               nativeTools: [],
             };
           }
-          secondRoundFinalized = finalize === true && tools.length === 0;
+          secondRoundHadTools = finalize === false && tools.length > 0;
           assert.strictEqual(functionOutputs.length, 2);
           assert.strictEqual(JSON.parse(functionOutputs[0].output).ok, true);
           secondOutput = JSON.parse(functionOutputs[1].output);
@@ -897,7 +897,7 @@ async function testAgentKernelBlocksSecondBuiltinSearchWithoutExecutingOrAddingS
   assert.strictEqual(result.status, 'done');
   assert.strictEqual(providerCalls.length, 1, 'only one built-in search may execute per task');
   assert.strictEqual(result.toolCalls, 1, 'the blocked second call must not count as an executed action');
-  assert.strictEqual(secondRoundFinalized, true);
+  assert.strictEqual(secondRoundHadTools, true, 'a blocked search must return to the model with tools available');
   assert.strictEqual(secondOutput.ok, false);
   assert.strictEqual(secondOutput.error.code, 'AGENT_WEB_SEARCH_LIMIT_REACHED');
   assert.match(secondOutput.error.message, /不要重复|不能再次搜索/);

@@ -919,6 +919,14 @@ function testWaitingTraceDisplaysPerStepDuration() {
     const document = dom.window.document;
     const rows = [...document.querySelectorAll('.intent-reasoning-step')];
     assert.strictEqual(rows.length, 4);
+    const totalDuration = document.querySelector('.intent-reasoning-total-duration');
+    assert.ok(totalDuration, 'the waiting summary must show total elapsed time');
+    assert.ok(totalDuration.closest('summary'), 'total elapsed time must live in the summary row');
+    assert.ok(totalDuration.previousElementSibling.classList.contains('intent-reasoning-progress'),
+      'total elapsed time must sit next to the step count');
+    assert.strictEqual(totalDuration.textContent, '9.5s');
+    assert.strictEqual(totalDuration.dataset.traceTotalStartedAt, '1000');
+    assert.strictEqual(totalDuration.dataset.traceTotalEndedAt, undefined);
     assert.deepStrictEqual(
       rows.map(row => row.querySelector('.intent-reasoning-step-duration')?.textContent || ''),
       ['1.2s', '1.5s', '250ms', ''],
@@ -946,6 +954,8 @@ function testWaitingTraceDisplaysPerStepDuration() {
     assert.strictEqual(rows[3].querySelector('.intent-reasoning-step-duration'), null);
 
     assert.strictEqual(formatting.updateIntentReasoningDurations(document, 12000), true);
+    assert.strictEqual(totalDuration.textContent, '11.0s',
+      'the summary total must refresh with the same live timer as step durations');
     assert.strictEqual(running.querySelector('.intent-reasoning-step-duration').textContent, '3.0s',
       'the running step duration must refresh from its startedAt timestamp');
     assert.strictEqual(prepare.querySelector('.intent-reasoning-step-duration').textContent, '1.2s',
@@ -956,12 +966,84 @@ function testWaitingTraceDisplaysPerStepDuration() {
     dom.window.close();
   }
 
+  const terminal = formatting.intentReasoningHtml({
+    status: 'ready',
+    updatedAt: 12000,
+    steps: [{ id: 'stage-complete', stage: 'compose', status: 'completed', summary: '已完成', startedAt: 1000 }],
+  }, { now: 99999 });
+  assert.match(terminal.html, />11\.0s</,
+    'terminal traces must freeze total elapsed time at the trace completion timestamp');
+  assert.ok(!terminal.html.includes('总耗时'), 'the total duration label must be omitted');
+
   const css = fs.readFileSync(path.join(root, 'styles/calm-theme.css'), 'utf8')
     .replace(/\s*:\s*/g, ':')
     .replace(/\s*\{\s*/g, '{')
     .replace(/\s*;\s*/g, ';');
   assert.match(css, /\.intent-reasoning-step-meta\{[^}]*display:grid[^}]*grid-template-columns:52px 46px[^}]*column-gap:8px/);
   assert.match(css, /\.intent-reasoning-step-duration\{[^}]*color:var\(--intent-reasoning-muted-strong\)[^}]*text-align:right/);
+  assert.match(css, /\.intent-reasoning-total-duration\{[^}]*color:var\(--intent-reasoning-muted-strong\)[^}]*font-variant-numeric:tabular-nums/);
+}
+
+function testFailedToolStepShowsKeyErrorByDefault() {
+  const diagnostic = [
+    'call_id=call_1',
+    'capability=mcp',
+    'server=PMO',
+    'tool=business_data_list',
+    'error_code=MCP_TOOL_ERROR',
+    'status=502',
+    'upstream_status=503',
+    'reason=<img src=x onerror=alert(1)> & token',
+    'round=4',
+    'attempt=1',
+  ].join('\n');
+  const trace = {
+    status: 'failed',
+    steps: [{
+      id: 'tool-call_1',
+      stage: 'execute_capability',
+      status: 'failed',
+      capability: 'mcp',
+      label: '查询业务数据',
+      serverName: 'PMO',
+      toolName: 'business_data_list',
+      summary: '能力调用失败，已交回模型处理',
+      diagnostic,
+      durationMs: 180,
+    }],
+  };
+  const dom = new JSDOM('<body><div id=host>' + formatting.intentReasoningHtml(trace).html + '</div></body>');
+  try {
+    const document = dom.window.document;
+    const host = document.querySelector('#host');
+    formatting.scrollIntentReasoningToCurrent(host);
+    const row = host.querySelector('.intent-reasoning-step');
+    assert.ok(row.classList.contains('has-error-detail'));
+    assert.strictEqual(row.querySelector('[data-step-log-toggle]'), null,
+      'failure details must not require a log hyperlink');
+    const detail = row.querySelector('[data-step-error-detail]');
+    assert.ok(detail, 'failed capability rows must render key error details by default');
+    assert.strictEqual(detail.hidden, false);
+    assert.strictEqual(detail.hasAttribute('hidden'), false);
+    assert.strictEqual(
+      detail.textContent,
+      '<img src=x onerror=alert(1)> & token（MCP_TOOL_ERROR · 上游 HTTP 503）',
+    );
+    assert.ok(detail.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!detail.innerHTML.includes('<img'));
+    assert.ok(!detail.textContent.includes('call_id='));
+    assert.ok(!detail.textContent.includes('round='));
+    assert.ok(!detail.textContent.includes('attempt='));
+  } finally {
+    dom.window.close();
+  }
+
+  const css = fs.readFileSync(path.join(root, 'styles/calm-theme.css'), 'utf8')
+    .replace(/\s*:\s*/g, ':')
+    .replace(/\s*\{\s*/g, '{')
+    .replace(/\s*;\s*/g, ';');
+  assert.match(css, /\.intent-reasoning-step-error\{[^}]*color:var\(--intent-reasoning-danger\)/,
+    'default failure details must use the danger color');
 }
 
 function testAgentWaitingPanelShowsEveryActualStep() {
@@ -991,6 +1073,7 @@ function testAgentWaitingPanelShowsEveryActualStep() {
 module.exports = [
   testPendingStatusRendersOneEscapedAtomicLine,
   testWaitingTraceDisplaysPerStepDuration,
+  testFailedToolStepShowsKeyErrorByDefault,
   testAgentWaitingPanelShowsEveryActualStep,
   testWaitingImageLimitPromptStaysInUnderstandStep,
   testWaitingTraceStartsExpandedWithAllDetailsVisible,

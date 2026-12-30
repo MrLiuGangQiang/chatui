@@ -8,6 +8,7 @@ const { fetchWithValidatedRedirects, upstreamDispatcher } = require('../proxy/up
 const pluginContract = require('../../shared/plugin-contract');
 const { AGENT_MCP_TIMEOUT_DEFAULT_MS, AGENT_MCP_TIMEOUT_MAX_MS, supportsMcpWait } = require('../../shared/agent-contract');
 const { withChatuiUserAgent } = require('../proxy/headers');
+const { diagnosticField } = require('../logging/diagnostics');
 
 const MCP_WAIT_GRACE_MS = 5000;
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 10 * 1000;
@@ -22,11 +23,72 @@ const MAX_TOOL_CALL_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DEFAULT_ROUTING_METADATA_LOCAL_TTL_MS = 5 * 60 * 1000;
 
-function pluginError(message, code = 'PLUGIN_REQUEST_FAILED', statusCode = 502) {
+function pluginError(message, code = 'PLUGIN_REQUEST_FAILED', statusCode = 502, options = {}) {
   const error = new Error(message);
   error.code = code;
   error.statusCode = statusCode;
+  const upstreamStatus = Number(options?.upstreamStatus);
+  if (Number.isFinite(upstreamStatus) && upstreamStatus > 0) error.upstreamStatus = Math.floor(upstreamStatus);
+  if (options?.upstreamCode !== undefined && options?.upstreamCode !== null && String(options.upstreamCode).trim()) {
+    error.upstreamCode = diagnosticField(options.upstreamCode, 120);
+  }
+  if (options?.upstreamMessage !== undefined && options?.upstreamMessage !== null && String(options.upstreamMessage).trim()) {
+    error.upstreamMessage = diagnosticField(options.upstreamMessage, 600);
+  }
   return error;
+}
+
+function errorText(value) {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return '';
+}
+
+function extractUpstreamErrorDetails(raw = '') {
+  const text = String(raw || '').trim();
+  if (!text) return {};
+  let parsed;
+  try { parsed = JSON.parse(text); } catch {}
+  if (isPlainObject(parsed)) {
+    const source = isPlainObject(parsed.error) ? parsed.error : parsed;
+    const code = errorText(source?.code) || errorText(parsed?.code);
+    const message = errorText(source?.message)
+      || errorText(parsed?.message)
+      || errorText(parsed?.detail)
+      || errorText(parsed?.error);
+    return {
+      ...(code ? { upstreamCode: diagnosticField(code, 120) } : {}),
+      ...(message ? { upstreamMessage: diagnosticField(message, 600) } : {}),
+    };
+  }
+  if (!/^\s*</.test(text)) {
+    const message = diagnosticField(text, 600);
+    if (message) return { upstreamMessage: message };
+  }
+  return {};
+}
+
+function jsonRpcErrorDetails(error) {
+  if (typeof error === 'string' || typeof error === 'number') {
+    const message = diagnosticField(error, 600);
+    return message ? { upstreamMessage: message } : {};
+  }
+  if (!isPlainObject(error)) return {};
+  const code = errorText(error.code);
+  const message = errorText(error.message) || errorText(error.data?.message);
+  return {
+    ...(code ? { upstreamCode: diagnosticField(code, 120) } : {}),
+    ...(message ? { upstreamMessage: diagnosticField(message, 600) } : {}),
+  };
+}
+
+function mcpErrorResultMessage(result = {}) {
+  if (!isPlainObject(result) || !Array.isArray(result.content)) return '';
+  const text = result.content
+    .filter(item => isPlainObject(item) && item.type === 'text' && typeof item.text === 'string')
+    .map(item => item.text)
+    .join('\n');
+  return diagnosticField(text, 600);
 }
 
 function emptyInternalConfig() {
@@ -795,17 +857,25 @@ function createPluginService(options = {}) {
   async function readRpcResult(response, plugin, method, requestId, sessionKey) {
     if (!response?.ok) {
       const raw = await readBoundedText(response).catch(() => '');
+      const upstreamDetails = extractUpstreamErrorDetails(raw);
       if (response.status === 401 || response.status === 403) {
         mcpSessions.delete(sessionKey);
         const message = response.status === 403
           ? `MCP 插件 ${plugin.label} 无权访问，请确认 Token 和账号权限后重试`
           : `MCP 插件 ${plugin.label} 鉴权失败，请确认 Token 有效后重试`;
-        throw pluginError(message, 'MCP_AUTH_FAILED', response.status);
+        throw pluginError(message, 'MCP_AUTH_FAILED', response.status, {
+          upstreamStatus: response.status,
+          ...upstreamDetails,
+        });
       }
       throw pluginError(
         `MCP 插件 ${plugin.label} 返回 ${response.status}${raw ? '（响应无效）' : ''}`,
         'MCP_HTTP_ERROR',
         response.status >= 500 ? 502 : 400,
+        {
+          upstreamStatus: response.status,
+          ...upstreamDetails,
+        },
       );
     }
     const responseLimit = method === 'tools/call' ? MAX_TOOL_CALL_RESPONSE_BYTES : MAX_RESULT_BYTES;
@@ -820,6 +890,7 @@ function createPluginService(options = {}) {
         `MCP 插件 ${plugin.label} 调用失败`,
         method === 'tools/call' ? 'MCP_TOOL_ERROR' : 'MCP_RESPONSE_INVALID',
         502,
+        jsonRpcErrorDetails(message.error),
       );
     }
     if (!Object.prototype.hasOwnProperty.call(message, 'result') || !isPlainObject(message.result)) {
@@ -1159,7 +1230,12 @@ function createPluginService(options = {}) {
       }
       const result = await mcpRpc(selected.plugin, 'tools/call', { name: selected.tool.name, arguments: params }, session);
       if (!isPlainObject(result)) throw pluginError('MCP 工具返回结果无效', 'MCP_RESPONSE_INVALID', 502);
-      if (result.isError === true) throw pluginError(`MCP 插件 ${selected.plugin.label} 工具执行失败`, 'MCP_TOOL_ERROR', 502);
+      if (result.isError === true) {
+        const upstreamMessage = mcpErrorResultMessage(result);
+        throw pluginError(`MCP 插件 ${selected.plugin.label} 工具执行失败`, 'MCP_TOOL_ERROR', 502, {
+          ...(upstreamMessage ? { upstreamMessage } : {}),
+        });
+      }
       return { pluginId: selected.plugin.id, toolName: selected.tool.name, content: mcpToolResult(result) };
     }, { timeoutMs: callMs, signal: context.signal });
   }

@@ -22,6 +22,7 @@
   const MAX_QUOTE_CHARS = 2000;
   const MAX_ATTACHMENT_NOTE_CHARS = 400;
   const MAX_ATTACHMENT_NOTES = 12;
+  const MAX_TRACE_DIAGNOSTIC_CHARS = Math.max(1, Number(contract.AGENT_MAX_TRACE_DIAGNOSTIC) || 2048);
   const MIN_HISTORY_REFERENCE_CHARS = 160;
   const MAX_HISTORY_CHARS = 160000;
   const MAX_HISTORY_SUMMARY_CHARS = 4800;
@@ -153,6 +154,9 @@
       const status = ['running', 'completed', 'failed'].includes(step.status) ? step.status : 'completed';
       const startedAt = normalizeTraceTiming(step.startedAt);
       const durationMs = status === 'running' ? null : normalizeTraceTiming(step.durationMs);
+      const diagnostic = status === 'failed' && typeof step.diagnostic === 'string'
+        ? step.diagnostic.trim().slice(0, MAX_TRACE_DIAGNOSTIC_CHARS)
+        : '';
       return {
         id: text(step.id) || `step-${index + 1}`,
         stage: text(step.stage),
@@ -168,6 +172,7 @@
         ...(step.toolName ? { toolName: text(step.toolName) } : {}),
         ...(step.decision ? { decision: text(step.decision) } : {}),
         ...(Array.isArray(step.evidence) && step.evidence.length ? { evidence: step.evidence.map(text).filter(Boolean) } : {}),
+        ...(diagnostic ? { diagnostic } : {}),
         ...(typeof step.liveText === 'string' && step.liveText ? { liveText: step.liveText } : {}),
         ...(typeof step.liveReasoning === 'string' && step.liveReasoning ? { liveReasoning: step.liveReasoning } : {}),
         ...(Number(step.liveSourceCount) > 0 ? { liveSourceCount: Math.floor(Number(step.liveSourceCount)) } : {}),
@@ -328,6 +333,7 @@
       step.serverName || '',
       step.toolName || '',
       step.summary || '',
+      step.diagnostic || '',
       Number(step.requestedTotal) || 0,
       Number(step.taskLimit) || 0,
     ];
@@ -2074,7 +2080,6 @@
       const trace = context?.lastTrace;
       if (!trace || trace.status !== 'running') return false;
       return (Array.isArray(trace.steps) ? trace.steps : []).some(step => {
-        if (step?.status !== 'running') return false;
         const startedAt = Number(step?.startedAt);
         return Number.isFinite(startedAt) && startedAt >= 0;
       });

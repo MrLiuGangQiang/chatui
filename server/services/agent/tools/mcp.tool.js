@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const contract = require('../../../../shared/agent-contract');
 const richText = require('../../../../shared/rich-text');
+const { diagnosticField } = require('../../../logging/diagnostics');
 
 const SELECT_SERVER_TOOL = contract.AGENT_TOOL_NAMES.mcpSelectServer;
 const MCP_TOOL_BATCH_SIZE = contract.AGENT_MCP_TOOLS_PER_TURN;
@@ -45,7 +46,27 @@ function mcpToolError(message, code = 'PLUGIN_TOOL_FAILED', statusCode = 502, op
   if (options.toolMessage) error.toolMessage = String(options.toolMessage);
   if (options.toolTraceSummary) error.toolTraceSummary = String(options.toolTraceSummary);
   if (options.cause) error.cause = options.cause;
+  const upstreamStatus = Number(options.upstreamStatus);
+  if (Number.isFinite(upstreamStatus) && upstreamStatus > 0) error.upstreamStatus = Math.floor(upstreamStatus);
+  if (options.upstreamCode !== undefined && options.upstreamCode !== null && String(options.upstreamCode).trim()) {
+    error.upstreamCode = diagnosticField(options.upstreamCode, 120);
+  }
+  if (options.upstreamMessage !== undefined && options.upstreamMessage !== null && String(options.upstreamMessage).trim()) {
+    error.upstreamMessage = diagnosticField(options.upstreamMessage, 600);
+  }
+  if (options.diagnostic !== undefined && options.diagnostic !== null && String(options.diagnostic).trim()) {
+    error.diagnostic = diagnosticField(options.diagnostic, 600);
+  }
   return error;
+}
+
+function mcpToolFeedback(message, upstreamMessage = '', { code = '' } = {}) {
+  const detail = diagnosticField(upstreamMessage, 420);
+  if (!detail) return message;
+  const instruction = ['MCP_TOOL_ERROR', 'PLUGIN_ARGUMENT_INVALID'].includes(String(code))
+    ? '请按错误提示修正参数或调整方案，不要重复相同调用。'
+    : '请根据错误提示调整参数或方案；若无法修正，请向用户说明，不要重复相同调用。';
+  return `MCP 工具返回错误：${detail}。${instruction}`;
 }
 
 function safeSegment(value = '') {
@@ -149,16 +170,29 @@ function invalidBatchCursorError(server = {}) {
 function mcpFailureFrom(error, serverLabel = '') {
   const code = String(error?.code || 'PLUGIN_TOOL_FAILED');
   const label = stringValue(serverLabel) || 'MCP 服务';
+  const upstreamStatus = Number(error?.upstreamStatus);
+  const upstreamCode = diagnosticField(error?.upstreamCode || '', 120);
+  const upstreamMessage = diagnosticField(
+    error?.upstreamMessage || error?.diagnostic || error?.message || '',
+    600,
+  );
+  const failureDetails = {
+    ...(Number.isFinite(upstreamStatus) && upstreamStatus > 0 ? { upstreamStatus: Math.floor(upstreamStatus) } : {}),
+    ...(upstreamCode ? { upstreamCode } : {}),
+    ...(upstreamMessage ? { upstreamMessage } : {}),
+  };
   if (error?.name === 'AbortError' || error?.cancelled === true) return error;
   if (error?.fatal === true) return error;
   if (code === 'PLUGIN_CLIENT_TOKEN_INVALID') {
     return mcpToolError('MCP 用户 Token 格式无效，请在插件面板重新设置后重试。', code, 400, {
+      ...failureDetails,
       fatal: true,
       userMessage: 'MCP 用户 Token 格式无效，请在插件面板重新设置后重试。',
     });
   }
   if (code === 'MCP_RESPONSE_INVALID' || code === 'AGENT_TOOL_RESULT_INVALID') {
     return mcpToolError('MCP 服务返回了无效结果。', code, 502, {
+      ...failureDetails,
       fatal: true,
       userMessage: 'MCP 服务返回了无效结果，请重试或检查服务配置。',
     });
@@ -166,6 +200,7 @@ function mcpFailureFrom(error, serverLabel = '') {
   if (code.startsWith('MCP_DISCOVERY_')
     || ['PLUGINS_UNAVAILABLE', 'PLUGIN_CONFIG_INVALID', 'MCP_CONFIG_INVALID', 'MCP_TOOL_SCHEMA_INVALID', 'PLUGIN_STORAGE_INVALID', 'PLUGIN_TOKEN_STORAGE_INVALID'].includes(code)) {
     return mcpToolError('MCP 能力配置或工具目录当前不可用。', code, 502, {
+      ...failureDetails,
       fatal: true,
       userMessage: 'MCP 工具当前不可用，请检查插件配置或重新加载后重试。',
     });
@@ -176,6 +211,7 @@ function mcpFailureFrom(error, serverLabel = '') {
       'PLUGIN_CLIENT_TOKEN_REQUIRED',
       401,
       {
+        ...failureDetails,
         fatal: true,
         userMessage: `请先在插件面板为「${label}」设置用户 Token，再重试。`,
       },
@@ -187,6 +223,7 @@ function mcpFailureFrom(error, serverLabel = '') {
       ? `MCP 插件「${label}」无权访问，请确认 Token 和账号权限后重试。`
       : `MCP 插件「${label}」鉴权失败，请确认 Token 有效后重试。`;
     return mcpToolError(userMessage, 'PLUGIN_AUTH_FAILED', statusCode, {
+      ...failureDetails,
       fatal: true,
       userMessage,
     });
@@ -197,6 +234,7 @@ function mcpFailureFrom(error, serverLabel = '') {
       'PLUGIN_TOOL_NOT_FOUND',
       400,
       {
+        ...failureDetails,
         fatal: true,
         userMessage: `MCP 插件「${label}」当前没有该工具，请重新加载或检查服务配置后重试。`,
       },
@@ -208,14 +246,16 @@ function mcpFailureFrom(error, serverLabel = '') {
       code,
       400,
       {
+        ...failureDetails,
         fatal: false,
-        toolMessage: '工具参数不符合要求，请根据工具说明调整后重试。',
+        toolMessage: mcpToolFeedback('工具参数不符合要求，请根据工具说明调整后重试。', failureDetails.upstreamMessage, { code }),
         toolTraceSummary: '工具参数不符合要求，已交回模型处理',
       },
     );
   }
   if (code === 'PLUGIN_TIMEOUT') {
     return mcpToolError('能力调用超时。', code, 504, {
+      ...failureDetails,
       fatal: false,
       toolMessage: '本次等待超时，无法确认执行结果。不要重复提交任务，请说明尚未确认的状态。',
       toolTraceSummary: '等待超时，尚未确认结果',
@@ -227,17 +267,24 @@ function mcpFailureFrom(error, serverLabel = '') {
       code,
       502,
       {
+        ...failureDetails,
         fatal: false,
-        toolMessage: '能力调用暂时失败，请根据现有信息继续处理或向用户说明。',
+        toolMessage: mcpToolFeedback(
+          '能力调用暂时失败，请根据现有信息继续处理或向用户说明。',
+          failureDetails.upstreamMessage,
+          { code },
+        ),
         toolTraceSummary: '能力调用失败，已交回模型处理',
       },
     );
-  }  if (code === 'PLUGIN_RESULT_TOO_LARGE') {
+  }
+  if (code === 'PLUGIN_RESULT_TOO_LARGE') {
     return mcpToolError(
       'MCP 工具返回内容超过安全上限。',
       code,
       502,
       {
+        ...failureDetails,
         fatal: false,
         toolMessage: 'MCP 返回内容超过安全上限，请缩小查询范围后重试。',
         toolTraceSummary: '工具返回内容过大，已交回模型处理',
@@ -249,8 +296,13 @@ function mcpFailureFrom(error, serverLabel = '') {
     code,
     502,
     {
+      ...failureDetails,
       fatal: false,
-      toolMessage: '能力调用失败，请根据现有信息继续处理或向用户说明。',
+      toolMessage: mcpToolFeedback(
+        '能力调用失败，请根据现有信息继续处理或向用户说明。',
+        failureDetails.upstreamMessage,
+        { code },
+      ),
       toolTraceSummary: '能力调用失败，已交回模型处理',
     },
   );

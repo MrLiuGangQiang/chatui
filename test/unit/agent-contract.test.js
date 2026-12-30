@@ -519,10 +519,45 @@ function testAgentTraceDoesNotCapActualSteps() {
   assert.strictEqual(upserted.steps.length, 300, 'updating an existing step must preserve the full trace');
 }
 
+function testAgentContractPreservesBoundedToolFailureDiagnostic() {
+  const diagnostic = `call_id=call_1\nreason=${'x'.repeat(contract.AGENT_MAX_TRACE_DIAGNOSTIC + 20)}`;
+  const failed = contract.normalizeTraceStep({
+    id: 'tool-call_1',
+    stage: 'execute_capability',
+    status: 'failed',
+    summary: '能力调用失败',
+    diagnostic,
+  });
+  assert.strictEqual(failed.diagnostic.length, contract.AGENT_MAX_TRACE_DIAGNOSTIC);
+  assert.ok(failed.diagnostic.startsWith('call_id=call_1\nreason='));
+
+  const completed = contract.normalizeTraceStep({
+    ...failed,
+    status: 'completed',
+    summary: '已完成',
+  });
+  assert.strictEqual(Object.hasOwn(completed, 'diagnostic'), false,
+    'only failed steps may carry a failure diagnostic');
+
+  const trace = contract.upsertAgentTraceStep(
+    { schema_version: 'agent_trace.v1', status: 'running', title: '处理中', steps: [] },
+    { id: 'tool-call_1', stage: 'execute_capability', status: 'failed', summary: '能力调用失败', diagnostic: 'first' },
+  );
+  const updated = contract.upsertAgentTraceStep(trace, {
+    id: 'tool-call_1',
+    stage: 'execute_capability',
+    status: 'completed',
+    summary: '已完成',
+  });
+  assert.strictEqual(Object.hasOwn(updated.steps[0], 'diagnostic'), false,
+    'a completed step must not retain a stale failure log');
+}
+
 module.exports = [
   testAgentContractPreservesImageTraceCounts,
   testAgentContractPreservesTraceStepTiming,
   testAgentTraceDoesNotCapActualSteps,
+  testAgentContractPreservesBoundedToolFailureDiagnostic,
   testAgentContractRequiresExplicitModeResourcesAndReasoning,
   testAgentContractSupportsBackendDefaultMcpSelection,
   testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp,

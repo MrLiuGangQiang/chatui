@@ -73,7 +73,7 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_TOOL_RESULT_INVALID: 'AI 调用的工具没有返回有效结果，请重试；如果反复失败，请切换模型。',
   AGENT_TOOL_LIMIT_EXCEEDED: '能力调用次数过多，已停止。请缩小问题范围后重试。',
   AGENT_REPEATED_TOOL_CALL: contract.AGENT_ERROR_MESSAGES.repeatedToolCall,
-  AGENT_FINALIZE_TOOL_CALL: contract.AGENT_ERROR_MESSAGES.finalizeToolCall,
+  AGENT_TOOL_NO_PROGRESS: contract.AGENT_ERROR_MESSAGES.noProgress,
   AGENT_RUN_TIMEOUT: '任务运行时间过长，已停止。请缩小问题范围后重试。',
   AGENT_RESOURCE_INVALID: '当前引用的图片或文件不可用，请重新上传或重新生成后重试。',
   AGENT_IMAGE_RESOURCE_INVALID: '当前引用的图片不可用，请重新上传或重新生成后重试。',
@@ -541,6 +541,41 @@ async function runAgentJob(job, {
         providerCapabilities,
         onArtifactsReady: stagedArtifacts => registerPendingArtifacts(job, stagedArtifacts, notifyJob, imageDeliveryTimeoutMs),
       });
+      const recordToolDiagnostic = details => {
+        if (!details || !details.diagnostic) return;
+        try {
+          const diagnosticError = new Error(`job_id=${job.id}\n${details.diagnostic}`);
+          diagnosticError.name = 'AgentToolDiagnostic';
+          diagnosticError.code = String(details.errorCode || 'AGENT_TOOL_FAILED');
+          diagnosticError.statusCode = Number(details.statusCode) || 502;
+          errorLog?.log?.(diagnosticError, {
+            source: 'agent-tool',
+            stage: details.stage || details.toolName || '',
+            traceId: job.parentTraceId || '',
+          });
+        } catch {}
+        if (!requestTrace?.enabled || typeof requestTrace.record !== 'function') return;
+        try {
+          requestTrace.record({
+            event: 'agent.tool.failed',
+            trace_id: job.parentTraceId || '',
+            job_id: job.id,
+            ...(details.callId ? { call_id: details.callId } : {}),
+            ...(details.capability ? { capability: details.capability } : {}),
+            ...(details.serverName ? { server_name: details.serverName } : {}),
+            ...(details.toolName ? { tool_name: details.toolName } : {}),
+            ...(details.errorCode ? { error_code: details.errorCode } : {}),
+            ...(details.statusCode ? { status_code: details.statusCode } : {}),
+            ...(details.upstreamStatus ? { upstream_status: details.upstreamStatus } : {}),
+            ...(details.upstreamCode ? { upstream_code: details.upstreamCode } : {}),
+            ...(details.reason ? { reason: details.reason } : {}),
+            ...(details.attempt ? { attempt: details.attempt } : {}),
+            ...(details.round ? { round: details.round } : {}),
+            ...(Number.isFinite(Number(details.durationMs)) ? { duration_ms: Number(details.durationMs) } : {}),
+            diagnostic: details.diagnostic,
+          });
+        } catch {}
+      };
       return runKernel({
         request,
         driver,
@@ -555,11 +590,17 @@ async function runAgentJob(job, {
         onImageToolTrace: requestTrace?.enabled ? details => requestTrace.record({
           event: 'agent.image.tool', trace_id: job.parentTraceId, ...details,
         }) : null,
+        onToolDiagnostic: recordToolDiagnostic,
         onRoundTools: requestTrace?.enabled ? details => requestTrace.record({
           event: 'agent.tools.offered',
           trace_id: job.parentTraceId,
           job_id: job.id,
           round: details.round,
+          finalize: details.finalize === true,
+          finalize_reason: details.finalizeReason || '',
+          stalled_rounds: Number(details.stalledRounds) || 0,
+          tool_calls: Number(details.toolCalls) || 0,
+          max_tool_actions: Number(details.maxToolActions) || 0,
           model: details.request?.model || {},
           mode: details.request?.mode || '',
           capabilities: {
@@ -568,6 +609,18 @@ async function runAgentJob(job, {
           },
           tools: details.functionTools.map(item => item.name).filter(Boolean),
           provider_tools: details.providerTools.map(item => item.type).filter(Boolean),
+        }) : null,
+        onRoundFinished: requestTrace?.enabled ? details => requestTrace.record({
+          event: 'agent.round.finished',
+          trace_id: job.parentTraceId,
+          job_id: job.id,
+          round: details.round,
+          executed_tool_calls: Number(details.executed) || 0,
+          skipped_tool_calls: Number(details.skipped) || 0,
+          stalled_rounds: Number(details.stalledRounds) || 0,
+          tool_calls: Number(details.toolCalls) || 0,
+          max_tool_actions: Number(details.maxToolActions) || 0,
+          finalize_reason: details.finalizeReason || '',
         }) : null,
         onTrace: trace => {
           const normalized = contract.normalizeTrace(trace);

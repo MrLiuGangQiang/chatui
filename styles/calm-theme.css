@@ -577,6 +577,15 @@ body,
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.intent-reasoning-total-duration {
+  flex: 0 0 auto;
+  color: var(--intent-reasoning-muted-strong);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .intent-reasoning-trace > summary::after,
 .intent-waiting-surface > summary::after {
   content: '';
@@ -781,6 +790,7 @@ body,
 .intent-reasoning-step.has-live:last-child::before {
   bottom: calc(100% - var(--intent-reasoning-marker-center));
 }
+
 .intent-reasoning-marker {
   position: relative;
   z-index: 2;
@@ -870,6 +880,9 @@ body,
 .intent-reasoning-step.has-live .intent-reasoning-step-content {
   row-gap: 6px;
 }
+.intent-reasoning-step.has-error-detail .intent-reasoning-step-content {
+  row-gap: 3px;
+}
 .intent-reasoning-step-live {
   grid-column: 1 / -1;
   display: grid;
@@ -953,6 +966,7 @@ body,
   justify-self: end;
   min-width: 0;
 }
+
 .intent-reasoning-step-duration {
   justify-self: end;
   display: block;
@@ -964,6 +978,17 @@ body,
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.intent-reasoning-step-error {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 1px 0 2px;
+  color: var(--intent-reasoning-danger);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .intent-reasoning-step-title {
   min-width: 0;
@@ -1110,7 +1135,11 @@ html[data-skin] .pending-feedback {
     padding: 3px 8px;
     font-size: 10.5px;
   }
-  .intent-reasoning-progress {
+  .intent-reasoning-step-error {
+    font-size: 10.5px;
+  }
+  .intent-reasoning-progress,
+  .intent-reasoning-total-duration {
     font-size: 11px;
   }
 }
@@ -1127,6 +1156,12 @@ html[data-skin] .pending-feedback {
   }
   .intent-reasoning-step-status,
   .intent-reasoning-step-duration {
+    font-size: 10px;
+  }
+  .intent-reasoning-total-duration {
+    font-size: 10.5px;
+  }
+  .intent-reasoning-step-error {
     font-size: 10px;
   }
 }

@@ -494,7 +494,7 @@ function testPublicAgentErrorMapsProtocolFailuresToPlainCopy() {
     ['PLUGIN_SERVER_SELECTION_INVALID', '模型选择了不可用的 MCP 服务，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
     ['PLUGIN_TOOL_NOT_AUTHORIZED', '模型请求了不可用的 MCP 工具，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],
     ['AGENT_REPEATED_TOOL_CALL', '模型重复调用同一个工具，已停止执行。', contract.AGENT_ERROR_MESSAGES.repeatedToolCall],
-    ['AGENT_FINALIZE_TOOL_CALL', '模型在最终回答阶段仍尝试调用工具。', contract.AGENT_ERROR_MESSAGES.finalizeToolCall],
+    ['AGENT_TOOL_NO_PROGRESS', 'AI stalled without executing tools.', contract.AGENT_ERROR_MESSAGES.noProgress],
     ['CONTEXT_REQUIRED_CONTENT_TOO_LARGE', '模型上下文溢出', '本轮上下文超出模型窗口，已停止发送。请缩短问题、减少附件或减少历史上下文后重试。'],
   ];
   for (const [code, rawMessage, expected] of cases) {
@@ -1239,6 +1239,97 @@ async function testRunAgentJobPassesContextWindowToResponsesDriver() {
   assert.strictEqual(job.status, 'done');
 }
 
+async function testRunAgentJobLogsToolFailureDiagnostic() {
+  const job = createAgentJob('agentjob-tool-log0001', {
+    request: makeRequest(),
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-test',
+    extraHeaders: {},
+  });
+  const errorLogs = [];
+  const traceEvents = [];
+  const diagnostic = 'call_id=call_pmo\nserver=PMO\ntool=business_data_list\nerror_code=MCP_HTTP_ERROR\nupstream_status=503\nreason=database unavailable';
+  await runAgentJob(job, {
+    errorLog: {
+      log(error, context) {
+        errorLogs.push({ error, context });
+      },
+    },
+    requestTrace: {
+      enabled: true,
+      record(event) {
+        traceEvents.push(event);
+      },
+    },
+    createDriver: () => ({
+      createSession() {
+        return { async runTurn() {}, close() {} };
+      },
+    }),
+    createRuntime: () => ({
+      listTools: () => ({ functionTools: [], providerTools: [] }),
+      async execute() { throw new Error('unused'); },
+    }),
+    runKernel: async ({ onToolDiagnostic }) => {
+      onToolDiagnostic({
+        callId: 'call_pmo',
+        capability: 'mcp',
+        serverName: 'PMO',
+        toolName: 'business_data_list',
+        stage: 'execute_capability',
+        errorCode: 'MCP_HTTP_ERROR',
+        statusCode: 502,
+        upstreamStatus: 503,
+        upstreamCode: 'E_PMO',
+        reason: 'database unavailable',
+        diagnostic,
+        attempt: 1,
+        round: 2,
+        durationMs: 180,
+      });
+      return {
+        status: 'done',
+        text: '已说明失败原因。',
+        reasoning: '',
+        trace: {
+          schema_version: 'agent_trace.v1',
+          status: 'ready',
+          title: '已完成处理',
+          steps: [{
+            id: 'tool-call_pmo',
+            stage: 'execute_capability',
+            status: 'failed',
+            capability: 'mcp',
+            label: '查询业务数据',
+            serverName: 'PMO',
+            toolName: 'business_data_list',
+            summary: '能力调用失败，已交回模型处理',
+            diagnostic,
+            durationMs: 180,
+          }],
+          updatedAt: Date.now(),
+        },
+        rounds: 2,
+        toolCalls: 1,
+      };
+    },
+  });
+
+  assert.strictEqual(job.status, 'done');
+  assert.strictEqual(errorLogs.length, 1);
+  assert.strictEqual(errorLogs[0].context.source, 'agent-tool');
+  assert.strictEqual(errorLogs[0].context.stage, 'execute_capability');
+  assert.match(errorLogs[0].error.message, new RegExp(`job_id=${job.id}`));
+  assert.ok(errorLogs[0].error.message.includes(diagnostic));
+  assert.strictEqual(errorLogs[0].error.code, 'MCP_HTTP_ERROR');
+  assert.strictEqual(traceEvents.length, 1);
+  assert.strictEqual(traceEvents[0].event, 'agent.tool.failed');
+  assert.strictEqual(traceEvents[0].job_id, job.id);
+  assert.strictEqual(traceEvents[0].call_id, 'call_pmo');
+  assert.strictEqual(traceEvents[0].upstream_status, 503);
+  assert.strictEqual(traceEvents[0].diagnostic, diagnostic);
+}
+
 async function testRunAgentJobWiresGlobalWebSearchCapabilityWithServerSearchConfig() {
   const request = makeRequest({
     model: { chat: 'chat-main' },
@@ -1599,6 +1690,7 @@ module.exports = [
   testRunAgentJobDropsPartialArtifactsOnFailure,
   testRunAgentJobReleasesLiveArtifactsOnDeliveryOrTimeout,
   testRunAgentJobPassesContextWindowToResponsesDriver,
+  testRunAgentJobLogsToolFailureDiagnostic,
   testRunAgentJobWiresGlobalWebSearchCapabilityWithServerSearchConfig,
   testRunAgentJobPublishesLiveSearchTraceBeforeKernelCompletion,
 ];

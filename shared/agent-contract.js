@@ -54,6 +54,7 @@
   ]);
   const AGENT_MAX_MESSAGES = 512;
   const AGENT_MAX_EVENT_TEXT = 240;
+  const AGENT_MAX_TRACE_DIAGNOSTIC = 2048;
   const AGENT_MAX_TRACE_PROGRESS_TEXT = 16 * 1024;
   const AGENT_MAX_TRACE_STREAM_TEXT = 64 * 1024;
   // The Responses driver bounds each upstream response to 8 MiB. The event
@@ -119,7 +120,7 @@
     unavailableCapability: 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。',
     invalidOutput: 'AI 返回的内容无法理解，请重试；如果反复失败，请切换模型。',
     repeatedToolCall: 'AI 在重复调用同一能力，已停止继续尝试。请缩小问题范围或补充更明确的定位信息后重试。',
-    finalizeToolCall: 'AI 在最终回答阶段仍尝试调用工具，已停止；请重试。',
+    noProgress: 'AI 连续多轮未执行有效操作，已停止。请缩小问题范围或补充更明确的定位信息后重试。',
   });
 
   function isPlainObject(value) {
@@ -734,6 +735,9 @@
     const evidence = Array.isArray(step.evidence)
       ? step.evidence.map(item => stringValue(item, 120)).filter(Boolean).slice(0, 8)
       : [];
+    const diagnostic = status === 'failed' && typeof step.diagnostic === 'string'
+      ? stringValue(step.diagnostic, AGENT_MAX_TRACE_DIAGNOSTIC)
+      : '';
     const liveText = typeof step.liveText === 'string' ? clipTraceStreamText(step.liveText) : '';
     const liveReasoning = typeof step.liveReasoning === 'string' ? clipTraceStreamText(step.liveReasoning) : '';
     const rawLiveSourceCount = Number(step.liveSourceCount);
@@ -755,6 +759,7 @@
       ...(toolName ? { toolName } : {}),
       ...(decision ? { decision } : {}),
       ...(evidence.length ? { evidence } : {}),
+      ...(diagnostic ? { diagnostic } : {}),
       ...(liveText ? { liveText } : {}),
       ...(liveReasoning ? { liveReasoning } : {}),
       ...(liveSourceCount ? { liveSourceCount } : {}),
@@ -789,6 +794,8 @@
     if (index >= 0) {
       const merged = { ...list[index], ...normalized };
       if (normalized.status === 'running') delete merged.durationMs;
+      if (normalized.diagnostic) merged.diagnostic = normalized.diagnostic;
+      else delete merged.diagnostic;
       list[index] = merged;
     } else {
       list.push(normalized);
@@ -847,6 +854,7 @@
     AGENT_EDITABLE_IMAGE_MIMES,
     AGENT_MAX_MESSAGES,
     AGENT_MAX_EVENT_TEXT,
+    AGENT_MAX_TRACE_DIAGNOSTIC,
     AGENT_MAX_TRACE_PROGRESS_TEXT,
     AGENT_MAX_TRACE_STREAM_TEXT,
     AGENT_MAX_MODEL_RESPONSE_BYTES,

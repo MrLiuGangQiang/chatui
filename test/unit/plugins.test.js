@@ -2754,6 +2754,93 @@ async function testMcpResponseRejectsJsonRpcErrorsMissingResultAndEmptyContent()
   );
 }
 
+async function testMcpToolCallPreservesSafeUpstreamFailureDiagnostic() {
+  const createDiagnosticService = toolCallResponse => createPluginService({
+    initialConfig: {
+      mcpServers: {
+        authinex: { type: 'http', url: 'https://mcp.example.com/authinex', authMode: 'none' },
+      },
+    },
+    assertUrl: async () => true,
+    discoveryTtlMs: 0,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.method === 'initialize') {
+        return jsonResponse(
+          { jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } },
+          { 'Mcp-Session-Id': 'session-diagnostic' },
+        );
+      }
+      if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+      if (body.method === 'tools/list') {
+        return jsonResponse({ jsonrpc: '2.0', id: body.id, result: { tools: DISCOVERED_TOOLS } });
+      }
+      if (body.method === 'tools/call') return toolCallResponse(body);
+      return new Response('', { status: 202 });
+    },
+  });
+
+  const httpService = createDiagnosticService(() => new Response(JSON.stringify({
+    error: {
+      code: 'E_PMO',
+      message: 'database unavailable Bearer abcdefghijklmnop api_key=secret-value',
+    },
+  }), { status: 503, headers: { 'Content-Type': 'application/json' } }));
+  await httpService.ensureTools();
+  await assert.rejects(
+    () => httpService.callTool('authinex:search_kb', { query: 'x' }),
+    error => {
+      assert.strictEqual(error.code, 'MCP_HTTP_ERROR');
+      assert.strictEqual(error.statusCode, 502);
+      assert.strictEqual(error.upstreamStatus, 503);
+      assert.strictEqual(error.upstreamCode, 'E_PMO');
+      assert.match(error.upstreamMessage, /database unavailable/);
+      assert.match(error.upstreamMessage, /\[redacted\]/);
+      assert.ok(!error.upstreamMessage.includes('abcdefghijklmnop'));
+      assert.ok(!error.upstreamMessage.includes('secret-value'));
+      return true;
+    },
+  );
+
+  const rpcService = createDiagnosticService(body => jsonResponse({
+    jsonrpc: '2.0',
+    id: body.id,
+    error: { code: -32001, message: 'query failed token=top-secret' },
+  }));
+  await rpcService.ensureTools();
+  await assert.rejects(
+    () => rpcService.callTool('authinex:search_kb', { query: 'x' }),
+    error => {
+      assert.strictEqual(error.code, 'MCP_TOOL_ERROR');
+      assert.strictEqual(error.upstreamCode, '-32001');
+      assert.match(error.upstreamMessage, /query failed/);
+      assert.match(error.upstreamMessage, /\[redacted\]/);
+      assert.ok(!error.upstreamMessage.includes('top-secret'));
+      return true;
+    },
+  );
+
+  const toolErrorService = createDiagnosticService(body => jsonResponse({
+    jsonrpc: '2.0',
+    id: body.id,
+    result: {
+      isError: true,
+      content: [{ type: 'text', text: 'permission denied token=top-secret' }],
+    },
+  }));
+  await toolErrorService.ensureTools();
+  await assert.rejects(
+    () => toolErrorService.callTool('authinex:search_kb', { query: 'x' }),
+    error => {
+      assert.strictEqual(error.code, 'MCP_TOOL_ERROR');
+      assert.match(error.upstreamMessage, /permission denied/);
+      assert.match(error.upstreamMessage, /\[redacted\]/);
+      assert.ok(!error.upstreamMessage.includes('top-secret'));
+      return true;
+    },
+  );
+}
+
 async function testMcpAcceptsStreamableHttpSseResponses() {
   const calls = [];
   const fetchImpl = async (_url, init) => {
@@ -3533,6 +3620,7 @@ module.exports = [
   testMcpDiscoveryFollowsNextCursorWithoutTruncatingTools,
   testMcpDiscoveryStopsOnRepeatedNextCursor,
   testMcpResponseRejectsJsonRpcErrorsMissingResultAndEmptyContent,
+  testMcpToolCallPreservesSafeUpstreamFailureDiagnostic,
   testMcpAcceptsStreamableHttpSseResponses,
   testMcpStreamableHttpResolvesSseResponseBeforeStreamClose,
   testPluginPreferencesScaleWithMcpLimitAndKeepAllSelectedTools,

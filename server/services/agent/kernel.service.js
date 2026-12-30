@@ -1,16 +1,18 @@
 'use strict';
 
 const contract = require('../../../shared/agent-contract');
+const { diagnosticField, redactDiagnosticText } = require('../../logging/diagnostics');
 
 const MAX_TOOL_OUTPUT_BYTES = contract.AGENT_TOOL_OUTPUT_BUDGET;
 const MAX_TOOL_RESULT_CONTEXT_BYTES = contract.AGENT_TOOL_RESULT_CONTEXT_BUDGET;
 const MAX_TOOL_DEFINITION_BYTES = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_IDENTICAL_TOOL_CALLS = 2;
-const MAX_UNCHANGED_TOOL_RESULTS = 2;
+const MAX_STALLED_ROUNDS = 3;
 const MAX_PARALLEL_READ_TOOL_CALLS = 4;
 const MAX_WEB_SEARCH_CANDIDATES = Math.max(1, Object.keys(contract.AGENT_WEB_SEARCH_METHOD_TOOLS || {}).length);
 const MAX_WEB_SEARCH_CALLS = Math.max(1, Math.floor(Number(contract.AGENT_WEB_SEARCH_MAX_CALLS) || 1));
 const MAX_TOOL_LIVE_TEXT = Math.max(1, Number(contract.AGENT_MAX_TRACE_STREAM_TEXT) || 64 * 1024);
+const MAX_TOOL_DIAGNOSTIC_CHARS = Math.max(1, Number(contract.AGENT_MAX_TRACE_DIAGNOSTIC) || 2048);
 const { AGENT_READY_TOOL_NAME } = contract;
 
 function isPlainObject(value) {
@@ -236,6 +238,49 @@ function safeToolFailure(error) {
     || '工具调用失败，请根据现有信息继续处理或向用户说明。',
   ).trim().slice(0, 600);
   return normalizeToolOutput({ ok: false, error: { code, message } });
+}
+
+function toolFailureDiagnostic(item, error, { attempt = 0, round = 0 } = {}) {
+  const descriptor = item?.descriptor || {};
+  const errorCode = diagnosticField(error?.code || error?.cause?.code || 'TOOL_EXECUTION_FAILED', 96)
+    || 'TOOL_EXECUTION_FAILED';
+  const causeCode = diagnosticField(error?.cause?.code || '', 96);
+  const statusCode = Number(error?.statusCode) || 0;
+  const upstreamStatus = Number(error?.upstreamStatus) || 0;
+  const upstreamCode = diagnosticField(error?.upstreamCode || '', 120);
+  const reason = diagnosticField(
+    error?.diagnostic || error?.upstreamMessage || error?.cause?.message || error?.message || '能力调用失败',
+    600,
+  ) || '能力调用失败';
+  const callId = diagnosticField(item?.callId || '', 128);
+  const capability = diagnosticField(descriptor.capability || 'unknown', 64) || 'unknown';
+  const serverName = diagnosticField(descriptor.serverName || '', 120);
+  const toolName = diagnosticField(descriptor.toolName || item?.name || '', 120);
+  const lines = [
+    ...(callId ? [`call_id=${callId}`] : []),
+    `capability=${capability}`,
+    ...(serverName ? [`server=${serverName}`] : []),
+    ...(toolName ? [`tool=${toolName}`] : []),
+    `error_code=${errorCode}`,
+    ...(causeCode && causeCode !== errorCode ? [`cause_code=${causeCode}`] : []),
+    ...(statusCode > 0 ? [`status=${Math.floor(statusCode)}`] : []),
+    ...(upstreamStatus > 0 ? [`upstream_status=${Math.floor(upstreamStatus)}`] : []),
+    ...(upstreamCode ? [`upstream_code=${upstreamCode}`] : []),
+    `reason=${reason}`,
+    ...(Number(round) > 0 ? [`round=${Math.floor(Number(round))}`] : []),
+    ...(Number(attempt) > 0 ? [`attempt=${Math.floor(Number(attempt))}`] : []),
+  ];
+  return {
+    text: redactDiagnosticText(lines.join('\n'), {
+      maxLength: MAX_TOOL_DIAGNOSTIC_CHARS,
+      multiline: true,
+    }),
+    errorCode,
+    statusCode: statusCode > 0 ? Math.floor(statusCode) : 0,
+    upstreamStatus: upstreamStatus > 0 ? Math.floor(upstreamStatus) : 0,
+    upstreamCode,
+    reason,
+  };
 }
 
 function compressedToolResultMarker(entry = {}) {
@@ -568,7 +613,7 @@ function kernelFailureSummary(error = {}) {
     AGENT_TOOL_NOT_FOUND: 'AI 尝试了当前不可用的能力，已停止',
     AGENT_INVALID_TOOL_ARGUMENTS: 'AI 返回的工具参数无效，已停止',
     AGENT_REPEATED_TOOL_CALL: 'AI 在重复调用同一能力，已停止',
-    AGENT_FINALIZE_TOOL_CALL: 'AI 在最终回答阶段仍尝试调用工具，已停止',
+    AGENT_TOOL_NO_PROGRESS: 'AI 连续多轮未执行有效操作，已停止',
   }[code];
   if (mapped) return mapped;
   return '任务失败，请稍后重试。';
@@ -615,7 +660,9 @@ async function runAgentKernel({
   onEvent = () => {},
   onTrace = () => {},
   onImageToolTrace = null,
+  onToolDiagnostic = null,
   onRoundTools = null,
+  onRoundFinished = null,
   limits = {},
   now = () => Date.now(),
 } = {}) {
@@ -695,7 +742,8 @@ async function runAgentKernel({
   let hasToolActivity = false;
   let imageOnlyTarget = 0;
   let lastToolFinishedAt = null;
-  let forceFinalAnswer = false;
+  let finalizeReason = '';
+  let stalledRounds = 0;
   let roundEmittedText = '';
   let roundPendingText = '';
   let roundToolsOffered = false;
@@ -896,7 +944,10 @@ async function runAgentKernel({
       ...(taskLimit !== null ? { taskLimit } : {}),
     };
   };
-  const reportTool = (item, status, summary, display = {}, errorCode = '', { trace: traceUser = true } = {}) => {
+  const reportTool = (item, status, summary, display = {}, errorCode = '', {
+    trace: traceUser = true,
+    diagnostic = '',
+  } = {}) => {
     const { descriptor, stepId, callId } = item;
     if (display && typeof display === 'object' && Object.keys(display).length) {
       item.traceDisplay = { ...(item.traceDisplay || {}), ...display };
@@ -938,7 +989,10 @@ async function runAgentKernel({
         });
       } catch {}
     }
-    if (!traceUser) return;
+    if (!traceUser) return null;
+    const safeDiagnostic = status === 'failed'
+      ? redactDiagnosticText(diagnostic, { maxLength: MAX_TOOL_DIAGNOSTIC_CHARS, multiline: true })
+      : '';
     const fields = {
       status,
       label,
@@ -950,6 +1004,7 @@ async function runAgentKernel({
       ...(requestedTotal ? { requestedTotal } : {}),
       ...(generatedCount !== null ? { generatedCount } : {}),
       ...(taskLimit ? { taskLimit } : {}),
+      ...(safeDiagnostic ? { diagnostic: safeDiagnostic } : {}),
     };
     const tracedStep = upsertStep({ id: stepId, stage: descriptor.stage, ...fields });
     if (status !== 'running' && tracedStep) {
@@ -962,6 +1017,29 @@ async function runAgentKernel({
     publishTrace();
     const type = status === 'running' ? 'tool_started' : status === 'completed' ? 'tool_finished' : 'tool_failed';
     emit({ type, callId, ...fields });
+    return tracedStep;
+  };
+  const notifyToolDiagnostic = (item, failure, { attempt = 0, round = 0, tracedStep = null } = {}) => {
+    if (!failure?.text || typeof onToolDiagnostic !== 'function') return;
+    const durationMs = Number(tracedStep?.durationMs);
+    try {
+      onToolDiagnostic({
+        callId: String(item?.callId || ''),
+        capability: String(item?.descriptor?.capability || ''),
+        serverName: String(item?.descriptor?.serverName || ''),
+        toolName: String(item?.descriptor?.toolName || item?.name || ''),
+        stage: String(item?.descriptor?.stage || ''),
+        errorCode: String(failure.errorCode || ''),
+        statusCode: Number(failure.statusCode) || 0,
+        upstreamStatus: Number(failure.upstreamStatus) || 0,
+        upstreamCode: String(failure.upstreamCode || ''),
+        reason: String(failure.reason || ''),
+        diagnostic: failure.text,
+        attempt: Math.max(0, Math.floor(Number(attempt) || 0)),
+        round: Math.max(0, Math.floor(Number(round) || 0)),
+        durationMs: Number.isFinite(durationMs) ? Math.max(0, Math.floor(durationMs)) : null,
+      });
+    } catch {}
   };
   const executeToolCall = async (item, round) => {
     const remainingRunMs = runDeadlineAt - Date.now();
@@ -1055,60 +1133,68 @@ async function runAgentKernel({
       if (execution?.failed === true) {
         attempt.failures += 1;
         attempt.content = '';
-        reportTool(item, 'failed', normalized.display?.summary || '能力调用未完成', normalized.display || {});
+        const summary = normalized.display?.summary || '能力调用未完成';
+        const failure = toolFailureDiagnostic(item, {
+          code: 'AGENT_TOOL_FAILED',
+          message: summary,
+        }, { attempt: attempt.failures, round });
+        const tracedStep = reportTool(item, 'failed', summary, normalized.display || {}, 'AGENT_TOOL_FAILED', {
+          diagnostic: failure.text,
+        });
+        notifyToolDiagnostic(item, failure, { attempt: attempt.failures, round, tracedStep });
         return {
-          kind: 'failure', output: normalized.content, canContinue: attempt.failures < MAX_IDENTICAL_TOOL_CALLS,
+          kind: 'failure',
+          output: normalized.content,
           ...(isBuiltinImageTool(item.descriptor) ? { artifacts: normalized.artifacts } : {}),
         };
       }
       attempt.failures = 0;
-      attempt.unchangedCount = attempt.content === normalized.content ? attempt.unchangedCount + 1 : 1;
       attempt.content = normalized.content;
-      let outputContent = normalized.content;
-      const canContinueThis = !(item.freshRead && attempt.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS);
-      if (!canContinueThis) {
-        outputContent = appendToolGuidance(
-          outputContent,
-          '该任务连续返回相同结果，请不要继续轮询，基于已有结果说明当前状态。',
-          item.descriptor.outputBudgetBytes,
-        );
-      }
       reportTool(item, 'completed', '', normalized.display || {});
       return {
         kind: 'success',
-        output: outputContent,
+        output: normalized.content,
         artifacts: normalized.artifacts,
-        canContinue: canContinueThis,
       };
     } catch (error) {
       if (isAbortLike(error, effectiveSignal)) {
         return { kind: 'aborted', error };
       }
       if (isFatalToolError(error)) {
-        reportTool(item, 'failed', '能力调用失败');
+        const failure = toolFailureDiagnostic(item, error, {
+          attempt: Math.max(1, attempt.failures + 1),
+          round,
+        });
+        const tracedStep = reportTool(item, 'failed', '能力调用失败', {}, error?.code, {
+          diagnostic: failure.text,
+        });
+        notifyToolDiagnostic(item, failure, {
+          attempt: Math.max(1, attempt.failures + 1),
+          round,
+          tracedStep,
+        });
         return { kind: 'fatal', error };
       }
       attempt.timedOut = error?.code === 'AGENT_TOOL_TIMEOUT' || error?.code === 'PLUGIN_TIMEOUT';
       attempt.failures += 1;
-      const canContinueThis = !attempt.timedOut && attempt.failures < MAX_IDENTICAL_TOOL_CALLS;
       attempt.content = '';
-      attempt.unchangedCount = 0;
       const internalImageArgumentRejection = isBuiltinImageTool(item.descriptor)
         && error?.code === 'AGENT_INVALID_TOOL_ARGUMENTS'
         && error?.fatal === false;
-      reportTool(
+      const failure = toolFailureDiagnostic(item, error, { attempt: attempt.failures, round });
+      const tracedStep = reportTool(
         item,
         'failed',
         error?.toolTraceSummary || '能力调用失败，已交回模型处理',
         {},
         error?.code,
-        { trace: !internalImageArgumentRejection },
+        { trace: !internalImageArgumentRejection, diagnostic: failure.text },
       );
+      notifyToolDiagnostic(item, failure, { attempt: attempt.failures, round, tracedStep });
       if (internalImageArgumentRejection) removeTraceStep(item.stepId);
       return {
         kind: 'failure',
         output: safeToolFailure(error),
-        canContinue: canContinueThis,
         timedOut: attempt.timedOut,
       };
     }
@@ -1153,7 +1239,16 @@ async function runAgentKernel({
     if (step.status === status) return;
     step.status = status;
     const summary = status === 'completed' ? '联网搜索完成' : status === 'failed' ? '联网搜索失败' : '正在联网搜索';
-    reportTool(step, status, summary);
+    const nativeError = nativeTool?.error && typeof nativeTool.error === 'object'
+      ? nativeTool.error
+      : { code: 'AGENT_WEB_SEARCH_FAILED', message: String(nativeTool?.error || '联网搜索失败') };
+    const failure = status === 'failed'
+      ? toolFailureDiagnostic(step, nativeError, { attempt: 1, round: modelRounds })
+      : null;
+    const tracedStep = reportTool(step, status, summary, {}, status === 'failed' ? 'AGENT_WEB_SEARCH_FAILED' : '', {
+      ...(failure ? { diagnostic: failure.text } : {}),
+    });
+    if (failure) notifyToolDiagnostic(step, failure, { attempt: 1, round: modelRounds, tracedStep });
   };
 
   const finishReply = (result, { imageOnly = false } = {}) => {
@@ -1247,15 +1342,16 @@ async function runAgentKernel({
     publishTrace();
     emit({ type: 'stage', ...understanding });
 
-    // No fixed model-round cap: tool budgets, wall-clock timeout, and
-    // no-progress checks terminate the run.
+    // No fixed model-round cap: explicit tool budgets, wall-clock timeout,
+    // and a guard for consecutive zero-execution rounds terminate the run.
     for (let round = 1; ; round += 1) {
       throwIfStopped();
       modelRounds = round;
-      const actionsBeforeTurn = toolCalls;
+      const actionsBeforeRound = toolCalls;
       // Never offer an action if there is no budget to execute it and return its result.
-      forceFinalAnswer ||= toolCalls >= maxToolActions;
-      let roundTools = forceFinalAnswer
+      if (!finalizeReason && toolCalls >= maxToolActions) finalizeReason = 'tool_action_limit';
+      const finalizeOnly = Boolean(finalizeReason);
+      let roundTools = finalizeOnly
         ? { functionTools: [], providerTools: [], mcpInstructions: [] }
         : normalizeRoundTools(await waitWithAbort(() => toolRuntime.listTools({ request, round }), effectiveSignal));
       throwIfStopped();
@@ -1266,6 +1362,11 @@ async function runAgentKernel({
         onRoundTools?.({
           round,
           request,
+          finalize: finalizeOnly,
+          finalizeReason,
+          stalledRounds,
+          toolCalls,
+          maxToolActions,
           functionTools: roundTools.functionTools.map(tool => ({ name: tool.name, type: tool.type })),
           providerTools: roundTools.providerTools.map(tool => ({ type: tool.type })),
         });
@@ -1300,7 +1401,7 @@ async function runAgentKernel({
             functionOutputs,
             historyOutputs,
             signal: effectiveSignal,
-            finalize: forceFinalAnswer,
+            finalize: finalizeOnly,
             allowEmptyText: artifacts.length > 0,
           }), effectiveSignal);
           throwIfStopped();
@@ -1323,7 +1424,7 @@ async function runAgentKernel({
             || error?.webSearchCandidateFailed === true;
           const canTryNextWebSearch = retryableSearchFailure
             && webSearchOfferedThisRound
-            && !forceFinalAnswer
+            && !finalizeOnly
             && webSearchAttempt + 1 < MAX_WEB_SEARCH_CANDIDATES
             && !roundEmittedText
             && !roundPendingText
@@ -1387,10 +1488,7 @@ async function runAgentKernel({
       }
       // Some drivers only report calls in the completed response.
       keepPendingNarration();
-      if (forceFinalAnswer) {
-        if (toolCalls >= maxToolActions) throw toolLimitError();
-        throw kernelError(contract.AGENT_ERROR_MESSAGES.finalizeToolCall, 'AGENT_FINALIZE_TOOL_CALL', 502);
-      }
+      if (finalizeOnly) throw toolLimitError();
       const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds, maxToolCalls);
       // Only a consistently declared, image-only run may finish without a model reply.
       const batchTarget = imageOnlyBatchTarget(preparedCalls);
@@ -1405,7 +1503,7 @@ async function runAgentKernel({
       if (!readOnlyBatch && preparedCalls.length > maxToolActions - toolCalls) throw toolLimitError();
       hasToolActivity = true;
       let stopBatch = false;
-      let canContinue = toolCalls > actionsBeforeTurn;
+      let skippedThisRound = 0;
       const parallelReadBatch = readOnlyBatch
         && preparedCalls.length > 1
         && preparedCalls.length <= maxToolActions - toolCalls
@@ -1442,7 +1540,6 @@ async function runAgentKernel({
             }
             if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
             if (outcome.output !== undefined) queueToolResult(item, outcome.output);
-            if (outcome.canContinue) canContinue = true;
           }
           if (fatal) throw createAgentKernelErrorFromTool(fatal.outcome.error, fatal.item.descriptor);
         }
@@ -1451,12 +1548,14 @@ async function runAgentKernel({
         for (const item of preparedCalls) {
           throwIfStopped();
           const skipCall = output => {
+            skippedThisRound += 1;
             queueToolResult(item, output);
             stopBatch = !readOnlyBatch;
           };
           if (stopBatch || (prerequisiteFailed && !item.readOnly)) {
-            // Suppress side effects from the stale plan. A recoverable failure
-            // still permits a new decision; timeouts and loops remain terminal.
+            // Suppress side effects from the stale plan. The model receives the
+            // skipped call's failure and can choose a corrected action next turn.
+            skippedThisRound += 1;
             queueToolResult(item, orchestratorToolFailure(
               'AGENT_TOOL_LOOP_STOPPED', '前序调用未成功，本次操作未执行。',
             ));
@@ -1486,8 +1585,6 @@ async function runAgentKernel({
               '相同工具与参数的结果已经返回，请直接使用已有结果，不要再次调用相同工具。',
               item.descriptor.outputBudgetBytes,
             ));
-            if (item.selector && !previous.reused) canContinue = true;
-            previous.reused = true;
             continue;
           }
           if (previous?.timedOut) {
@@ -1495,15 +1592,11 @@ async function runAgentKernel({
             continue;
           }
           if (previous?.failures >= MAX_IDENTICAL_TOOL_CALLS) {
-            skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '相同工具调用已多次失败，请基于已有信息回答或说明缺少的条件。'));
-            continue;
-          }
-          if (item.freshRead && previous?.unchangedCount >= MAX_UNCHANGED_TOOL_RESULTS) {
-            skipCall(orchestratorToolFailure('AGENT_TOOL_NO_PROGRESS', '该任务连续返回相同结果，请基于已有信息回答或说明缺少的条件。'));
+            skipCall(orchestratorToolFailure('AGENT_TOOL_LOOP_STOPPED', '相同工具调用已多次失败，请按错误提示调整参数或方案；不要重复相同调用，必要时直接说明缺少的条件。'));
             continue;
           }
           // Account for cache hits first. Each omitted read still needs a matching
-          // output so the final turn can consume the evidence already collected.
+          // output so the next turn can consume the evidence already collected.
           if (toolCalls >= maxToolActions) {
             if (!readOnlyBatch) throw toolLimitError();
             skipCall(orchestratorToolFailure('AGENT_TOOL_LIMIT_EXCEEDED', '已达到调用上限，本次查询未执行。请基于已返回的结果回答，并说明未查询的部分。'));
@@ -1543,7 +1636,6 @@ async function runAgentKernel({
           }
           if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
           if (outcome.output !== undefined) queueToolResult(item, outcome.output);
-          if (outcome.canContinue) canContinue = true;
           if (outcome.kind === 'failure') prerequisiteFailed = true;
           if (imageOnlyTarget && (outcome.kind !== 'success' || outcome.artifacts?.length !== imageBatchCount(item.args))) {
             imageOnlyTarget = 0;
@@ -1552,11 +1644,36 @@ async function runAgentKernel({
         }
       }
 
+      const executedThisRound = toolCalls - actionsBeforeRound;
+      const nextStalledRounds = executedThisRound > 0 ? 0 : stalledRounds + 1;
+      try {
+        onRoundFinished?.({
+          round,
+          request,
+          executed: executedThisRound,
+          skipped: skippedThisRound,
+          stalledRounds: nextStalledRounds,
+          toolCalls,
+          maxToolActions,
+          finalizeReason,
+        });
+      } catch {}
       if (!stopBatch && imageOnlyTarget > 0 && artifacts.length === imageOnlyTarget) {
         throwIfStopped();
         return finishReply(result, { imageOnly: true });
       }
-      forceFinalAnswer = stopBatch || !canContinue;
+      if (executedThisRound > 0) {
+        stalledRounds = 0;
+      } else {
+        stalledRounds = nextStalledRounds;
+        if (stalledRounds >= MAX_STALLED_ROUNDS) {
+          throw kernelError(
+            contract.AGENT_ERROR_MESSAGES.noProgress,
+            'AGENT_TOOL_NO_PROGRESS',
+            502,
+          );
+        }
+      }
     }
 
   } catch (error) {
@@ -1599,7 +1716,7 @@ module.exports = {
   MAX_TOOL_RESULT_CONTEXT_BYTES,
   MAX_TOOL_DEFINITION_BYTES,
   MAX_IDENTICAL_TOOL_CALLS,
-  MAX_UNCHANGED_TOOL_RESULTS,
+  MAX_STALLED_ROUNDS,
   kernelError,
   abortError,
   isAbortLike,

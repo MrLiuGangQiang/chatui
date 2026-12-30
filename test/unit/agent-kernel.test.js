@@ -8,7 +8,7 @@ const {
   normalizeExecutionResult,
   unwrapNestedToolArguments,
   projectToolResultContext,
-  MAX_UNCHANGED_TOOL_RESULTS,
+  MAX_STALLED_ROUNDS,
 } = require('../../server/services/agent/kernel.service');
 
 function makeRequest(overrides = {}) {
@@ -101,7 +101,7 @@ async function testAgentKernelReportsOfferedToolsForRequestTrace() {
   const request = makeRequest({ model: { chat: 'deepseek-pro', image: 'gpt-image-flash' } });
   const result = await runAgentKernel({
     request,
-    driver: fakeDriver(() => ({ text: '无法生图', reasoning: '', functionCalls: [], streamedText: true })),
+    driver: fakeDriver(() => ({ text: 'Unable to generate an image', reasoning: '', functionCalls: [], streamedText: true })),
     toolRuntime: {
       listTools: () => ({
         functionTools: [tool('image_generate', { source: 'builtin', capability: 'image', effect: 'state_change' })],
@@ -111,10 +111,15 @@ async function testAgentKernelReportsOfferedToolsForRequestTrace() {
     },
     onRoundTools: event => offered.push(event),
   });
-  assert.strictEqual(result.text, '无法生图');
+  assert.strictEqual(result.text, 'Unable to generate an image');
   assert.strictEqual(offered.length, 1);
   assert.deepStrictEqual(offered[0].functionTools.map(item => item.name), ['image_generate']);
   assert.deepStrictEqual(offered[0].request.model, { chat: 'deepseek-pro', image: 'gpt-image-flash' });
+  assert.strictEqual(offered[0].finalize, false);
+  assert.strictEqual(offered[0].finalizeReason, '');
+  assert.strictEqual(offered[0].stalledRounds, 0);
+  assert.strictEqual(offered[0].toolCalls, 0);
+  assert.strictEqual(offered[0].maxToolActions, contract.AGENT_MAX_TOOL_ACTIONS);
 }
 
 async function testAgentKernelPassesMcpInstructionsOncePerServer() {
@@ -319,11 +324,12 @@ async function testAgentKernelTimeoutStopsDependentWriteInTheSameBatch() {
   const executed = [];
   await runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(({ round, finalize, functionOutputs }) => {
+    driver: fakeDriver(({ round, finalize, tools, functionOutputs }) => {
       if (round === 1) return { text: '', functionCalls: [toolCall('read', 'lookup'), toolCall('write', 'update')] };
-      assert.strictEqual(finalize, true);
+      assert.strictEqual(finalize, false, 'a timeout must return to the model with tools available');
+      assert.deepStrictEqual(tools.map(item => item.name), ['lookup', 'update']);
       assert.strictEqual(JSON.parse(functionOutputs[1].output).error.code, 'AGENT_TOOL_LOOP_STOPPED');
-      return { text: '查询超时，未执行更新', functionCalls: [] };
+      return { text: 'The lookup timed out; the update was not executed.', functionCalls: [] };
     }),
     toolRuntime: {
       listTools: () => [tool('lookup'), tool('update', { risk: 'write' })],
@@ -829,6 +835,71 @@ async function testAgentKernelReturnsSafeToolFailureToModel() {
   assert.ok(!secondOutputs[0].output.includes('raw secret details'));
 }
 
+async function testAgentKernelRecordsRedactedToolFailureDiagnostic() {
+  let turn = 0;
+  const diagnostics = [];
+  const rawMessage = 'Bearer short Bearer abcdefghijklmnop api_key=secret-value data:image/png;base64,AAAA https://signed.example/file?X-Amz-Signature=secret';
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          functionCalls: [toolCall('call_pmo', 'mcp__pmo__business_data_list', {})],
+        };
+      }
+      return { text: '已说明失败原因。', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools() {
+        return {
+          functionTools: [tool('mcp__pmo__business_data_list', {
+            source: 'mcp',
+            serverName: 'PMO',
+            toolName: 'business_data_list',
+          })],
+          providerTools: [],
+        };
+      },
+      async execute() {
+        const error = new Error(rawMessage);
+        error.code = 'MCP_HTTP_ERROR';
+        error.statusCode = 502;
+        error.upstreamStatus = 500;
+        error.upstreamCode = 'E_UPSTREAM';
+        error.upstreamMessage = rawMessage;
+        error.toolTraceSummary = '能力调用失败，已交回模型处理';
+        throw error;
+      },
+    },
+    onToolDiagnostic: details => diagnostics.push(details),
+  });
+
+  assert.strictEqual(result.status, 'done');
+  const failed = result.trace.steps.find(step => step.id === 'tool-call_pmo');
+  assert.ok(failed, 'the failed capability must remain in the trace');
+  assert.strictEqual(failed.status, 'failed');
+  assert.match(failed.diagnostic, /call_id=call_pmo/);
+  assert.match(failed.diagnostic, /server=PMO/);
+  assert.match(failed.diagnostic, /tool=business_data_list/);
+  assert.match(failed.diagnostic, /error_code=MCP_HTTP_ERROR/);
+  assert.match(failed.diagnostic, /upstream_status=500/);
+  assert.match(failed.diagnostic, /upstream_code=E_UPSTREAM/);
+  assert.match(failed.diagnostic, /\[redacted\]/);
+  assert.ok(!failed.diagnostic.includes('Bearer short'));
+  assert.ok(!failed.diagnostic.includes('abcdefghijklmnop'));
+  assert.ok(!failed.diagnostic.includes('secret-value'));
+  assert.ok(!failed.diagnostic.includes('AAAA'));
+  assert.ok(!failed.diagnostic.includes('X-Amz-Signature'));
+  assert.strictEqual(diagnostics.length, 1);
+  assert.strictEqual(diagnostics[0].callId, 'call_pmo');
+  assert.strictEqual(diagnostics[0].errorCode, 'MCP_HTTP_ERROR');
+  assert.strictEqual(diagnostics[0].upstreamStatus, 500);
+  assert.strictEqual(diagnostics[0].diagnostic, failed.diagnostic);
+  assert.ok(diagnostics[0].durationMs >= 0);
+}
+
 async function testAgentKernelFailsOnClientTokenConfigurationError() {
   await assert.rejects(
     () => runAgentKernel({
@@ -1157,13 +1228,13 @@ async function testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection() {
   assert.strictEqual(result.trace.steps.at(-1).summary, '已完成整理');
 }
 
-async function testAgentKernelStopsExactDuplicateToolCallAndFinalizes() {
+async function testAgentKernelStopsExactDuplicateToolCallAndLetsModelAnswer() {
   let executions = 0;
-  let finalizeSeen = false;
-  let finalizeTools = null;
+  let round3Finalize = null;
+  let round3Tools = [];
   let duplicateOutput = '';
   const result = await runAgentKernel({
-    request: makeRequest({ messages: [{ role: 'user', content: '8.5 版本呢 看看' }] }),
+    request: makeRequest({ messages: [{ role: 'user', content: 'Inspect version 8.5' }] }),
     driver: fakeDriver(async input => {
       if (input.round === 1) {
         return {
@@ -1186,32 +1257,31 @@ async function testAgentKernelStopsExactDuplicateToolCallAndFinalizes() {
         };
       }
       if (input.round === 3) {
-        finalizeSeen = input.finalize === true;
-        finalizeTools = { tools: input.tools, providerTools: input.providerTools };
+        round3Finalize = input.finalize;
+        round3Tools = input.tools.map(item => item.name);
         duplicateOutput = input.functionOutputs?.[0]?.output || '';
-        return { text: '8.5 版本存在该实现。', functionCalls: [] };
+        return { text: 'Version 8.5 contains this implementation.', functionCalls: [] };
       }
       throw new Error('unexpected round ' + input.round);
     }),
     toolRuntime: {
-      listTools() { return [tool('search_java', { title: '检索 Java 源码' })]; },
+      listTools() { return [tool('search_java', { title: 'Search Java source' })]; },
       async execute() {
         executions += 1;
-        return { content: '命中 SequenceNoGeneratorCache.java:17' };
+        return { content: 'SequenceNoGeneratorCache.java:17' };
       },
     },
   });
 
   assert.strictEqual(result.status, 'done');
-  assert.strictEqual(result.rounds, 3, 'an exact duplicate must be blocked and finalized without another tool-execution round');
+  assert.strictEqual(result.rounds, 3, 'the duplicate must not create another tool-execution round');
   assert.strictEqual(result.toolCalls, 1, 'duplicate calls must not execute or count again');
   assert.strictEqual(executions, 1);
-  assert.strictEqual(finalizeSeen, true, 'the next model turn must be a tool-free final answer turn');
-  assert.deepStrictEqual(finalizeTools, { tools: [], providerTools: [] });
-  assert.ok(duplicateOutput.includes('命中 SequenceNoGeneratorCache.java:17'));
-  assert.ok(duplicateOutput.includes('不要再次调用相同工具'));
+  assert.strictEqual(round3Finalize, false, 'the next model turn must remain tool-capable');
+  assert.deepStrictEqual(round3Tools, ['search_java']);
+  assert.ok(duplicateOutput.includes('SequenceNoGeneratorCache.java:17'));
   assert.strictEqual(result.trace.steps.filter(step => step.summary === '已完成理解').length, 1);
-  assert.ok(result.trace.steps.some(step => step.id === 'stage-compose' && step.summary === '已完成整理'));
+  assert.ok(result.trace.steps.some(step => step.id === 'stage-compose'));
 }
 
 async function testAgentKernelAllowsRereadAfterStateChangingTool() {
@@ -1414,12 +1484,13 @@ async function testAgentKernelSkipsWritesAfterBlockedPrerequisites() {
   const executed = [];
   await runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(({ round, functionOutputs, finalize }) => {
+    driver: fakeDriver(({ round, functionOutputs, finalize, tools }) => {
       if (round === 1) return { text: '', functionCalls: [toolCall('first', 'lookup')] };
       if (round === 2) return { text: '', functionCalls: [toolCall('repeat', 'lookup'), toolCall('write', 'update')] };
-      assert.strictEqual(finalize, true);
+      assert.strictEqual(finalize, false, 'a blocked prerequisite must return to the model with tools available');
+      assert.deepStrictEqual(tools.map(item => item.name), ['lookup', 'update']);
       assert.strictEqual(JSON.parse(functionOutputs[1].output).error.code, 'AGENT_TOOL_LOOP_STOPPED');
-      return { text: '没有执行更新', functionCalls: [] };
+      return { text: 'The update was not executed.', functionCalls: [] };
     }),
     toolRuntime: {
       listTools: () => [tool('lookup'), tool('update', { risk: 'write' })],
@@ -1429,34 +1500,58 @@ async function testAgentKernelSkipsWritesAfterBlockedPrerequisites() {
   assert.deepStrictEqual(executed, ['lookup']);
 }
 
-async function testAgentKernelBoundsPollingPerTaskEvenWhenInterleaved() {
+async function testAgentKernelContinuesInterleavedPollingUntilModelAnswers() {
   const polled = [];
-  await runAgentKernel({
+  const result = await runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(({ round, functionOutputs, finalize }) => {
-      if (round <= 2) return { text: '', functionCalls: ['a', 'b'].map(task => toolCall(`${task}_${round}`, 'poll', { task })) };
-      assert.strictEqual(finalize, true);
-      assert.ok(functionOutputs.every(item => item.output.includes('不要继续轮询')));
-      return { text: '任务仍在处理中', functionCalls: [] };
+    driver: fakeDriver(({ round, functionOutputs, finalize, tools }) => {
+      assert.strictEqual(finalize, false, 'polling must remain in tool mode while the model keeps polling');
+      assert.ok(tools.some(item => item.name === 'poll'));
+      if (round <= 4) {
+        return {
+          text: '',
+          functionCalls: ['a', 'b'].map(task => toolCall(task + '_' + round, 'poll', { task, waitSeconds: 30 })),
+        };
+      }
+      assert.ok(functionOutputs.every(item => item.output.includes('pending')));
+      return { text: 'Tasks are still pending; stopping now.', functionCalls: [] };
     }),
     toolRuntime: {
-      listTools: () => [tool('poll', { repeatPolicy: 'polling' })],
-      execute({ args }) { polled.push(args.task); return `pending: ${args.task}`; },
+      listTools: () => [tool('poll', {
+        repeatPolicy: 'polling',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            task: { type: 'string' },
+            waitSeconds: { type: 'integer' },
+          },
+          required: ['task'],
+          additionalProperties: false,
+        },
+      })],
+      execute({ args }) {
+        polled.push(args.task);
+        return 'pending: ' + args.task;
+      },
     },
   });
-  assert.deepStrictEqual(polled, ['a', 'b', 'a', 'b']);
+  assert.deepStrictEqual(polled, ['a', 'b', 'a', 'b', 'a', 'b', 'a', 'b']);
+  assert.strictEqual(result.toolCalls, 8);
+  assert.strictEqual(result.rounds, 5);
+  assert.strictEqual(result.status, 'done');
 }
 
 async function testAgentKernelRechecksAfterUnconfirmedWriteAndNeverReissuesIt() {
   const executed = [];
   await runAgentKernel({
     request: makeRequest(),
-    driver: fakeDriver(({ round, functionOutputs, finalize }) => {
+    driver: fakeDriver(({ round, functionOutputs, finalize, tools }) => {
       if (round === 4) assert.strictEqual(functionOutputs[0].output, 'after');
-      if (round <= 4) return { text: '', functionCalls: [toolCall(`call_${round}`, round % 2 ? 'read' : 'update')] };
-      assert.strictEqual(finalize, true);
+      if (round <= 4) return { text: '', functionCalls: [toolCall('call_' + round, round % 2 ? 'read' : 'update')] };
+      assert.strictEqual(finalize, false, 'a blocked retry must return to the model with tools available');
+      assert.ok(tools.some(item => item.name === 'update'));
       assert.strictEqual(JSON.parse(functionOutputs[0].output).error.code, 'AGENT_REPEATED_TOOL_CALL');
-      return { text: '已核对状态', functionCalls: [] };
+      return { text: 'State checked.', functionCalls: [] };
     }),
     toolRuntime: {
       listTools: () => [tool('read'), tool('update', { risk: 'write', repeatPolicy: 'polling' })],
@@ -1470,71 +1565,123 @@ async function testAgentKernelRechecksAfterUnconfirmedWriteAndNeverReissuesIt() 
   assert.deepStrictEqual(executed, ['read', 'update', 'read']);
 }
 
-async function testAgentKernelStopsPollingToolAfterUnchangedResults() {
+async function testAgentKernelContinuesMcpWaitPollingUntilTerminalStatus() {
   let turn = 0;
   let executions = 0;
-  let finalized = false;
+  const waitValues = [];
+  const finished = [];
   const result = await runAgentKernel({
-    request: makeRequest({ messages: [{ role: 'user', content: '查任务状态' }] }),
+    request: makeRequest({ messages: [{ role: 'user', content: 'Check the delegated task until it finishes.' }] }),
     driver: fakeDriver(async input => {
       turn += 1;
-      if (turn <= MAX_UNCHANGED_TOOL_RESULTS) {
+      assert.strictEqual(input.finalize, false, 'waitable MCP polling must not be forced into a tool-free final answer');
+      assert.ok(input.tools.some(item => item.name === 'task_status'));
+      if (turn <= 5) {
         return {
           text: '',
-          functionCalls: [{ callId: 'poll_' + turn, name: 'task_status', arguments: JSON.stringify({ taskId: 'ask:1', waitSeconds: turn === 1 ? 45 : 30 }) }],
+          functionCalls: [{
+            callId: 'poll_' + turn,
+            name: 'task_status',
+            arguments: JSON.stringify({ taskId: 'ask:1', waitSeconds: 30 }),
+          }],
         };
       }
-      assert.strictEqual(input.finalize, true);
-      finalized = true;
-      return { text: '任务仍在处理中。', functionCalls: [] };
+      assert.ok(input.functionOutputs[0].output.includes('completed'));
+      return { text: 'The delegated task completed.', functionCalls: [] };
     }),
     toolRuntime: {
       listTools() {
         return [tool('task_status', {
-          title: '查询任务状态',
-          repeatPolicy: 'polling',
+          source: 'mcp',
+          serverName: 'AuthineX',
+          toolName: 'task_status',
           inputSchema: {
             type: 'object',
-            properties: { taskId: { type: 'string' }, waitSeconds: { type: 'integer' } },
+            properties: {
+              taskId: { type: 'string' },
+              waitSeconds: { type: 'integer' },
+            },
             required: ['taskId'],
             additionalProperties: false,
           },
         })];
       },
-      async execute() {
+      execute({ args }) {
         executions += 1;
-        return { content: JSON.stringify({ status: 'pending' }) };
+        waitValues.push(args.waitSeconds);
+        return JSON.stringify({ status: executions < 5 ? 'pending' : 'completed' });
+      },
+    },
+    onRoundFinished: event => finished.push(event),
+  });
+  assert.strictEqual(executions, 5);
+  assert.strictEqual(result.toolCalls, 5);
+  assert.strictEqual(result.rounds, 6);
+  assert.deepStrictEqual(waitValues, [30, 30, 30, 30, 30]);
+  assert.strictEqual(result.text, 'The delegated task completed.');
+  assert.strictEqual(finished.length, 5);
+  assert.ok(finished.every(event => event.executed === 1 && event.skipped === 0 && event.stalledRounds === 0));
+  assert.ok(finished.every(event => event.finalizeReason === ''));
+}
+
+async function testAgentKernelContinuesAfterRepeatedToolFailureAndLetsModelCorrect() {
+  let turn = 0;
+  let executions = 0;
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: 'Query the data.' }] }),
+    driver: fakeDriver(async input => {
+      turn += 1;
+      assert.strictEqual(input.finalize, false, 'recoverable tool failures must not force a tool-free final answer');
+      assert.ok(input.tools.some(item => item.name === 'mcp__authinex__query'));
+      if (turn === 1) {
+        return { text: '', functionCalls: [toolCall('call_1', 'mcp__authinex__query', { op: 'Gt' })] };
+      }
+      if (turn === 2) {
+        assert.ok(input.functionOutputs[0].output.includes('Eq or Like'));
+        return { text: '', functionCalls: [toolCall('call_2', 'mcp__authinex__query', { op: 'Gt' })] };
+      }
+      if (turn === 3) {
+        assert.ok(input.functionOutputs[0].output.includes('Eq or Like'));
+        return { text: '', functionCalls: [toolCall('call_3', 'mcp__authinex__query', { op: 'Gt' })] };
+      }
+      if (turn === 4) {
+        assert.strictEqual(JSON.parse(input.functionOutputs[0].output).error.code, 'AGENT_TOOL_LOOP_STOPPED');
+        return { text: '', functionCalls: [toolCall('call_4', 'mcp__authinex__query', { op: 'Eq' })] };
+      }
+      assert.strictEqual(input.functionOutputs[0].output, 'ok');
+      return { text: 'Query completed after correcting the parameter.', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools() {
+        return [tool('mcp__authinex__query', {
+          source: 'mcp',
+          serverName: 'AuthineX',
+          toolName: 'query',
+          inputSchema: {
+            type: 'object',
+            properties: { op: { type: 'string' } },
+            required: ['op'],
+            additionalProperties: false,
+          },
+        })];
+      },
+      async execute({ args }) {
+        executions += 1;
+        if (args.op === 'Gt') {
+          throw Object.assign(new Error('Invalid tool parameters: fieldFilters op must be Eq or Like: Gt'), {
+            code: 'MCP_TOOL_ERROR',
+            toolMessage: 'Invalid tool parameters: fieldFilters op must be Eq or Like: Gt',
+            fatal: false,
+          });
+        }
+        return 'ok';
       },
     },
   });
-
-  assert.strictEqual(finalized, true);
-  assert.strictEqual(result.toolCalls, MAX_UNCHANGED_TOOL_RESULTS);
-  assert.strictEqual(executions, MAX_UNCHANGED_TOOL_RESULTS);
-  assert.strictEqual(result.rounds, MAX_UNCHANGED_TOOL_RESULTS + 1);
-  assert.strictEqual(result.text, '任务仍在处理中。');
-}
-
-async function testAgentKernelReportsFinalizeToolCallWithoutClaimingDuplicate() {
-  let turn = 0;
-  await assert.rejects(
-    () => runAgentKernel({
-      request: makeRequest(),
-      driver: fakeDriver(() => {
-        turn += 1;
-        if (turn <= 2) return { text: '', functionCalls: [toolCall(`poll_${turn}`, 'poll', { task: 'a' })] };
-        assert.strictEqual(turn, 3);
-        return { text: '', functionCalls: [toolCall('late_poll', 'poll', { task: 'a' })] };
-      }),
-      toolRuntime: {
-        listTools: () => [tool('poll', { repeatPolicy: 'polling' })],
-        execute: async () => 'pending',
-      },
-    }),
-    error => error.code === 'AGENT_FINALIZE_TOOL_CALL'
-      && error.message === contract.AGENT_ERROR_MESSAGES.finalizeToolCall,
-  );
-  assert.strictEqual(turn, 3);
+  assert.strictEqual(executions, 3, 'the same invalid call is not executed more than twice; the corrected call runs');
+  assert.strictEqual(result.toolCalls, 3);
+  assert.strictEqual(result.rounds, 5);
+  assert.strictEqual(result.text, 'Query completed after correcting the parameter.');
 }
 
 async function testAgentKernelLetsModelRecoverAfterRepeatedMcpSelection() {
@@ -1707,6 +1854,60 @@ async function testAgentKernelProjectsMcpServerAndToolIdentityIntoWaitingTrace()
 }
 
 
+async function testAgentKernelReportsToolLimitWhenBudgetFinalizeCallsTool() {
+  let turn = 0;
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest(),
+      limits: { maxToolActions: 1 },
+      driver: fakeDriver(({ round, finalize, tools }) => {
+        turn += 1;
+        if (round === 1) return { text: '', functionCalls: [toolCall('first', 'lookup', { id: 1 })] };
+        assert.strictEqual(finalize, true);
+        assert.deepStrictEqual(tools, []);
+        return { text: '', functionCalls: [toolCall('late', 'lookup', { id: 2 })] };
+      }),
+      toolRuntime: {
+        listTools: () => [tool('lookup')],
+        execute: () => 'ok',
+      },
+    }),
+    error => error?.code === 'AGENT_TOOL_LIMIT_EXCEEDED',
+  );
+  assert.strictEqual(turn, 2);
+}
+
+async function testAgentKernelStopsAfterConsecutiveZeroExecutionRounds() {
+  let turn = 0;
+  let executions = 0;
+  const finished = [];
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest(),
+      driver: fakeDriver(() => {
+        turn += 1;
+        return { text: '', functionCalls: [toolCall('repeat_' + turn, 'lookup', { id: 1 })] };
+      }),
+      toolRuntime: {
+        listTools: () => [tool('lookup')],
+        async execute() {
+          executions += 1;
+          return 'same result';
+        },
+      },
+      onRoundFinished: event => finished.push(event),
+    }),
+    error => error?.code === 'AGENT_TOOL_NO_PROGRESS'
+      && error.message === contract.AGENT_ERROR_MESSAGES.noProgress,
+  );
+  assert.strictEqual(executions, 1, 'only the first read executes; cached repeats are skipped');
+  assert.strictEqual(turn, 1 + MAX_STALLED_ROUNDS,
+    'the run must stop after consecutive zero-execution rounds');
+  assert.deepStrictEqual(finished.map(event => event.executed), [1, 0, 0, 0]);
+  assert.deepStrictEqual(finished.map(event => event.skipped), [0, 1, 1, 1]);
+  assert.deepStrictEqual(finished.map(event => event.stalledRounds), [0, 1, 2, 3]);
+}
+
 async function testAgentKernelRejectsIncompleteToolDescriptorsAndOversizedDefinitions() {
   let driverCalled = false;
   await assert.rejects(
@@ -1801,9 +2002,10 @@ async function testAgentKernelToolTimeoutReturnsNonFatalFailureToModel() {
       if (turn === 1) {
         return { text: '', functionCalls: [{ callId: 'slow_1', name: 'slow_tool', arguments: '{}' }] };
       }
-      assert.strictEqual(input.finalize, true, 'do not ask for another tool decision after a timeout');
+      assert.strictEqual(input.finalize, false, 'a timeout must return to the model with tools available');
+      assert.ok(input.tools.some(item => item.name === 'slow_tool'));
       secondOutputs = input.functionOutputs;
-      return { text: '工具超时后已改为说明当前情况。', functionCalls: [] };
+      return { text: 'The tool timed out; no result was confirmed.', functionCalls: [] };
     }),
     toolRuntime: {
       listTools() { return [tool('slow_tool', { timeoutMs: 20 })]; },
@@ -2668,6 +2870,7 @@ module.exports = [
   testAgentKernelFailsClosedOnUnknownTool,
   testAgentKernelUsesPlainCopyForInvalidToolArguments,
   testAgentKernelReturnsSafeToolFailureToModel,
+  testAgentKernelRecordsRedactedToolFailureDiagnostic,
   testAgentKernelFailsOnClientTokenConfigurationError,
   testAgentKernelSkipsCancelledInitializationAndCleansUpFailedSessions,
   testAgentKernelDoesNotReplayAStartedTurnAfterToolChoiceRejection,
@@ -2677,6 +2880,8 @@ module.exports = [
   testAgentKernelPreservesDistinctCallIdsBeyondTheDisplayLimit,
   testAgentKernelRejectsReusedCallIdsBeforeExecutingAnyOfTheNextBatch,
   testAgentKernelEnforcesToolCallLimit,
+  testAgentKernelReportsToolLimitWhenBudgetFinalizeCallsTool,
+  testAgentKernelStopsAfterConsecutiveZeroExecutionRounds,
   testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget,
   testAgentKernelHonorsConfiguredToolCallLimits,
   testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection,
@@ -2686,7 +2891,7 @@ module.exports = [
   testAgentKernelKeepsUnphasedSearchNarrationOutOfTheBody,
   testAgentKernelAccumulatesUsageAcrossModelRounds,
   testAgentKernelProjectsMcpServerAndToolIdentityIntoWaitingTrace,
-  testAgentKernelStopsExactDuplicateToolCallAndFinalizes,
+  testAgentKernelStopsExactDuplicateToolCallAndLetsModelAnswer,
   testAgentKernelAllowsRereadAfterStateChangingTool,
   testAgentKernelAllowsSameToolWithDistinctArgumentsBeyondLegacyRoundCap,
   testAgentKernelChecksEveryDistinctTargetEvenWhenResultsMatch,
@@ -2694,10 +2899,10 @@ module.exports = [
   testAgentKernelKeepsIndependentReadResultsWhenOneParallelReadFails,
   testAgentKernelReusesOnlyTheDuplicateAndContinuesWithNewEvidence,
   testAgentKernelSkipsWritesAfterBlockedPrerequisites,
-  testAgentKernelBoundsPollingPerTaskEvenWhenInterleaved,
+  testAgentKernelContinuesInterleavedPollingUntilModelAnswers,
   testAgentKernelRechecksAfterUnconfirmedWriteAndNeverReissuesIt,
-  testAgentKernelStopsPollingToolAfterUnchangedResults,
-  testAgentKernelReportsFinalizeToolCallWithoutClaimingDuplicate,
+  testAgentKernelContinuesMcpWaitPollingUntilTerminalStatus,
+  testAgentKernelContinuesAfterRepeatedToolFailureAndLetsModelCorrect,
   testAgentKernelRejectsIncompleteToolDescriptorsAndOversizedDefinitions,
   testKernelToolOutputsAreBoundedAt512KiBAndContextIsCompressed,
   testAgentKernelToolTimeoutReturnsNonFatalFailureToModel,

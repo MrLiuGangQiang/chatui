@@ -290,7 +290,7 @@ async function testMcpExplicitWaitIsFreshOnlyAcrossTurnsAndNeverInferredForOrdin
     request, toolRuntime: runtime,
     driver: { createSession: () => ({ runTurn({ round, functionOutputs, finalize }) {
       if (round === 3) {
-        assert.strictEqual(finalize, true);
+        assert.strictEqual(finalize, false, 'waitable MCP polling must not force a tool-free final answer');
         return { text: '仍在处理中', functionCalls: [] };
       }
       if (round === 2) assert.strictEqual(functionOutputs.length, 3);
@@ -326,15 +326,20 @@ async function testAgentKernelStopsMcpSelectorCyclesWithoutBlockingUsefulSwitche
   const { request, adapter, service } = makeLargeMultiServerFixture();
   const result = await runAgentKernel({
     request, toolRuntime: adapter,
-    driver: { createSession: () => ({ runTurn({ round, finalize }) {
-      if (finalize) return { text: '尚未找到合适的工具', functionCalls: [] };
-      assert.ok(round <= 4, 'cycling through the same batches must stop before exhausting the run');
-      return { text: '', functionCalls: [{ callId: 'select_' + round, name: SELECT_SERVER_TOOL,
-        arguments: JSON.stringify({ server_id: round % 2 ? 'orders' : 'crm' }) }] };
+    driver: { createSession: () => ({ runTurn({ round, finalize, tools, functionOutputs }) {
+      assert.strictEqual(finalize, false, 'a selector cycle must not force a tool-free final answer');
+      assert.ok(tools.length > 0, 'the model must keep its tool choice after a blocked cycle');
+      if (round <= 4) {
+        return { text: '', functionCalls: [{ callId: 'select_' + round, name: SELECT_SERVER_TOOL,
+          arguments: JSON.stringify({ server_id: round % 2 ? 'orders' : 'crm' }) }] };
+      }
+      assert.ok(functionOutputs[0].output.includes('AGENT_TOOL_NO_PROGRESS'));
+      return { text: 'No suitable tool was found.', functionCalls: [] };
     } }) },
   });
   assert.strictEqual(result.toolCalls, 3);
   assert.strictEqual(service.calls.length, 0);
+  assert.strictEqual(result.rounds, 5);
 }
 
 async function testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata() {
@@ -881,6 +886,45 @@ function testMcpFailureMappingDistinguishesUnauthorizedAndForbidden() {
   assert.strictEqual(forbidden.fatal, true);
   assert.match(forbidden.userMessage, /权限/);
   assert.ok(!forbidden.userMessage.includes('raw upstream'));
+}
+
+function testMcpFailureMappingPreservesSafeUpstreamDiagnostic() {
+  const mapped = mcpFailureFrom({
+    code: 'MCP_HTTP_ERROR',
+    statusCode: 500,
+    upstreamStatus: 500,
+    upstreamCode: 'E_PMO',
+    upstreamMessage: 'database timeout Bearer abcdefghijklmnop api_key=secret-value',
+    message: 'MCP 插件 PMO 返回 500',
+  }, 'PMO');
+  assert.strictEqual(mapped.code, 'MCP_HTTP_ERROR');
+  assert.strictEqual(mapped.statusCode, 502);
+  assert.strictEqual(mapped.fatal, false);
+  assert.strictEqual(mapped.upstreamStatus, 500);
+  assert.strictEqual(mapped.upstreamCode, 'E_PMO');
+  assert.match(mapped.upstreamMessage, /\[redacted\]/);
+  assert.ok(!mapped.upstreamMessage.includes('abcdefghijklmnop'));
+  assert.ok(!mapped.upstreamMessage.includes('secret-value'));
+  assert.match(mapped.toolMessage, /database timeout/,
+    'recoverable MCP HTTP failures must pass their safe upstream reason back to the model');
+  assert.match(mapped.toolMessage, /不要重复相同调用/);
+  assert.ok(!mapped.toolMessage.includes('abcdefghijklmnop'));
+  assert.ok(!mapped.message.includes('abcdefghijklmnop'));
+
+  const network = mcpFailureFrom({ code: 'MCP_TOOL_FAILED', message: 'socket hang up' }, 'PMO');
+  assert.strictEqual(network.upstreamMessage, 'socket hang up',
+    'a network error without structured upstream details must retain its safe reason');
+
+  const toolError = mcpFailureFrom({
+    code: 'MCP_TOOL_ERROR',
+    upstreamMessage: 'Invalid tool parameters: fieldFilters op must be Eq or Like: Gt token=top-secret',
+    message: 'MCP 插件 PMO 调用失败',
+  }, 'PMO');
+  assert.strictEqual(toolError.fatal, false);
+  assert.match(toolError.toolMessage, /fieldFilters op must be Eq or Like: Gt/,
+    'the model must receive the actionable MCP parameter error instead of only a generic failure');
+  assert.match(toolError.toolMessage, /不要重复相同调用/);
+  assert.ok(!toolError.toolMessage.includes('top-secret'));
 }
 
 async function testMcpToolsDefaultEnabledDoesNotRestrictExplicitSelection() {
@@ -2562,6 +2606,7 @@ module.exports = [
   testMcpClientAuthUsesPerRequestUserTokenAndNeverServerToken,
   testMcpClientFirstAuthAllowsServerFallbackAndPrefersUserToken,
   testMcpFailureMappingDistinguishesUnauthorizedAndForbidden,
+  testMcpFailureMappingPreservesSafeUpstreamDiagnostic,
   testMcpToolsDefaultEnabledDoesNotRestrictExplicitSelection,
   testMcpRejectsNonMcpSelectionAndKeepsNamesSafeAndStable,
   testMcpFailsClosedWhenSelectedToolsCannotAllLoad,

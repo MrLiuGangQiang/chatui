@@ -1,6 +1,8 @@
 (function initChatUIAppFormatting(root) {
   'use strict';
 
+  const contract = root?.[Symbol.for('chatui.module-registry.v1')]?.get('agentContract')
+    || (typeof require === 'function' ? require('../../shared/agent-contract') : {});
   const executionStatus = root?.[Symbol.for('chatui.module-registry.v1')]?.get('executionStatus')
     || (typeof require === 'function' ? require('./execution-status') : {});
   const markdown = root?.[Symbol.for('chatui.module-registry.v1')]?.get('markdownRenderer')
@@ -323,6 +325,8 @@
 
   let traceEngine = null;
   const previewInputs = new WeakMap();
+  const MAX_TRACE_DIAGNOSTIC_CHARS = Math.max(1, Number(contract.AGENT_MAX_TRACE_DIAGNOSTIC) || 2048);
+  const MAX_TRACE_ERROR_DISPLAY_CHARS = 320;
 
   function renderTraceMarkdown(text) {
     if (!text) return '';
@@ -373,6 +377,44 @@
       + `</div>`;
   }
 
+  function failureDiagnosticSummary(value = '') {
+    const raw = String(value ?? '').trim().slice(0, MAX_TRACE_DIAGNOSTIC_CHARS);
+    if (!raw) return '';
+    const fields = new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      const separator = line.indexOf('=');
+      if (separator <= 0) continue;
+      const key = line.slice(0, separator).trim();
+      const fieldValue = line.slice(separator + 1).trim();
+      if (key && fieldValue) fields.set(key, fieldValue);
+    }
+    const reason = fields.get('reason') || '';
+    const errorCode = fields.get('error_code') || '';
+    const upstreamStatus = fields.get('upstream_status') || '';
+    const status = fields.get('status') || '';
+    const causeCode = fields.get('cause_code') || '';
+    const meta = [];
+    if (errorCode) meta.push(errorCode);
+    if (upstreamStatus) meta.push(`上游 HTTP ${upstreamStatus}`);
+    else if (status && status !== '502') meta.push(`HTTP ${status}`);
+    if (causeCode && causeCode !== errorCode) meta.push(causeCode);
+    const summary = reason
+      ? `${reason}${meta.length ? `（${meta.join(' · ')}）` : ''}`
+      : (meta.length ? meta.join(' · ') : raw.replace(/\s+/g, ' '));
+    return boundedDisplayText(summary, MAX_TRACE_ERROR_DISPLAY_CHARS);
+  }
+
+  function earliestTraceStart(steps = []) {
+    let earliest = null;
+    for (const step of Array.isArray(steps) ? steps : []) {
+      const value = Number(step?.startedAt);
+      if (!Number.isFinite(value) || value < 0) continue;
+      const startedAt = Math.floor(value);
+      if (earliest === null || startedAt < earliest) earliest = startedAt;
+    }
+    return earliest;
+  }
+
   function intentReasoningHtml(trace = {}, { collapsed = false, currentStatus = '', headerTitle = '', variant = '', now } = {}) {
     const steps = Array.isArray(trace?.steps) ? trace.steps : [];
     const parsedNow = now === undefined || now === null ? Date.now() : Number(now);
@@ -387,6 +429,12 @@
       ? derivedStatus
       : (suppliedHeader || (suppliedStatus && !steps.length ? suppliedStatus : derivedStatus));
     const current = currentTraceStep(trace);
+    const totalStartedAt = earliestTraceStart(steps);
+    const totalEndedRaw = terminal ? Number(trace?.updatedAt) : NaN;
+    const totalEndedAt = Number.isFinite(totalEndedRaw) && totalEndedRaw >= 0 ? Math.floor(totalEndedRaw) : null;
+    const totalDuration = totalStartedAt === null
+      ? null
+      : Math.max(0, (totalEndedAt !== null ? totalEndedAt : renderedAt) - totalStartedAt);
     const progressText = String(trace?.progressText || '');
     const progressStepIndex = progressText
       ? steps.findIndex(step => String(step?.stage || '') === 'understand' || String(step?.id || '') === 'stage-understand')
@@ -402,6 +450,9 @@
       const status = ['running', 'completed', 'failed', 'pending'].includes(String(step?.status || ''))
         ? String(step.status)
         : 'completed';
+      const diagnostic = status === 'failed' && typeof step?.diagnostic === 'string'
+        ? failureDiagnosticSummary(step.diagnostic)
+        : '';
       const { title: stepTitle, detail: stepDetail } = stepDisplayParts(step, humanize);
       const isCurrent = !terminal && step === current;
       const isRunning = status === 'running';
@@ -424,6 +475,7 @@
         isRunning ? 'is-running-step' : '',
         status === 'failed' ? 'is-failed' : '',
         status === 'pending' ? 'is-pending' : '',
+        diagnostic ? 'has-error-detail' : '',
       ].filter(Boolean).join(' ');
       const capabilityAttr = step?.capability ? ` data-capability="${escapeAttr(String(step.capability))}"` : '';
       const ariaDuration = !isRunning && durationText ? `，耗时 ${durationText}` : '';
@@ -435,6 +487,9 @@
       const durationHtml = durationText
         ? `<span class="intent-reasoning-step-duration" data-step-duration="true" aria-hidden="true">${escapeHtml(durationText)}</span>`
         : '';
+      const errorDetail = diagnostic
+        ? `<div class="intent-reasoning-step-error" data-step-error-detail="true">${escapeHtml(diagnostic)}</div>`
+        : '';
       const meta = statusBadge || durationHtml
         ? `<span class="intent-reasoning-step-meta">${statusBadge}${durationHtml}</span>`
         : '';
@@ -444,7 +499,7 @@
         : '';
       const stepIdAttr = step?.id ? ` data-step-id="${escapeAttr(String(step.id))}"` : '';
       const startedAtAttr = startedAt !== null ? ` data-step-started-at="${startedAt}"` : '';
-      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${stepIdAttr}${startedAtAttr}${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${meta}${hasProgress ? stepProgressHtml : ''}${liveOutput}</span></div>`;
+      return `<div class="${classes}" role="listitem" aria-label="${escapeAttr(ariaLabel)}" data-status="${escapeAttr(status)}"${stepIdAttr}${startedAtAttr}${capabilityAttr}><span class="intent-reasoning-marker is-${escapeAttr(status)}${isRunning ? ' is-running' : ''}" aria-hidden="true">${marker}</span><span class="intent-reasoning-step-content"><span class="intent-reasoning-step-main"><span class="intent-reasoning-step-title"${titleAttr}>${escapeHtml(stepTitle)}</span>${detail}</span>${meta}${hasProgress ? stepProgressHtml : ''}${liveOutput}${errorDetail}</span></div>`;
     }).join('');
     const scrollable = steps.length > 5;
     const stepsClass = [
@@ -456,7 +511,10 @@
       ? ` tabindex="0" aria-label="处理步骤，共 ${steps.length} 项，超过 5 项可滚动查看"`
       : '';
     const progress = steps.length ? `<span class="intent-reasoning-progress">${steps.length} 步</span>` : '';
-    const summary = `<summary><span class="intent-reasoning-current"><span class="intent-reasoning-heading">${INTENT_REASONING_STATUS_DOT}<span class="intent-reasoning-title${terminal ? '' : ' is-current-status'}">${escapeHtml(title)}</span></span></span>${progress}</summary>`;
+    const totalDurationHtml = totalDuration === null
+      ? ''
+      : `<span class="intent-reasoning-total-duration" data-trace-total-duration="true" data-trace-total-started-at="${totalStartedAt}"${totalEndedAt !== null ? ` data-trace-total-ended-at="${totalEndedAt}"` : ''}>${escapeHtml(formatElapsed(totalDuration))}</span>`;
+    const summary = `<summary><span class="intent-reasoning-current"><span class="intent-reasoning-heading">${INTENT_REASONING_STATUS_DOT}<span class="intent-reasoning-title${terminal ? '' : ' is-current-status'}">${escapeHtml(title)}</span></span></span>${progress}${totalDurationHtml}</summary>`;
     const surfaceClass = variant === 'tool'
       ? 'agent-tool-progress'
       : variant === 'summary'
@@ -480,8 +538,22 @@
     if (!root || typeof root.querySelectorAll !== 'function') return false;
     const timestamp = Number(now);
     const renderedAt = Number.isFinite(timestamp) ? timestamp : Date.now();
-    const rows = root.querySelectorAll('.intent-reasoning-step[data-status="running"][data-step-started-at]') || [];
     let changed = false;
+    const total = root.querySelector?.('[data-trace-total-duration][data-trace-total-started-at]');
+    if (total) {
+      const startedAt = Number(total?.dataset?.traceTotalStartedAt);
+      const endedRaw = total?.dataset?.traceTotalEndedAt;
+      const endedAt = endedRaw === undefined || endedRaw === '' ? NaN : Number(endedRaw);
+      if (Number.isFinite(startedAt) && startedAt >= 0) {
+        const targetAt = Number.isFinite(endedAt) && endedAt >= 0 ? endedAt : renderedAt;
+        const nextText = formatElapsed(Math.max(0, targetAt - startedAt));
+        if (total.textContent !== nextText) {
+          total.textContent = nextText;
+          changed = true;
+        }
+      }
+    }
+    const rows = root.querySelectorAll('.intent-reasoning-step[data-status="running"][data-step-started-at]') || [];
     for (const row of rows) {
       const startedAt = Number(row?.dataset?.stepStartedAt);
       if (!Number.isFinite(startedAt) || startedAt < 0) continue;

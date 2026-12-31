@@ -426,6 +426,27 @@ async function testMcpToolDescriptionIsDeliveredInFullWithinDefinitionBudget() {
     'admin-configured MCP usage instructions must take precedence over server instructions');
 }
 
+async function testMcpUsageInstructionsUseQualifiedToolNames() {
+  const auth = plugin('authinex', {
+    usageInstructions: '先调用 discover_tools，再调用 invoke_tool；未在工具清单中的 locate_online 不能直接调用。',
+    tools: [tool('discover_tools'), tool('invoke_tool')],
+  });
+  auth.serverInstructions = '服务端说明：使用 discover_tools 查找工具。';
+  const service = makePluginService([auth]);
+  const request = makeRequest({ capabilities: {
+    mcp: { enabled: true, allowedToolIds: ['authinex:discover_tools', 'authinex:invoke_tool'], clientTokens: {} },
+  } });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  const [instructions] = adapter.mcpInstructions();
+  assert.ok(descriptors.some(item => item.name === 'mcp__authinex__discover_tools'));
+  assert.ok(instructions.instructions.includes('mcp__authinex__discover_tools'));
+  assert.ok(instructions.instructions.includes('mcp__authinex__invoke_tool'));
+  assert.ok(!/(?<![A-Za-z0-9_-])discover_tools(?![A-Za-z0-9_-])/.test(instructions.instructions),
+    'an offered MCP tool must be referenced by its exact model-facing name');
+  assert.ok(!/(?<![A-Za-z0-9_-])invoke_tool(?![A-Za-z0-9_-])/.test(instructions.instructions));
+}
+
 async function testMcpUsageInstructionsStayScopedToTheirServer() {
   const work = plugin('work', {
     usageInstructions: '仅该服务在返回新任务编号后结束本轮，不要自动轮询。',
@@ -2718,6 +2739,7 @@ module.exports = [
   testMcpSingleServerAutoLoadsAllowedToolsWithBusinessMetadata,
   testMcpBusinessDescriptionIsRenderedAsMarkdown,
   testMcpToolDescriptionIsDeliveredInFullWithinDefinitionBudget,
+  testMcpUsageInstructionsUseQualifiedToolNames,
   testMcpUsageInstructionsStayScopedToTheirServer,
   testAgentToolRuntimeCarriesMcpInstructionsOnce,
   testMcpMultipleServersExposeDirectlyWithinBudgetAndSelectOnlyWhenOverBudget,

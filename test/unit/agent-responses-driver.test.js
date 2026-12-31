@@ -2427,7 +2427,7 @@ async function testAgentKernelExecutesImageToolFromStreamedDsmlCall() {
   assert.ok(!JSON.stringify({ events, result }).includes('DSML'), 'DSML markup must never leak to the user');
 }
 
-async function testAgentKernelRejectsUnofferedDsmlToolCall() {
+async function testAgentKernelReturnsUnofferedDsmlToolCallToModel() {
   const rawDsml = [
     '<｜DSML｜function_calls>',
     '<｜DSML｜invoke name="image_generate">',
@@ -2445,22 +2445,35 @@ async function testAgentKernelRejectsUnofferedDsmlToolCall() {
       },
     }),
   ].join('');
-  const driver = createResponsesDriver({
-    baseUrl: 'https://api.example.com/v1',
-    upstreamFetch: mockUpstreamHandler([streamResponse(stream)], []),
-  });
-  await assert.rejects(
-    () => runAgentKernel({
-      request: makeRequest({ messages: [{ role: 'user', content: '画一头蓝鲸' }] }),
-      driver,
-      toolRuntime: {
-        listTools() { return []; },
-        async execute() { throw new Error('no tool should execute'); },
+  const finalStream = [
+    sseEvent({ type: 'response.output_text.delta', delta: '当前没有可用的图片工具。' }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '当前没有可用的图片工具。' }] }],
       },
     }),
-    error => error.code === 'AGENT_TOOL_NOT_FOUND',
-    'an unoffered DSML tool call must fail closed instead of being returned as plain text',
-  );
+  ].join('');
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(stream), streamResponse(finalStream)], calls),
+  });
+  const result = await runAgentKernel({
+    request: makeRequest({ messages: [{ role: 'user', content: '画一头蓝鲸' }] }),
+    driver,
+    toolRuntime: {
+      listTools() { return []; },
+      async execute() { throw new Error('no tool should execute'); },
+    },
+  });
+  assert.strictEqual(result.rounds, 2);
+  assert.strictEqual(result.text, '当前没有可用的图片工具。');
+  assert.strictEqual(calls.length, 2);
+  const replay = calls[1].body.input.find(item => item.type === 'function_call_output');
+  assert.ok(replay?.output.includes('AGENT_TOOL_NOT_FOUND'));
+  assert.ok(replay?.output.includes('image_generate'));
 }
 
 async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped() {
@@ -3045,7 +3058,7 @@ module.exports = [
   testResponsesDriverDeduplicatesNativeAndDsmlToolCalls,
   testResponsesDriverUsesStreamedDsmlCallWhenCompletedTextOmitsMarkup,
   testAgentKernelExecutesImageToolFromStreamedDsmlCall,
-  testAgentKernelRejectsUnofferedDsmlToolCall,
+  testAgentKernelReturnsUnofferedDsmlToolCallToModel,
   testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsmlIsStripped,
   testTurnGuidanceFollowsOnlyTheToolsActuallySentToTheModel,
   testUntrustedEvidenceCannotCloseItsXmlBlockOrChangeTheCurrentTurn,

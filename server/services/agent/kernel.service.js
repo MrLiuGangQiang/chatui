@@ -531,22 +531,43 @@ function imageOnlyBatchTarget(calls) {
 
 function prepareToolCalls(calls, offeredTools, seenCallIds, maxToolCalls = contract.AGENT_MAX_TOOL_CALLS) {
   const toolMap = new Map(offeredTools.map(tool => [tool.name, tool]));
+  const rawMcpAliases = new Map();
+  for (const tool of offeredTools) {
+    if (tool.source !== 'mcp') continue;
+    const rawName = typeof tool.toolName === 'string' ? tool.toolName.trim() : '';
+    if (!rawName || rawName === tool.name) continue;
+    if (rawMcpAliases.has(rawName)) rawMcpAliases.set(rawName, null);
+    else rawMcpAliases.set(rawName, tool.name);
+  }
   const prepared = [];
+  const unavailable = [];
   for (const call of calls) {
     const callId = typeof call?.callId === 'string' ? call.callId.trim() : '';
-    const name = typeof call?.name === 'string' ? call.name.trim() : '';
+    const requestedName = typeof call?.name === 'string' ? call.name.trim() : '';
     // Replay joins outputs by full call ID across the run, not by display ID or round.
     if (!isPlainObject(call) || !callId || callId.length > 256 || seenCallIds.has(callId)
-      || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name) || typeof call.arguments !== 'string') {
+      || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(requestedName) || typeof call.arguments !== 'string') {
       throw kernelError('模型返回了无效的工具调用，请重试。', 'AGENT_MODEL_OUTPUT_INVALID', 502);
     }
     seenCallIds.add(callId);
-    const descriptor = toolMap.get(name);
+    let name = requestedName;
+    let descriptor = toolMap.get(name);
     if (!descriptor) {
-      const offered = offeredTools.map(tool => tool.name).filter(Boolean).join(',');
-      throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400, {
-        diagnostic: `tool=${name}; offered=${offered}`,
-      });
+      const alias = rawMcpAliases.get(name);
+      if (alias) {
+        name = alias;
+        descriptor = toolMap.get(name);
+      }
+    }
+    if (!descriptor) {
+      if (requestedName === AGENT_READY_TOOL_NAME) {
+        const offered = offeredTools.map(tool => tool.name).filter(Boolean).join(',');
+        throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400, {
+          diagnostic: `tool=${requestedName}; offered=${offered}`,
+        });
+      }
+      unavailable.push({ callId, name: requestedName });
+      continue;
     }
     const parsed = parseToolArguments(call.arguments);
     if (!parsed.ok) {
@@ -586,7 +607,7 @@ function prepareToolCalls(calls, offeredTools, seenCallIds, maxToolCalls = contr
       prepared.push({ ...action, duplicateKey: `${name}:${stableStringify(identity)}` });
     }
   }
-  return prepared;
+  return { prepared, unavailable };
 }
 
 function createAgentKernelErrorFromTool(error, descriptor = {}) {
@@ -1493,9 +1514,41 @@ async function runAgentKernel({
       // Some drivers only report calls in the completed response.
       keepPendingNarration();
       if (finalizeOnly) throw toolLimitError();
-      const preparedCalls = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds, maxToolCalls);
+      const prepared = prepareToolCalls(result.functionCalls, roundTools.functionTools, seenCallIds, maxToolCalls);
+      const preparedCalls = prepared.prepared;
+      const unavailableCalls = prepared.unavailable;
+      const hasUnavailableCalls = unavailableCalls.length > 0;
+      const executableCalls = hasUnavailableCalls ? [] : preparedCalls;
+      if (hasUnavailableCalls) {
+        const offered = roundTools.functionTools.map(tool => tool.name).filter(Boolean).join(',');
+        const unavailableIds = new Set(unavailableCalls.map(item => item.callId));
+        for (const call of result.functionCalls) {
+          if (unavailableIds.has(call.callId)) continue;
+          queueToolResult({ callId: call.callId, name: call.name }, orchestratorToolFailure(
+            'AGENT_TOOL_LOOP_STOPPED',
+            '本轮包含不可用的工具调用，其他调用未执行。请只使用本轮提供的工具重新规划。',
+          ));
+        }
+        for (const item of unavailableCalls) {
+          const failure = {
+            errorCode: 'AGENT_TOOL_NOT_FOUND',
+            statusCode: 400,
+            reason: `tool=${item.name}`,
+            text: `tool=${item.name}; offered=${offered}`,
+          };
+          notifyToolDiagnostic({
+            callId: item.callId,
+            name: item.name,
+            descriptor: { capability: 'unknown', stage: 'execute_capability', toolName: item.name },
+          }, failure, { attempt: 1, round: modelRounds });
+          queueToolResult(item, orchestratorToolFailure(
+            'AGENT_TOOL_NOT_FOUND',
+            `工具「${item.name}」不在本轮可用工具中。${offered ? `本轮只能调用：${offered}。` : '本轮没有可用工具。'}请改用可用工具，或直接说明无法完成。`,
+          ));
+        }
+      }
       // Only a consistently declared, image-only run may finish without a model reply.
-      const batchTarget = imageOnlyBatchTarget(preparedCalls);
+      const batchTarget = imageOnlyBatchTarget(executableCalls);
       if (round === 1) imageOnlyTarget = batchTarget;
       if (nativeSteps.size || imageOnlyTarget !== batchTarget) imageOnlyTarget = 0;
       commitRoundCommentary(result);
@@ -1503,22 +1556,22 @@ async function runAgentKernel({
 
       // Independent reads can skip a blocked call. A batch with side effects must fit
       // before dispatch and must not continue past a blocked prerequisite.
-      const readOnlyBatch = preparedCalls.every(item => item.readOnly);
-      if (!readOnlyBatch && preparedCalls.length > maxToolActions - toolCalls) throw toolLimitError();
-      hasToolActivity = true;
+      const readOnlyBatch = executableCalls.every(item => item.readOnly);
+      if (!readOnlyBatch && executableCalls.length > maxToolActions - toolCalls) throw toolLimitError();
+      if (executableCalls.length) hasToolActivity = true;
       let stopBatch = false;
-      let skippedThisRound = 0;
+      let skippedThisRound = hasUnavailableCalls ? result.functionCalls.length : 0;
       const parallelReadBatch = readOnlyBatch
-        && preparedCalls.length > 1
-        && preparedCalls.length <= maxToolActions - toolCalls
-        && preparedCalls.every(item => item.reusable && !item.selector)
-        && preparedCalls.every(item => item.name !== contract.AGENT_TOOL_NAMES.webSearch)
-        && new Set(preparedCalls.map(item => item.duplicateKey)).size === preparedCalls.length
-        && preparedCalls.every(item => !callAttempts.has(item.duplicateKey));
+        && executableCalls.length > 1
+        && executableCalls.length <= maxToolActions - toolCalls
+        && executableCalls.every(item => item.reusable && !item.selector)
+        && executableCalls.every(item => item.name !== contract.AGENT_TOOL_NAMES.webSearch)
+        && new Set(executableCalls.map(item => item.duplicateKey)).size === executableCalls.length
+        && executableCalls.every(item => !callAttempts.has(item.duplicateKey));
       if (parallelReadBatch) {
-        for (let offset = 0; offset < preparedCalls.length; offset += MAX_PARALLEL_READ_TOOL_CALLS) {
+        for (let offset = 0; offset < executableCalls.length; offset += MAX_PARALLEL_READ_TOOL_CALLS) {
           throwIfStopped();
-          const chunk = preparedCalls.slice(offset, offset + MAX_PARALLEL_READ_TOOL_CALLS);
+          const chunk = executableCalls.slice(offset, offset + MAX_PARALLEL_READ_TOOL_CALLS);
           const settled = await Promise.allSettled(chunk.map(item => {
             const attempt = { reusable: item.reusable, selector: item.selector, failures: 0, round };
             callAttempts.set(item.duplicateKey, attempt);
@@ -1549,7 +1602,7 @@ async function runAgentKernel({
         }
       } else {
         let prerequisiteFailed = false;
-        for (const item of preparedCalls) {
+        for (const item of executableCalls) {
           throwIfStopped();
           const skipCall = output => {
             skippedThisRound += 1;

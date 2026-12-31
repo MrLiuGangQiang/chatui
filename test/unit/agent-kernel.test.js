@@ -765,29 +765,106 @@ async function testAgentKernelStreamsExplicitFinalAnswerInToolCapableRound() {
   assert.strictEqual(result.text, '即时完成');
 }
 
-async function testAgentKernelFailsClosedOnUnknownTool() {
-  let executed = false;
-  let caught = null;
-  await assert.rejects(
-    () => runAgentKernel({
-      request: makeRequest(),
-      driver: fakeDriver(async () => ({
-        text: '',
-        functionCalls: [{ callId: 'call_bad', name: 'not_available', arguments: '{}' }],
-      })),
-      toolRuntime: {
-        listTools() { return [tool('known')]; },
-        async execute() { executed = true; return { content: 'bad' }; },
-      },
+async function testAgentKernelNormalizesUniqueMcpToolAlias() {
+  let executed = null;
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async ({ round, tools, functionOutputs }) => {
+      if (round === 1) {
+        assert.ok(tools.some(item => item.name === 'mcp__authinex__discover_tools'));
+        return { text: '', functionCalls: [toolCall('call_alias', 'discover_tools', { query: 'ticket' })] };
+      }
+      assert.strictEqual(functionOutputs[0].callId, 'call_alias');
+      return { text: '查询完成', functionCalls: [] };
     }),
-    error => {
-      caught = error;
-      return error?.code === 'AGENT_TOOL_NOT_FOUND' && error.message === contract.AGENT_ERROR_MESSAGES.misunderstood;
+    toolRuntime: {
+      listTools: () => [tool('mcp__authinex__discover_tools', {
+        source: 'mcp',
+        serverName: 'AuthineX',
+        toolName: 'discover_tools',
+      })],
+      async execute({ name }) { executed = name; return '{"tools":[]}'; },
     },
-  );
+  });
+  assert.strictEqual(executed, 'mcp__authinex__discover_tools');
+  assert.strictEqual(result.text, '查询完成');
+  assert.strictEqual(result.toolCalls, 1);
+}
+
+async function testAgentKernelReturnsUnknownToolFailureToModel() {
+  let executed = 0;
+  let firstOutput = '';
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async ({ round, functionOutputs }) => {
+      if (round === 1) {
+        return { text: '', functionCalls: [toolCall('call_missing', 'locate_online', {})] };
+      }
+      if (round === 2) {
+        firstOutput = functionOutputs[0].output;
+        return { text: '', functionCalls: [toolCall('call_known', 'lookup', {})] };
+      }
+      assert.strictEqual(functionOutputs[0].output, 'found');
+      return { text: '已改用可用工具完成', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      async execute() { executed += 1; return 'found'; },
+    },
+  });
+  const failure = JSON.parse(firstOutput);
+  assert.strictEqual(failure.error.code, 'AGENT_TOOL_NOT_FOUND');
+  assert.match(failure.error.message, /lookup/);
+  assert.match(failure.error.message, /locate_online/);
+  assert.strictEqual(executed, 1);
+  assert.strictEqual(result.text, '已改用可用工具完成');
+  assert.strictEqual(result.rounds, 3);
+}
+
+async function testAgentKernelSkipsValidCallsWhenBatchContainsUnknownTool() {
+  let executed = false;
+  let firstOutputs = [];
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async ({ round, functionOutputs }) => {
+      if (round === 1) {
+        return { text: '', functionCalls: [
+          toolCall('call_valid', 'lookup', {}),
+          toolCall('call_invalid', 'not_available', {}),
+        ] };
+      }
+      firstOutputs = functionOutputs;
+      return { text: '请使用可用工具重试。', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      async execute() { executed = true; return 'bad'; },
+    },
+  });
   assert.strictEqual(executed, false);
-  assert.match(caught.diagnostic, /tool=not_available/);
-  assert.match(caught.diagnostic, /offered=known/);
+  assert.strictEqual(firstOutputs.length, 2);
+  const byId = new Map(firstOutputs.map(output => [output.callId, JSON.parse(output.output)]));
+  assert.strictEqual(byId.get('call_invalid').error.code, 'AGENT_TOOL_NOT_FOUND');
+  assert.strictEqual(byId.get('call_valid').error.code, 'AGENT_TOOL_LOOP_STOPPED');
+  assert.strictEqual(result.text, '请使用可用工具重试。');
+}
+
+async function testAgentKernelFailsClosedAfterRepeatedUnknownToolCalls() {
+  let rounds = 0;
+  let executed = false;
+  await assert.rejects(runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async ({ round }) => {
+      rounds = round;
+      return { text: '', functionCalls: [toolCall('call_bad_' + round, 'not_available', {})] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('known')],
+      async execute() { executed = true; return 'bad'; },
+    },
+  }), error => error?.code === 'AGENT_TOOL_NO_PROGRESS');
+  assert.strictEqual(rounds, MAX_STALLED_ROUNDS);
+  assert.strictEqual(executed, false);
 }
 
 async function testAgentKernelUsesPlainCopyForInvalidToolArguments() {
@@ -2873,7 +2950,10 @@ module.exports = [
   testAgentKernelPreservesLargeNonStreamingTextBlockWithoutTruncation,
   testAgentKernelDoesNotBackfillAfterStreamedText,
   testAgentKernelStreamsExplicitFinalAnswerInToolCapableRound,
-  testAgentKernelFailsClosedOnUnknownTool,
+  testAgentKernelNormalizesUniqueMcpToolAlias,
+  testAgentKernelReturnsUnknownToolFailureToModel,
+  testAgentKernelSkipsValidCallsWhenBatchContainsUnknownTool,
+  testAgentKernelFailsClosedAfterRepeatedUnknownToolCalls,
   testAgentKernelUsesPlainCopyForInvalidToolArguments,
   testAgentKernelReturnsSafeToolFailureToModel,
   testAgentKernelRecordsRedactedToolFailureDiagnostic,

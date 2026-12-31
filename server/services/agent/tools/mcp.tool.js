@@ -130,12 +130,39 @@ function selectorServiceLines(servers = [], totalBudget = 0, { activeServerId = 
   });
 }
 
+function escapeRegExp(value = '') {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function qualifyToolReferences(text, tools = []) {
+  let result = String(text || '');
+  if (!result) return '';
+  const replacements = [];
+  const seen = new Set();
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    const rawName = stringValue(tool?.toolName);
+    const modelName = stringValue(tool?.modelName || tool?.name);
+    if (!rawName || !modelName || rawName === modelName || seen.has(rawName)) continue;
+    seen.add(rawName);
+    replacements.push([rawName, modelName]);
+  }
+  replacements.sort((left, right) => right[0].length - left[0].length);
+  for (const [rawName, modelName] of replacements) {
+    const pattern = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(rawName)}(?![A-Za-z0-9_-])`, 'g');
+    result = result.replace(pattern, modelName);
+  }
+  return result;
+}
+
 function mcpInstructionForServer(server = {}) {
+  const tools = Array.isArray(server.tools) ? server.tools : [];
   const businessDescription = stringValue(server.businessDescriptionMarkdown || server.businessDescriptionText);
+  const usageInstructions = qualifyToolReferences(server.usageInstructions, tools);
+  const serverInstructions = qualifyToolReferences(server.serverInstructions, tools);
   const parts = [];
-  if (server.usageInstructions) parts.push(server.usageInstructions);
-  if (server.serverInstructions) {
-    parts.push(`MCP 服务端说明：\n${server.serverInstructions}`);
+  if (usageInstructions) parts.push(usageInstructions);
+  if (serverInstructions) {
+    parts.push(`MCP 服务端说明：\n${serverInstructions}`);
   }
   const instructions = parts.join('\n\n').trim();
   if (!businessDescription && !instructions) return null;

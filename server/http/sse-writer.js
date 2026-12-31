@@ -3,7 +3,6 @@
 const DEFAULT_HEARTBEAT_MS = 15_000;
 const DEFAULT_DRAIN_TIMEOUT_MS = 10_000;
 const MAX_WRITE_CHUNK_BYTES = 16 * 1024;
-const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
 function unrefTimer(timer) {
   try { timer?.unref?.(); } catch {}
@@ -29,7 +28,6 @@ function utf8Chunks(value, maxBytes = MAX_WRITE_CHUNK_BYTES) {
 function createSseWriter(res, options = {}) {
   const heartbeatMs = Number.isFinite(options.heartbeatMs) ? options.heartbeatMs : DEFAULT_HEARTBEAT_MS;
   const drainTimeoutMs = Number.isFinite(options.drainTimeoutMs) ? options.drainTimeoutMs : DEFAULT_DRAIN_TIMEOUT_MS;
-  const maxFrameBytes = Number.isFinite(options.maxFrameBytes) ? options.maxFrameBytes : MAX_FRAME_BYTES;
   const setTimeoutImpl = options.setTimeoutImpl || setTimeout;
   const clearTimeoutImpl = options.clearTimeoutImpl || clearTimeout;
   const setIntervalImpl = options.setIntervalImpl || setInterval;
@@ -170,10 +168,8 @@ function createSseWriter(res, options = {}) {
   function enqueue(frame, onAccepted) {
     if (closed || closing || activeFrame) return false;
     const text = String(frame || '');
-    if (Buffer.byteLength(text, 'utf8') > maxFrameBytes) {
-      destroyResponse('frame-too-large');
-      return false;
-    }
+    // Frames are split into UTF-8-safe write chunks below; never reject a
+    // complete model or tool output merely because it exceeds one frame.
     activeFrame = {
       chunks: utf8Chunks(text),
       index: 0,
@@ -227,6 +223,5 @@ module.exports = {
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_DRAIN_TIMEOUT_MS,
   MAX_WRITE_CHUNK_BYTES,
-  MAX_FRAME_BYTES,
   createSseWriter,
 };

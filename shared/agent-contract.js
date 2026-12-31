@@ -22,8 +22,6 @@
   const AGENT_MCP_TIMEOUT_DEFAULT_MS = 30 * 1000;
   const AGENT_MCP_TIMEOUT_MAX_MS = 120 * 1000;
   const AGENT_TOOL_DEFINITION_BUDGET = 512 * 1024;
-  const AGENT_TOOL_OUTPUT_BUDGET = 512 * 1024;
-  const AGENT_TOOL_RESULT_CONTEXT_BUDGET = 512 * 1024;
   const MCP_SELECTOR_DESCRIPTION_MAX = 16 * 1024;
   const AGENT_RUN_TIMEOUT_MAX_MS = 30 * 60 * 1000;
   const AGENT_RUN_TIMEOUT_DEFAULT_MS = AGENT_RUN_TIMEOUT_MAX_MS;
@@ -57,11 +55,6 @@
   const AGENT_MAX_TRACE_DIAGNOSTIC = 2048;
   const AGENT_MAX_TRACE_PROGRESS_TEXT = 16 * 1024;
   const AGENT_MAX_TRACE_STREAM_TEXT = 64 * 1024;
-  // The Responses driver bounds each upstream response to 8 MiB. The event
-  // delta cap must not be smaller, otherwise a complete non-streaming text
-  // block would be silently truncated before reaching the Job state.
-  const AGENT_MAX_MODEL_RESPONSE_BYTES = 8 * 1024 * 1024;
-  const AGENT_MAX_EVENT_DELTA = AGENT_MAX_MODEL_RESPONSE_BYTES;
   const HISTORY_RESOURCE_MARKER_PREFIX = '[[chatui-history-resource:';
   const HISTORY_RESOURCE_MARKER_SUFFIX = ']]';
   const HISTORY_RESOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -277,10 +270,6 @@
     if (typeof descriptor.timeoutMs !== 'number' || !Number.isFinite(descriptor.timeoutMs)
       || descriptor.timeoutMs <= 0 || descriptor.timeoutMs > AGENT_RUN_TIMEOUT_MAX_MS) {
       invalid('Agent tool timeoutMs is invalid');
-    }
-    if (typeof descriptor.outputBudgetBytes !== 'number' || !Number.isFinite(descriptor.outputBudgetBytes)
-      || descriptor.outputBudgetBytes <= 0 || descriptor.outputBudgetBytes > AGENT_TOOL_OUTPUT_BUDGET) {
-      invalid('Agent tool outputBudgetBytes is invalid');
     }
     return descriptor;
   }
@@ -701,7 +690,7 @@
     if (summary) event.summary = summary;
     const status = normalizeStatus(input.status);
     if (status) event.status = status;
-    if (typeof input.delta === 'string' && input.delta) event.delta = input.delta.slice(0, AGENT_MAX_EVENT_DELTA);
+    if (typeof input.delta === 'string' && input.delta) event.delta = input.delta;
     return Object.freeze(event);
   }
 
@@ -839,8 +828,6 @@
     AGENT_MCP_TIMEOUT_DEFAULT_MS,
     AGENT_MCP_TIMEOUT_MAX_MS,
     AGENT_TOOL_DEFINITION_BUDGET,
-    AGENT_TOOL_OUTPUT_BUDGET,
-    AGENT_TOOL_RESULT_CONTEXT_BUDGET,
     MCP_SELECTOR_DESCRIPTION_MAX,
     AGENT_RUN_TIMEOUT_DEFAULT_MS,
     AGENT_RUN_TIMEOUT_MAX_MS,
@@ -857,8 +844,6 @@
     AGENT_MAX_TRACE_DIAGNOSTIC,
     AGENT_MAX_TRACE_PROGRESS_TEXT,
     AGENT_MAX_TRACE_STREAM_TEXT,
-    AGENT_MAX_MODEL_RESPONSE_BYTES,
-    AGENT_MAX_EVENT_DELTA,
     HISTORY_RESOURCE_MARKER_PREFIX,
     HISTORY_RESOURCE_MARKER_SUFFIX,
     AGENT_INTERRUPTED_TURN_NOTICE,

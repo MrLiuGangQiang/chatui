@@ -4,6 +4,7 @@ const assert = require('assert');
 const { Readable } = require('stream');
 const { ConcurrencyLimiter } = require('../../server/concurrency');
 const contract = require('../../shared/agent-contract');
+const { estimateMessagesTokens, inputBudgetForContextWindow } = require('../../shared/config/context-budget');
 const {
   AGENT_SYSTEM_PROMPT,
   AGENT_FINALIZE_NOTICE,
@@ -297,15 +298,11 @@ function testResponsesPayloadBuildsMultimodalInputAndTools() {
   }]);
 }
 
-async function testResponsesDriverDeclaresContextDerivedOutputBudget() {
+async function testResponsesDriverDoesNotCapModelOutputTokens() {
   const request = makeRequest();
-  const direct = buildResponsesPayload({
-    request,
-    input: buildAgentInput(request),
-    maxOutputTokens: 12345,
-  });
-  assert.strictEqual(direct.max_output_tokens, 12345,
-    'the Responses payload must carry the explicit output budget instead of relying on a gateway default');
+  const direct = buildResponsesPayload({ request, input: buildAgentInput(request) });
+  assert.strictEqual(Object.hasOwn(direct, 'max_output_tokens'), false,
+    'the Responses payload must not set an output token budget');
 
   const calls = [];
   const session = createResponsesDriver({
@@ -321,10 +318,9 @@ async function testResponsesDriverDeclaresContextDerivedOutputBudget() {
   } finally {
     session.close();
   }
-  assert.strictEqual(calls.at(-1).body.max_output_tokens, 65536,
-    'the driver must reserve a quarter of the configured context window for long answers');
+  assert.strictEqual(Object.hasOwn(calls.at(-1).body, 'max_output_tokens'), false,
+    'the driver must leave model output capacity to the model');
 }
-
 function testResponsesPayloadPrefersDedicatedAgentModel() {
   const request = makeRequest({ model: { chat: 'chat-fallback', agent: 'qwen-plus', search: 'search-only' } });
   const payload = buildResponsesPayload({
@@ -1956,19 +1952,63 @@ async function testResponsesDriverChecksOnlyTerminalSseCallStatuses() {
   }
 }
 
-async function testResponsesDriverRejectsOversizedNonStreamingResponse() {
+async function testResponsesDriverPreservesLargeNonStreamingResponse() {
   const calls = [];
-  const oversized = { output_text: 'x'.repeat(8 * 1024 * 1024 + 1024) };
+  const largeText = 'x'.repeat(8 * 1024 * 1024 + 1024);
+  const largeResponse = {
+    status: 'completed',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: largeText }],
+    }],
+  };
   const driver = createResponsesDriver({
     baseUrl: 'https://api.example.com/v1',
-    upstreamFetch: mockUpstreamHandler([jsonResponse(oversized)], calls),
+    upstreamFetch: mockUpstreamHandler([jsonResponse(largeResponse)], calls),
   });
   const session = driver.createSession({ request: makeRequest() });
-  await assert.rejects(
-    () => session.runTurn({ round: 1 }),
-    error => error.code === 'AGENT_RESPONSE_TOO_LARGE',
-  );
+  try {
+    const result = await session.runTurn({ round: 1 });
+    assert.strictEqual(result.text, largeText, 'non-streaming model output must not be rejected by a fixed byte cap');
+  } finally {
+    session.close();
+  }
   assert.strictEqual(calls.length, 1);
+}
+
+async function testResponsesDriverPreservesLargeStreamingDelta() {
+  const largeText = 'x'.repeat(8 * 1024 * 1024 + 1024);
+  const body = [
+    sseEvent({ type: 'response.output_text.delta', delta: largeText }),
+    sseEvent({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: largeText }],
+        }],
+      },
+    }),
+  ].join('');
+  const deltas = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([streamResponse(body)], []),
+  });
+  const session = driver.createSession({
+    request: makeRequest(),
+    onTextDelta: delta => deltas.push(delta),
+  });
+  try {
+    const result = await session.runTurn({ round: 1 });
+    assert.strictEqual(result.text, largeText, 'streamed model output must not be rejected by a fixed byte cap');
+    assert.strictEqual(deltas.join(''), largeText, 'the streamed delta must reach the kernel without truncation');
+  } finally {
+    session.close();
+  }
 }
 
 async function testAgentKernelWithResponsesDriverKeepsEarlyNarrationOutOfTheAnswer() {
@@ -2026,7 +2066,6 @@ async function testAgentKernelWithResponsesDriverKeepsEarlyNarrationOutOfTheAnsw
           toolName: 'query',
           serverName: 'orders',
           timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
-          outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
         }];
       },
       async execute() {
@@ -2390,7 +2429,6 @@ async function testAgentKernelExecutesImageToolFromStreamedDsmlCall() {
     effect: 'state_change',
     cachePolicy: 'never',
     timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
-    outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
     toolName: 'image_generate',
   };
   const result = await runAgentKernel({
@@ -2523,7 +2561,6 @@ async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsml
     effect: 'none',
     cachePolicy: 'reuse',
     timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
-    outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
     toolName: 'image_generate',
   };
   const result = await runAgentKernel({
@@ -2549,35 +2586,6 @@ async function testAgentKernelWithResponsesDriverCompletesImageTaskWhenFinalDsml
   assert.deepStrictEqual(events.filter(event => event.type === 'text_delta'), [],
     'DSML tool markup must never leak to any streaming text event');
   assert.ok(!JSON.stringify(result).includes('DSML'));
-}
-
-async function testResponsesDriverRetriesWithoutUnsupportedOutputBudgetParameter() {
-  const calls = [];
-  const rejection = jsonResponse({
-    error: {
-      code: 'unsupported_parameter',
-      param: 'max_output_tokens',
-      message: 'Unsupported parameter: max_output_tokens',
-    },
-  }, 400);
-  const success = jsonResponse({
-    status: 'completed',
-    output: [{ type: 'output_text', text: 'ok' }],
-  });
-  const session = createResponsesDriver({
-    baseUrl: 'https://api.example.com/v1',
-    upstreamFetch: mockUpstreamHandler([rejection, success], calls),
-  }).createSession({ request: makeRequest() });
-  try {
-    const result = await session.runTurn();
-    assert.strictEqual(result.text, 'ok');
-  } finally {
-    session.close();
-  }
-  assert.strictEqual(calls.length, 2,
-    'an upstream that rejects max_output_tokens must be retried without that optional budget field');
-  assert.strictEqual(calls[0].body.max_output_tokens, 65536);
-  assert.strictEqual(Object.hasOwn(calls[1].body, 'max_output_tokens'), false);
 }
 
 function testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter() {
@@ -2644,6 +2652,48 @@ async function testResponsesDriverAppliesContextBudgetToHistoryBeforeSending() {
   assert.strictEqual(outboundInput.at(-1).role, 'user');
   assert.ok(JSON.stringify(outboundInput.at(-1)).includes('current request'));
   assert.ok(!JSON.stringify(outboundInput).includes('old user 23 '), 'the oldest trimmed turn must not be sent after budget enforcement');
+}
+
+async function testResponsesDriverDropsOldestToolPairsAtContextWindowBudget() {
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    contextWindowTokens: 4096,
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({ status: 'completed', output: [{ type: 'function_call', call_id: 'old_call', name: 'lookup', arguments: '{}' }] }),
+      jsonResponse({ status: 'completed', output: [{ type: 'function_call', call_id: 'new_call', name: 'lookup', arguments: '{}' }] }),
+      jsonResponse({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] }] }),
+    ], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  try {
+    const first = await session.runTurn({ round: 1, tools: [] });
+    assert.strictEqual(first.functionCalls[0].callId, 'old_call');
+    const second = await session.runTurn({
+      round: 2,
+      tools: [],
+      functionOutputs: [{ callId: 'old_call', name: 'lookup', output: 'OLD ' + 'x'.repeat(30000) }],
+    });
+    assert.strictEqual(second.functionCalls[0].callId, 'new_call');
+    const third = await session.runTurn({
+      round: 3,
+      tools: [],
+      historyOutputs: [
+        { callId: 'old_call', name: 'lookup', output: 'OLD ' + 'x'.repeat(30000) },
+        { callId: 'new_call', name: 'lookup', output: 'NEW_RESULT' },
+      ],
+    });
+    assert.strictEqual(third.text, 'done');
+  } finally {
+    session.close();
+  }
+
+  const outbound = calls[2].body.input;
+  const serialized = JSON.stringify(outbound);
+  assert.ok(!serialized.includes('old_call'), 'old tool call and output must be dropped together when the context window is exceeded');
+  assert.strictEqual(outbound.filter(item => item.call_id === 'new_call').length, 2, 'new tool call and output must remain paired');
+  const inputBudget = inputBudgetForContextWindow(4096) - 256;
+  assert.ok(estimateMessagesTokens(outbound) <= inputBudget, 'outbound tool history must stay within the configured context window budget');
 }
 
 async function testResponsesDriverReservesContextForToolDefinitions() {
@@ -3068,19 +3118,19 @@ module.exports = [
   testAgentSystemPromptDefinesImageBatchesAndLimits,
   testAgentSystemPromptDefinesRecencyAndContextPriority,
   testResponsesPayloadBuildsMultimodalInputAndTools,
-  testResponsesDriverDeclaresContextDerivedOutputBudget,
+  testResponsesDriverDoesNotCapModelOutputTokens,
   testResponsesPayloadPrefersDedicatedAgentModel,
   testResponsesPayloadSetsRequiredToolChoiceForToolPhase,
   testResponsesPayloadDisablesReasoningWithoutModelNameHeuristics,
   testResponsesDriverDropsReadyHandoffFromReplayHistory,
   testResponsesDriverMapsUnsupportedToolChoiceError,
   testResponsesDriverDoesNotMisclassifyUnsupportedNonToolParameter,
-  testResponsesDriverRetriesWithoutUnsupportedOutputBudgetParameter,
   testAgentKernelWithResponsesDriverKeepsEarlyNarrationOutOfTheAnswer,
   testBuildAgentInputKeepsHistoryImagesOutOfCurrentTurnEvidence,
   testBuildAgentInputClosesSupersededUserRequestBeforeCurrentTask,
   testResponsesDriverStreamsReasoningAndFunctionCallsThenReplaysOutputs,
   testResponsesDriverAppliesContextBudgetToHistoryBeforeSending,
+  testResponsesDriverDropsOldestToolPairsAtContextWindowBudget,
   testResponsesDriverReservesContextForToolDefinitions,
   testBuildAgentInputKeepsDeferredResourcesMetadataOnlyUntilLoaded,
   testResponsesDriverRebuildsInputAfterOnDemandResourceLoad,
@@ -3119,5 +3169,6 @@ module.exports = [
   testResponsesDriverRejectsInvalidToolCallsAndUnexpectedNativeSearch,
   testResponsesDriverRejectsUnfinishedCallsInCompletedBatches,
   testResponsesDriverChecksOnlyTerminalSseCallStatuses,
-  testResponsesDriverRejectsOversizedNonStreamingResponse,
+  testResponsesDriverPreservesLargeNonStreamingResponse,
+  testResponsesDriverPreservesLargeStreamingDelta,
 ];

@@ -13,7 +13,9 @@ const { sendJobNotFound } = require('./http-contract');
 const { StringDecoder } = require('string_decoder');
 
 const CHAT_BODY_BYTES = 2 * 1024 * 1024;
-const CHAT_VISUAL_BODY_BYTES = 12 * 1024 * 1024;
+// A 20 MiB compressed image attachment batch expands to ~27 MiB in Base64 JSON;
+// keep prompt and metadata headroom without reaching the 72 MiB file ceiling.
+const CHAT_VISUAL_BODY_BYTES = 32 * 1024 * 1024;
 const CHAT_FILE_BODY_BYTES = 72 * 1024 * 1024;
 const MAX_FILE_INPUT_DECODED_BYTES = fileInputs.MAX_REQUEST_BYTES;
 const MAX_FILE_DATA_MEDIA_TYPE_BYTES = 255;
@@ -141,9 +143,9 @@ function inspectResponsesFileData(body, { requestUrl = '', maxDecodedBytes = MAX
     const inspected = inspectFileDataUri(part.file_data);
     decodedBytes += inspected.decodedBytes;
     fileDataBytes += inspected.fileDataBytes;
-    if (decodedBytes >= decodedLimit) {
+    if (decodedBytes > decodedLimit) {
       throw fileInputError(
-        '本次上传的文件合计必须小于 10 MB',
+        '本次上传的文件合计不能超过 20 MB',
         'FILE_INPUT_REQUEST_TOO_LARGE',
         413
       );

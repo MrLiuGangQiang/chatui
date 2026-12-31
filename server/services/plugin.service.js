@@ -15,11 +15,10 @@ const DEFAULT_DISCOVERY_TIMEOUT_MS = 10 * 1000;
 const DEFAULT_DISCOVERY_REFRESH_TIMEOUT_MS = 30 * 1000;
 const DEFAULT_DISCOVERY_CONCURRENCY = 4;
 const MAX_DISCOVERY_PAGES = 1024;
+// Discovery and error envelopes keep a bounded read. Tool calls are read
+// without a transport cap so their output is not truncated before the model
+// sees it.
 const MAX_RESULT_BYTES = 512 * 1024;
-// Tool calls may carry inline images that are discarded before entering the
-// model context. Read a bounded transport envelope separately so a 700 KiB
-// ticket with screenshots is not rejected before the 512 KiB text cap applies.
-const MAX_TOOL_CALL_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DEFAULT_ROUTING_METADATA_LOCAL_TTL_MS = 5 * 60 * 1000;
 
@@ -460,11 +459,14 @@ async function safeFetch(url, options = {}, fetchImpl = fetch, assertUrlImpl = a
 }
 
 async function readBoundedText(response, maxBytes = MAX_RESULT_BYTES) {
-  const limit = Math.max(1, Number(maxBytes) || MAX_RESULT_BYTES);
-  const declared = Number(response.headers.get('content-length') || 0);
-  if (Number.isFinite(declared) && declared > limit) {
-    try { response.body?.cancel?.(); } catch {}
-    throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
+  const limit = Number(maxBytes);
+  const bounded = Number.isFinite(limit) && limit > 0;
+  if (bounded) {
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (Number.isFinite(declared) && declared > limit) {
+      try { response.body?.cancel?.(); } catch {}
+      throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
+    }
   }
   const reader = response.body?.getReader?.();
   if (!reader) return '';
@@ -474,10 +476,12 @@ async function readBoundedText(response, maxBytes = MAX_RESULT_BYTES) {
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    received += value?.byteLength || 0;
-    if (received > limit) {
-      try { await reader.cancel(); } catch {}
-      throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
+    if (bounded) {
+      received += value?.byteLength || 0;
+      if (received > limit) {
+        try { await reader.cancel(); } catch {}
+        throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
+      }
     }
     text += decoder.decode(value, { stream: true });
   }
@@ -545,9 +549,10 @@ function parseMcpMessage(text = '', requestId = '') {
 }
 
 async function readMcpRpcMessage(response, requestId = '', { maxBytes = MAX_RESULT_BYTES } = {}) {
-  const limit = Math.max(1, Number(maxBytes) || MAX_RESULT_BYTES);
+  const limit = Number(maxBytes);
+  const bounded = Number.isFinite(limit) && limit > 0;
   if (!responseContentType(response).includes('text/event-stream')) {
-    return parseMcpMessage(await readBoundedText(response, limit), requestId);
+    return parseMcpMessage(await readBoundedText(response, bounded ? limit : 0), requestId);
   }
   const reader = response.body?.getReader?.();
   if (!reader) return {};
@@ -572,10 +577,12 @@ async function readMcpRpcMessage(response, requestId = '', { maxBytes = MAX_RESU
         streamEnded = true;
         break;
       }
-      received += Number(value?.byteLength) || 0;
-      if (received > limit) {
-        try { await reader.cancel(); } catch {}
-        throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
+      if (bounded) {
+        received += Number(value?.byteLength) || 0;
+        if (received > limit) {
+          try { await reader.cancel(); } catch {}
+          throw pluginError('插件返回内容过大', 'PLUGIN_RESULT_TOO_LARGE');
+        }
       }
       buffer += decoder.decode(value, { stream: true });
       const blocks = buffer.split(/\r?\n\r?\n/);
@@ -599,27 +606,10 @@ async function readMcpRpcMessage(response, requestId = '', { maxBytes = MAX_RESU
   }
 }
 
-function truncateUtf8(value, maxBytes = MAX_RESULT_BYTES) {
-  const text = String(value ?? '');
-  const total = Buffer.byteLength(text, 'utf8');
-  if (total <= maxBytes) return text;
-  const marker = `\n[工具输出已截断：原始 ${total} 字节]`;
-  let budget = Math.max(0, maxBytes - Buffer.byteLength(marker, 'utf8'));
-  let result = '';
-  let used = 0;
-  for (const character of text) {
-    const size = Buffer.byteLength(character, 'utf8');
-    if (used + size > budget) break;
-    result += character;
-    used += size;
-  }
-  return result + marker;
-}
-
 function normalizeResult(value) {
   if (typeof value === 'string') {
     if (!value.trim()) throw pluginError('MCP 工具没有返回可用内容', 'MCP_RESPONSE_INVALID', 502);
-    return truncateUtf8(value);
+    return value;
   }
   let serialized;
   try {
@@ -630,7 +620,7 @@ function normalizeResult(value) {
   if (typeof serialized !== 'string' || !serialized.trim()) {
     throw pluginError('MCP 工具没有返回可用内容', 'MCP_RESPONSE_INVALID', 502);
   }
-  return truncateUtf8(serialized);
+  return serialized;
 }
 
 function boundedOption(value, fallback, min, max) {
@@ -878,7 +868,7 @@ function createPluginService(options = {}) {
         },
       );
     }
-    const responseLimit = method === 'tools/call' ? MAX_TOOL_CALL_RESPONSE_BYTES : MAX_RESULT_BYTES;
+    const responseLimit = method === 'tools/call' ? 0 : MAX_RESULT_BYTES;
     const message = await readMcpRpcMessage(response, requestId, { maxBytes: responseLimit });
     const nextSession = response.headers.get('mcp-session-id');
     if (nextSession) mcpSessions.set(sessionKey, nextSession);

@@ -3,8 +3,6 @@
 const contract = require('../../../shared/agent-contract');
 const { diagnosticField, redactDiagnosticText } = require('../../logging/diagnostics');
 
-const MAX_TOOL_OUTPUT_BYTES = contract.AGENT_TOOL_OUTPUT_BUDGET;
-const MAX_TOOL_RESULT_CONTEXT_BYTES = contract.AGENT_TOOL_RESULT_CONTEXT_BUDGET;
 const MAX_TOOL_DEFINITION_BYTES = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_IDENTICAL_TOOL_CALLS = 2;
 const MAX_STALLED_ROUNDS = 3;
@@ -76,31 +74,6 @@ function stableStringify(value) {
   return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
 }
 
-function truncateUtf8Bytes(value = '', maxBytes = 0) {
-  const text = String(value ?? '');
-  const originalBytes = contract.utf8ByteLength(text);
-  const limit = Math.max(0, Math.floor(Number(maxBytes) || 0));
-  if (originalBytes <= limit) return { text, truncated: false, originalBytes, keptBytes: originalBytes };
-  let keptBytes = 0;
-  let result = '';
-  for (const character of text) {
-    const bytes = contract.utf8ByteLength(character);
-    if (keptBytes + bytes > limit) break;
-    result += character;
-    keptBytes += bytes;
-  }
-  return { text: result, truncated: true, originalBytes, keptBytes };
-}
-
-function fitUtf8WithMarker(value = '', marker = '', maxBytes = MAX_TOOL_OUTPUT_BYTES) {
-  const text = String(value ?? '');
-  const suffix = String(marker ?? '');
-  const suffixBytes = contract.utf8ByteLength(suffix);
-  if (suffixBytes >= maxBytes) return truncateUtf8Bytes(suffix, maxBytes).text;
-  const head = truncateUtf8Bytes(text, maxBytes - suffixBytes).text;
-  return `${head}${suffix}`;
-}
-
 function parseToolArguments(value) {
   if (typeof value !== 'string') return { ok: false, value: {} };
   const raw = value.trim();
@@ -148,46 +121,30 @@ function unwrapNestedToolArguments(parsed, descriptor = {}) {
   return { value: parsed, repaired: false };
 }
 
-function toolOutputDigest(value = '') {
-  const normalized = String(value ?? '').replace(/\s+/g, ' ').trim();
-  if (!normalized || ['{}', '[]', 'null', '\"\"'].includes(normalized)) return 'empty';
-  let hash = 2166136261;
-  for (let index = 0; index < normalized.length; index += 1) {
-    hash ^= normalized.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `${normalized.length}:${(hash >>> 0).toString(16)}`;
-}
-
-function normalizeToolOutput(value, maxBytes = MAX_TOOL_OUTPUT_BYTES) {
-  let output = '';
+function normalizeToolOutput(value) {
   if (typeof value === 'string') {
     if (!value.trim()) throw kernelError('工具返回了空内容。', 'AGENT_TOOL_RESULT_INVALID', 502);
-    output = value;
-  } else {
-    if (value === undefined || value === null) {
-      throw kernelError('工具返回了空内容。', 'AGENT_TOOL_RESULT_INVALID', 502);
-    }
-    try {
-      output = JSON.stringify(value);
-    } catch {
-      throw kernelError('工具返回内容无法序列化。', 'AGENT_TOOL_RESULT_INVALID', 502);
-    }
-    if (typeof output !== 'string') {
-      throw kernelError('工具返回内容无法序列化。', 'AGENT_TOOL_RESULT_INVALID', 502);
-    }
+    return value;
   }
-  const limit = Math.min(MAX_TOOL_OUTPUT_BYTES, Math.max(1, Math.floor(Number(maxBytes) || MAX_TOOL_OUTPUT_BYTES)));
-  const originalBytes = contract.utf8ByteLength(output);
-  if (originalBytes <= limit) return output;
-  const marker = `\n[tool output truncated: original ${originalBytes} bytes, digest ${toolOutputDigest(output)}]`;
-  return fitUtf8WithMarker(output, marker, limit);
+  if (value === undefined || value === null) {
+    throw kernelError('工具返回了空内容。', 'AGENT_TOOL_RESULT_INVALID', 502);
+  }
+  let output = '';
+  try {
+    output = JSON.stringify(value);
+  } catch {
+    throw kernelError('工具返回内容无法序列化。', 'AGENT_TOOL_RESULT_INVALID', 502);
+  }
+  if (typeof output !== 'string') {
+    throw kernelError('工具返回内容无法序列化。', 'AGENT_TOOL_RESULT_INVALID', 502);
+  }
+  return output;
 }
 
-function normalizeExecutionResult(result, maxOutputBytes = MAX_TOOL_OUTPUT_BYTES) {
+function normalizeExecutionResult(result) {
   if (typeof result === 'string') {
     if (!result.trim()) throw kernelError('工具返回了空内容。', 'AGENT_TOOL_RESULT_INVALID', 502);
-    return { content: normalizeToolOutput(result, maxOutputBytes), artifacts: [], display: null };
+    return { content: normalizeToolOutput(result), artifacts: [], display: null };
   }
   if (!isPlainObject(result)) {
     throw kernelError('工具返回结果格式无效。', 'AGENT_TOOL_RESULT_INVALID', 502);
@@ -214,18 +171,16 @@ function normalizeExecutionResult(result, maxOutputBytes = MAX_TOOL_OUTPUT_BYTES
     throw kernelError('工具返回的展示信息格式无效。', 'AGENT_TOOL_RESULT_INVALID', 502);
   }
   return {
-    content: normalizeToolOutput(rawContent, maxOutputBytes),
+    content: normalizeToolOutput(rawContent),
     artifacts,
     display,
   };
 }
 
-function appendToolGuidance(output = '', guidance = '', maxBytes = MAX_TOOL_OUTPUT_BYTES) {
-  const limit = Math.min(MAX_TOOL_OUTPUT_BYTES, Math.max(1, Math.floor(Number(maxBytes) || MAX_TOOL_OUTPUT_BYTES)));
+function appendToolGuidance(output = '', guidance = '') {
   const note = String(guidance || '').trim();
-  if (!note) return normalizeToolOutput(output, limit);
-  const suffix = `\n\n【编排约束】${note}`;
-  return normalizeToolOutput(fitUtf8WithMarker(String(output ?? '').trimEnd(), suffix, limit), limit);
+  if (!note) return normalizeToolOutput(output);
+  return normalizeToolOutput(String(output ?? '').trimEnd() + '\n\n【编排约束】' + note);
 }
 
 function orchestratorToolFailure(code, message) {
@@ -284,49 +239,12 @@ function toolFailureDiagnostic(item, error, { attempt = 0, round = 0 } = {}) {
   };
 }
 
-function compressedToolResultMarker(entry = {}) {
-  return `[较早的工具结果已压缩：call_id=${String(entry.callId || '')}，原始 ${Number(entry.originalBytes) || 0} 字节，摘要 ${String(entry.digest || 'empty')}]`;
-}
-
 function createToolResultEntry({ callId, name, output }) {
-  const content = normalizeToolOutput(output);
   return {
     callId: String(callId || ''),
     name: String(name || ''),
-    output: content,
-    originalBytes: contract.utf8ByteLength(content),
-    digest: toolOutputDigest(content),
-    compressed: false,
+    output: normalizeToolOutput(output),
   };
-}
-
-function projectToolResultContext(entries = []) {
-  const projected = entries.map(entry => ({
-    ...entry,
-    output: String(entry.output ?? ''),
-    bytes: contract.utf8ByteLength(String(entry.output ?? '')),
-  }));
-  let totalBytes = projected.reduce((sum, entry) => sum + entry.bytes, 0);
-  if (totalBytes <= MAX_TOOL_RESULT_CONTEXT_BYTES) {
-    return projected.map(entry => ({ callId: entry.callId, name: entry.name, output: entry.output }));
-  }
-  for (let index = 0; index < projected.length - 1 && totalBytes > MAX_TOOL_RESULT_CONTEXT_BYTES; index += 1) {
-    const entry = projected[index];
-    if (entry.compressed) continue;
-    const marker = compressedToolResultMarker(entry);
-    const markerBytes = contract.utf8ByteLength(marker);
-    if (markerBytes >= entry.bytes) continue;
-    totalBytes -= entry.bytes - markerBytes;
-    projected[index] = { ...entry, output: marker, bytes: markerBytes, compressed: true };
-  }
-  if (totalBytes > MAX_TOOL_RESULT_CONTEXT_BYTES) {
-    throw kernelError(
-      '累计工具输出超过 512 KiB 上限，已停止处理。请缩小查询范围后重试。',
-      'AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED',
-      502,
-    );
-  }
-  return projected.map(entry => ({ callId: entry.callId, name: entry.name, output: entry.output }));
 }
 
 const FATAL_TOOL_CODES = new Set([
@@ -339,7 +257,6 @@ const FATAL_TOOL_CODES = new Set([
   'AGENT_TOOL_DUPLICATE',
   'AGENT_TOOL_RESULT_INVALID',
   'AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED',
-  'AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED',
   'AGENT_TOOL_LIMIT_EXCEEDED',
   'AGENT_RESOURCE_INVALID',
   'AGENT_IMAGE_MODEL_REQUIRED',
@@ -379,7 +296,6 @@ function normalizeDescriptor(descriptor) {
     effect: descriptor.effect,
     cachePolicy: descriptor.cachePolicy,
     timeoutMs: descriptor.timeoutMs,
-    outputBudgetBytes: descriptor.outputBudgetBytes,
     toolName: descriptor.toolName.trim().slice(0, 120),
   };
   const serverName = typeof descriptor.serverName === 'string' ? descriptor.serverName.trim().slice(0, 120) : '';
@@ -630,7 +546,6 @@ function kernelFailureSummary(error = {}) {
     AGENT_TOOL_LIMIT_EXCEEDED: '能力调用次数超过上限，已停止',
     AGENT_IMAGE_LIMIT_EXCEEDED: '图片数量或总大小达到上限，已有图片已保留',
     AGENT_TOOL_DEFINITION_BUDGET_EXCEEDED: '工具定义超过上限，已停止',
-    AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED: '累计工具输出超过上限，已停止',
     AGENT_TOOL_RESULT_INVALID: '工具返回结果无效，已停止',
     AGENT_MODEL_OUTPUT_INVALID: 'AI 返回内容无效，已停止',
     AGENT_RESPONSE_INCOMPLETE: 'AI 回答未完成，已停止',
@@ -1152,7 +1067,7 @@ async function runAgentKernel({
   const runToolAttempt = async (item, attempt, round) => {
     try {
       const execution = await executeToolCall(item, round);
-      const normalized = normalizeExecutionResult(execution, item.descriptor.outputBudgetBytes);
+      const normalized = normalizeExecutionResult(execution);
       // An adapter can return useful partial evidence without satisfying the prerequisite.
       // Never infer execution status from untrusted text inside the tool output.
       if (execution?.failed === true) {
@@ -1398,7 +1313,7 @@ async function runAgentKernel({
       } catch {}
       const functionOutputs = Array.isArray(pendingRoundOutputs) ? pendingRoundOutputs : null;
       const historyOutputs = toolResultHistory.length
-        ? projectToolResultContext(toolResultHistory)
+        ? toolResultHistory.map(({ callId, name, output }) => ({ callId, name, output }))
         : null;
       pendingRoundOutputs = [];
 
@@ -1640,7 +1555,6 @@ async function runAgentKernel({
             skipCall(appendToolGuidance(
               previous.content,
               '相同工具与参数的结果已经返回，请直接使用已有结果，不要再次调用相同工具。',
-              item.descriptor.outputBudgetBytes,
             ));
             continue;
           }
@@ -1769,8 +1683,6 @@ async function runAgentKernel({
   }
 }
 module.exports = {
-  MAX_TOOL_OUTPUT_BYTES,
-  MAX_TOOL_RESULT_CONTEXT_BYTES,
   MAX_TOOL_DEFINITION_BYTES,
   MAX_IDENTICAL_TOOL_CALLS,
   MAX_STALLED_ROUNDS,
@@ -1782,7 +1694,6 @@ module.exports = {
   parseToolArguments,
   unwrapNestedToolArguments,
   safeToolFailure,
-  projectToolResultContext,
   isFatalToolError,
   runAgentKernel,
 };

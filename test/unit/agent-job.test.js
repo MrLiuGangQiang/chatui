@@ -134,7 +134,6 @@ async function testRunAgentJobDropsToolRoundNarrationAndSanitizesPublicSnapshot(
           toolName: 'query',
           serverName: '订单服务',
           timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
-          outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
         }],
         async execute({ name, request: runRequest, args }) {
           assert.strictEqual(name, 'mcp__orders__query');

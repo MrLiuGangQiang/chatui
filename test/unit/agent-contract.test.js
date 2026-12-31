@@ -30,7 +30,6 @@ function validDescriptor(overrides = {}) {
     cachePolicy: 'reuse',
     toolName: 'query',
     timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
-    outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
     ...overrides,
   };
 }
@@ -149,10 +148,11 @@ function testAgentContractRejectsFallbackDefaultsForMessagesResourcesAndMcp() {
 }
 
 function testAgentContractValidatesToolDescriptorAndProviderTools() {
+  assert.strictEqual(Object.hasOwn(contract, 'AGENT_TOOL_OUTPUT_BUDGET'), false, 'tool output must not have a fixed budget');
   const descriptor = validDescriptor();
   assert.strictEqual(contract.assertAgentToolDescriptor(descriptor), descriptor);
 
-  for (const missing of ['name', 'title', 'description', 'inputSchema', 'source', 'capability', 'stage', 'risk', 'effect', 'cachePolicy', 'toolName', 'timeoutMs', 'outputBudgetBytes']) {
+  for (const missing of ['name', 'title', 'description', 'inputSchema', 'source', 'capability', 'stage', 'risk', 'effect', 'cachePolicy', 'toolName', 'timeoutMs']) {
     const candidate = validDescriptor();
     delete candidate[missing];
     assert.throws(
@@ -164,8 +164,6 @@ function testAgentContractValidatesToolDescriptorAndProviderTools() {
   for (const override of [
     { timeoutMs: contract.AGENT_RUN_TIMEOUT_MAX_MS + 1 },
     { timeoutMs: 0 },
-    { outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET + 1 },
-    { outputBudgetBytes: 0 },
     { repeatPolicy: 'sometimes' },
     { name: 'bad name!' },
   ]) {
@@ -241,6 +239,14 @@ function testAgentContractSupportsExplicitTextResetEvent() {
     contract.makeAgentEvent({ type: 'text_delta', delta: '完整块' }),
     { schema_version: 'agent_event.v1', type: 'text_delta', delta: '完整块' },
   );
+}
+
+function testAgentContractPreservesUnboundedTextDelta() {
+  const delta = 'x'.repeat(8 * 1024 * 1024 + 1);
+  const event = contract.makeAgentEvent({ type: 'text_delta', delta });
+  assert.strictEqual(event.delta, delta, 'streamed model output must not be truncated by an event byte cap');
+  assert.strictEqual(Object.hasOwn(contract, 'AGENT_MAX_EVENT_DELTA'), false,
+    'the contract must not expose a fixed model output delta cap');
 }
 
 function testAgentContractDropsLegacyClientSearchModel() {
@@ -565,6 +571,7 @@ module.exports = [
   testAgentContractOrdersWebSearchProviderCandidates,
   testAgentContractDropsLegacyClientSearchModel,
   testAgentContractSupportsExplicitTextResetEvent,
+  testAgentContractPreservesUnboundedTextDelta,
   testAgentContractPreservesLiveSearchTraceStreams,
   testAgentContractSupportsDeferredResourceMetadata,
   testAgentContractSeparatesReadableAndEditableImageMimes,

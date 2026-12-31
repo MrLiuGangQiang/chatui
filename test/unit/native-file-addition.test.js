@@ -161,23 +161,41 @@ async function testAddFilesRejectsUnsupportedNativeType() {
   }
 }
 
-async function testAddFilesRejectsAggregateAtExactlyTenMegabytes() {
+async function testAddFilesAllowsTwentyMegabyteAggregate() {
   const harness = createHarness();
-  const half = fileInputs.MAX_REQUEST_BYTES / 2;
   const files = [
-    { name: 'first.txt', type: 'text/plain', size: half },
-    { name: 'second.txt', type: 'text/plain', size: half },
+    { name: 'first.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+    { name: 'second.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+    { name: 'third.txt', type: 'text/plain', size: 6 * 1024 * 1024 },
+  ];
+  try {
+    await harness.workflow.addFiles(files);
+
+    assert.strictEqual(harness.state.attachments.length, 3);
+    assert.ok(harness.state.uploadTasks.every(task => task.done && !task.error));
+    assert.strictEqual(harness.state.attachments.reduce((sum, item) => sum + item.size, 0), fileInputs.MAX_REQUEST_BYTES);
+  } finally {
+    harness.cancelCleanupTimer();
+  }
+}
+
+async function testAddFilesRejectsAggregateAboveTwentyMegabytes() {
+  const harness = createHarness();
+  const files = [
+    { name: 'first.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+    { name: 'second.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+    { name: 'third.txt', type: 'text/plain', size: 6 * 1024 * 1024 + 1 },
   ];
   try {
     await withoutExpectedWarnings(() => harness.workflow.addFiles(files));
 
     assert.deepStrictEqual(harness.state.attachments, []);
     assert.deepStrictEqual(harness.writes, []);
-    assert.strictEqual(harness.state.uploadTasks.length, 2);
+    assert.strictEqual(harness.state.uploadTasks.length, 3);
     for (const task of harness.state.uploadTasks) {
       assert.strictEqual(task.done, true);
       assert.strictEqual(task.error, true);
-      assert.match(task.status, /合计必须小于 10 MB/);
+      assert.match(task.status, /不能超过 20 MB/);
     }
   } finally {
     harness.cancelCleanupTimer();
@@ -280,7 +298,7 @@ async function testPrepareChatAttachmentsUsesLowDetailForOcrImagesOnly() {
 async function testPrepareChatAttachmentsValidatesRealBlobMetadataBeforeEncoding() {
   let validatedFiles = null;
   let encodingCalls = 0;
-  const aggregateError = Object.assign(new Error('本次上传的文件合计必须小于 10 MB'), {
+  const aggregateError = Object.assign(new Error('本次上传的文件合计不能超过 20 MB'), {
     code: 'FILE_INPUT_REQUEST_TOO_LARGE',
   });
   const harness = createHarness({
@@ -343,7 +361,8 @@ module.exports = [
   testAddFilesPersistsSupportedPdfAsNativeInput,
   testEveryDocumentCategoryUsesNativeInput,
   testAddFilesRejectsUnsupportedNativeType,
-  testAddFilesRejectsAggregateAtExactlyTenMegabytes,
+  testAddFilesAllowsTwentyMegabyteAggregate,
+  testAddFilesRejectsAggregateAboveTwentyMegabytes,
   testPrepareChatAttachmentsEncodesBase64WithoutUploading,
   testPrepareChatAttachmentsMaterializesExtractedTextAsNativeInput,
   testPrepareChatAttachmentsUsesLowDetailForOcrImagesOnly,

@@ -78,29 +78,29 @@ function createHarness(options = {}) {
   return { state, workflow, toasts, writes, bitmapCalls: () => bitmapCalls };
 }
 
-async function testImageAtOrAboveTenMegabytesIsRejectedWithPrompt() {
-  const harness = createHarness();
+async function testImageAboveTenMegabytesIsCompressedBeforeItBecomesAnAttachment() {
+  const harness = createHarness({ outputBlob: { size: 2 * MIB, type: 'image/jpeg' } });
   await harness.workflow.addFiles([{ name: 'huge.png', type: 'image/png', size: 10 * MIB }]);
 
-  assert.deepStrictEqual(harness.state.attachments, []);
-  assert.strictEqual(harness.state.uploadTasks[0].error, true);
-  assert.match(harness.state.uploadTasks[0].status, /文件必须小于 10 MB/);
-  assert.match(harness.toasts.join('\n'), /文件必须小于 10 MB/);
-  assert.strictEqual(harness.bitmapCalls(), 0, 'oversized images must be rejected before compression');
+  assert.strictEqual(harness.state.attachments.length, 1);
+  assert.strictEqual(harness.state.attachments[0].size, 2 * MIB);
+  assert.match(harness.state.attachments[0].compressionNote, /已自动压缩/);
+  assert.strictEqual(harness.state.uploadTasks[0].error, false);
+  assert.strictEqual(harness.bitmapCalls(), 1);
 }
 
-async function testMultipleAttachmentsAtTenMegabytesAreRejectedBeforeImageCompression() {
-  const harness = createHarness();
+async function testThreeImagesOverTwentyMegabytesRawCompressBeforeAggregateCheck() {
+  const harness = createHarness({ outputBlob: { size: 2 * MIB, type: 'image/jpeg' } });
   await harness.workflow.addFiles([
-    { name: 'large-a.png', type: 'image/png', size: 6 * MIB },
-    { name: 'large-b.png', type: 'image/png', size: 4 * MIB },
+    { name: 'large-a.png', type: 'image/png', size: 8 * MIB },
+    { name: 'large-b.png', type: 'image/png', size: 8 * MIB },
+    { name: 'large-c.png', type: 'image/png', size: 8 * MIB },
   ]);
 
-  assert.deepStrictEqual(harness.state.attachments, []);
-  assert.ok(harness.state.uploadTasks.every(task => task.error === true));
-  assert.ok(harness.state.uploadTasks.every(task => /合计必须小于 10 MB/.test(task.status)));
-  assert.match(harness.toasts.join('\n'), /合计必须小于 10 MB/);
-  assert.strictEqual(harness.bitmapCalls(), 0, 'the aggregate limit must run before image compression');
+  assert.strictEqual(harness.state.attachments.length, 3);
+  assert.ok(harness.state.attachments.every(item => item.size === 2 * MIB));
+  assert.ok(harness.state.uploadTasks.every(task => task.error === false && task.done === true));
+  assert.strictEqual(harness.bitmapCalls(), 3, 'the aggregate limit must run after image compression');
 }
 
 async function testImageOverFiveMegabytesIsCompressedBeforeItBecomesAnAttachment() {
@@ -134,22 +134,69 @@ async function testImageAtOrBelowFiveMegabytesDoesNotUseSizeCompression() {
   assert.strictEqual(harness.bitmapCalls(), 1, 'dimensions are inspected before deciding to skip image encoding');
 }
 
-async function testPrepareChatAttachmentsRejectsFinalTotalAtTenMegabytes() {
+async function testImagesAtTwentyMegabytesAreAllowedAfterCompression() {
+  const harness = createHarness({ outputBlob: { size: 4 * MIB, type: 'image/jpeg' } });
+  const images = Array.from({ length: 5 }, (_, index) => ({
+    name: `image-${index}.png`,
+    type: 'image/png',
+    size: 6 * MIB,
+  }));
+  await harness.workflow.addFiles(images);
+
+  assert.strictEqual(harness.state.attachments.length, 5);
+  assert.strictEqual(harness.state.attachments.reduce((sum, item) => sum + item.size, 0), 20 * MIB);
+  assert.ok(harness.state.uploadTasks.every(task => task.error === false && task.done === true));
+  assert.strictEqual(harness.bitmapCalls(), 5);
+}
+
+async function testImagesAboveTwentyMegabytesAfterCompressionAreRejectedAtomically() {
+  const harness = createHarness({ outputBlob: { size: 4.5 * MIB, type: 'image/jpeg' } });
+  const images = Array.from({ length: 5 }, (_, index) => ({
+    name: `large-${index}.png`,
+    type: 'image/png',
+    size: 6 * MIB,
+  }));
+  await harness.workflow.addFiles(images);
+
+  assert.deepStrictEqual(harness.state.attachments, []);
+  assert.ok(harness.state.uploadTasks.every(task => task.error === true && task.done === true));
+  assert.ok(harness.state.uploadTasks.every(task => /不能超过 20 MB/.test(task.status)));
+  assert.match(harness.toasts.join('\n'), /不能超过 20 MB/);
+  assert.strictEqual(harness.bitmapCalls(), 5);
+}
+
+async function testPrepareChatAttachmentsAllowsTwentyMegabyteCompressedTotal() {
+  const harness = createHarness();
+  const prepared = await harness.workflow.prepareChatAttachments(Array.from({ length: 5 }, (_, index) => ({
+    name: `image-${index}.png`,
+    type: 'image/png',
+    size: 4 * MIB,
+    dataUrl: 'data:image/png;base64,AAAA',
+  })));
+  assert.strictEqual(prepared.length, 5);
+}
+
+async function testPrepareChatAttachmentsRejectsFinalTotalAboveTwentyMegabytes() {
   const harness = createHarness();
   await assert.rejects(
-    () => harness.workflow.prepareChatAttachments([
-      { name: 'one.png', type: 'image/png', size: 6 * MIB, dataUrl: 'data:image/png;base64,AAAA' },
-      { name: 'two.png', type: 'image/png', size: 4 * MIB, dataUrl: 'data:image/png;base64,BBBB' },
-    ]),
+    () => harness.workflow.prepareChatAttachments(Array.from({ length: 5 }, (_, index) => ({
+      name: `image-${index}.png`,
+      type: 'image/png',
+      size: index === 4 ? 4 * MIB + 1 : 4 * MIB,
+      dataUrl: 'data:image/png;base64,AAAA',
+    }))),
     error => error?.code === 'FILE_INPUT_REQUEST_TOO_LARGE',
   );
 }
 
 module.exports = [
-  testImageAtOrAboveTenMegabytesIsRejectedWithPrompt,
-  testMultipleAttachmentsAtTenMegabytesAreRejectedBeforeImageCompression,
+  testImageAboveTenMegabytesIsCompressedBeforeItBecomesAnAttachment,
+  testThreeImagesOverTwentyMegabytesRawCompressBeforeAggregateCheck,
   testImageOverFiveMegabytesIsCompressedBeforeItBecomesAnAttachment,
   testImageCompressionThatStaysOverFiveMegabytesShowsPromptWithoutThrowing,
   testImageAtOrBelowFiveMegabytesDoesNotUseSizeCompression,
-  testPrepareChatAttachmentsRejectsFinalTotalAtTenMegabytes,
+  testImagesAtTwentyMegabytesAreAllowedAfterCompression,
+  testImagesAboveTwentyMegabytesAfterCompressionAreRejectedAtomically,
+  testPrepareChatAttachmentsAllowsTwentyMegabyteCompressedTotal,
+  testPrepareChatAttachmentsRejectsFinalTotalAboveTwentyMegabytes,
 ];

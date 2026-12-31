@@ -9,7 +9,6 @@ const {
 
 const MAX_QUERY_CHARS = 4000;
 const MAX_SOURCES = 40;
-const MAX_ANSWER_CHARS = 64 * 1024;
 const MAX_SOURCE_URL_CHARS = 2048;
 
 const NON_RETRYABLE_CODES = new Set([
@@ -25,7 +24,6 @@ const NON_RETRYABLE_CODES = new Set([
   'AGENT_UPSTREAM_RATE_LIMITED',
   'AGENT_UPSTREAM_TIMEOUT',
   'AGENT_UPSTREAM_FAILED',
-  'AGENT_RESPONSE_TOO_LARGE',
   'AGENT_RESPONSE_INCOMPLETE',
   'AGENT_STREAM_INVALID_EVENT',
 ]);
@@ -187,8 +185,7 @@ function normalizeSources(values = []) {
 }
 
 function normalizeAnswer(value = '') {
-  const answer = String(value ?? '').trim();
-  return answer.length > MAX_ANSWER_CHARS ? `${answer.slice(0, MAX_ANSWER_CHARS)}…` : answer;
+  return String(value ?? '').trim();
 }
 
 function isRetryableCandidateFailure(error = {}) {
@@ -399,7 +396,6 @@ function createWebSearchToolAdapter({
       effect: 'none',
       cachePolicy: 'never',
       timeoutMs: contract.AGENT_BUILTIN_TOOL_TIMEOUT_MS,
-      outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
       toolName: contract.AGENT_TOOL_NAMES.webSearch,
       capability: 'web_search',
       stage: 'execute_capability',

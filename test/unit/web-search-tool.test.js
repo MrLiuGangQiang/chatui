@@ -368,7 +368,7 @@ async function testWebSearchToolUsesCachedDeepSeekFormatDirectly() {
   assert.strictEqual(calls[0].body.model, 'deepseek-pro');
   assert.deepStrictEqual(calls[0].body.thinking, { type: 'disabled' });
   assert.strictEqual(calls[0].body.stream, true);
-  assert.strictEqual(calls[0].body.max_tokens, 2048);
+  assert.strictEqual(Object.hasOwn(calls[0].body, 'max_tokens'), false, 'search model output must not be capped');
   assert.strictEqual(Object.hasOwn(calls[0].body, 'input'), false);
   assert.strictEqual(Object.hasOwn(calls[0].body, 'reasoning'), false);
   assert.ok(Array.isArray(calls[0].body.messages));

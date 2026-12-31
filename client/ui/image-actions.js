@@ -13,6 +13,63 @@ function copyImageButtonHtml(href, filename, escapeAttr = value => String(value)
   return `<button class="image-icon-btn" type="button" data-copy-image="1" data-persisted-href="${escapeAttr(href)}" data-filename="${escapeAttr(filename)}" data-tooltip="复制" aria-label="复制"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>`;
 }
 
+const IMAGE_PRINT_STYLE_ID = 'chatui-image-preview-print-style';
+const IMAGE_PRINT_ACTIVE_CLASS = 'image-preview-printing';
+const IMAGE_PRINT_CSS = [
+  '@page { margin: 0; }',
+  '@media print {',
+  '  html, body { width: 100% !important; height: 100% !important; margin: 0 !important; padding: 0 !important; background: #fff !important; }',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' > *:not(#imagePreview) { display: none !important; }',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + '::before,',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + '::after { display: none !important; content: none !important; }',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' #imagePreview { display: block !important; position: static !important; inset: auto !important; width: auto !important; height: auto !important; max-width: none !important; max-height: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; overflow: visible !important; background: transparent !important; box-shadow: none !important; color: #000 !important; }',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' #imagePreview .image-preview-mask,',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' #imagePreview .image-preview-header,',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' #imagePreview .image-preview-footer,',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' #imagePreview .image-preview-nav { display: none !important; }',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' #imagePreview .image-preview-stage { display: block !important; position: static !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: transparent !important; }',
+  '  body.' + IMAGE_PRINT_ACTIVE_CLASS + ' #imagePreview .image-preview-stage > img { display: block !important; position: static !important; width: auto !important; height: auto !important; max-width: 100% !important; max-height: 100vh !important; margin: 0 auto !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; object-fit: contain !important; transform: none !important; }',
+  '}',
+].join('\n');
+
+function ensureImagePrintStyle(documentRef) {
+  if (!documentRef?.createElement || documentRef.getElementById?.(IMAGE_PRINT_STYLE_ID)) return;
+  const style = documentRef.createElement('style');
+  style.id = IMAGE_PRINT_STYLE_ID;
+  style.textContent = IMAGE_PRINT_CSS;
+  (documentRef.head || documentRef.documentElement)?.appendChild(style);
+}
+
+function printImage(source = '', filename = 'image.png', options = {}) {
+  const src = String(source || '').trim();
+  if (!src) throw new Error('图片不存在，无法打印');
+  const documentRef = options.document || root?.document;
+  const windowRef = options.window || root?.window || root;
+  if (!documentRef || !windowRef || typeof windowRef.print !== 'function') {
+    throw new Error('当前浏览器不支持打印');
+  }
+  ensureImagePrintStyle(documentRef);
+  const activeClass = IMAGE_PRINT_ACTIVE_CLASS;
+  documentRef.body?.classList?.add(activeClass);
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    documentRef.body?.classList?.remove(activeClass);
+  };
+  windowRef.addEventListener?.('afterprint', cleanup, { once: true });
+  try {
+    windowRef.print();
+  } catch (error) {
+    cleanup();
+    throw error;
+  } finally {
+    if (typeof windowRef.setTimeout === 'function') windowRef.setTimeout(cleanup, 1000);
+    else cleanup();
+  }
+  return true;
+}
+
 function pngFilename(name, fallbackStem = 'generated-image') {
   const text = String(name || '').trim() || `${fallbackStem}.png`;
   const base = text.replace(/\.[a-z0-9]{2,5}$/i, '') || fallbackStem;
@@ -38,7 +95,7 @@ function imageEditSource(image) {
 }
 
 
-const api = Object.freeze({ downloadImageButtonHtml, shareImageButtonHtml, copyImageButtonHtml, imageActionButtonsHtml, imageEditSource, pngFilename });
+const api = Object.freeze({ downloadImageButtonHtml, shareImageButtonHtml, copyImageButtonHtml, imageActionButtonsHtml, imageEditSource, pngFilename, printImage, IMAGE_PRINT_STYLE_ID });
 
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 if (root) root.ChatUIImageActions = api;

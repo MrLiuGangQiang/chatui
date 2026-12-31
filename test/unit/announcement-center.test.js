@@ -37,6 +37,7 @@ function announcementDom() {
       </section>
     </div>
     <div id="imagePreview" aria-hidden="true">
+      <button id="imagePreviewPrint" hidden></button>
       <button id="imagePreviewDownload" hidden></button>
       <button id="imagePreviewCopy" hidden></button>
       <button id="imagePreviewClose"></button>
@@ -113,6 +114,7 @@ async function testUnreadLatestAnnouncementLocksTheApplicationUntilAcknowledged(
   const releases = [release('v1.1.0', '最新公告'), release('v1.0.0', '旧公告')];
   const controller = createAnnouncementCenterController({
     document: dom.window.document,
+    window: dom.window,
     storage: dom.window.localStorage,
     fetchImpl: async () => ({ ok: true, json: async () => ({ announcements: releases }) }),
     renderMarkdown: markdown => `<p>${markdown.replace(/^## /, '')}</p>`,
@@ -203,6 +205,7 @@ async function testAnnouncementImagesOpenInTheSharedPreviewSurface() {
   const dom = announcementDom();
   const controller = createAnnouncementCenterController({
     document: dom.window.document,
+    window: dom.window,
     storage: dom.window.localStorage,
     fetchImpl: async () => ({
       ok: true,
@@ -213,6 +216,8 @@ async function testAnnouncementImagesOpenInTheSharedPreviewSurface() {
   controller.bind();
   await controller.initialize();
 
+  let printCalls = 0;
+  dom.window.print = () => { printCalls += 1; };
   const image = dom.window.document.querySelector('.announcement-image-previewable');
   image.click();
 
@@ -220,6 +225,12 @@ async function testAnnouncementImagesOpenInTheSharedPreviewSurface() {
   assert.strictEqual(preview.classList.contains('show'), true, 'announcement images should use the in-page preview surface');
   assert.strictEqual(dom.window.document.getElementById('imagePreviewImg').getAttribute('src'), 'https://chatui.test/announcements/images/update.png');
   assert.strictEqual(dom.window.document.getElementById('imagePreviewDownload').hidden, false);
+  const print = dom.window.document.getElementById('imagePreviewPrint');
+  assert.strictEqual(print.hidden, false, 'announcement image previews must expose the print action');
+  print.click();
+  assert.strictEqual(printCalls, 1, 'printing an announcement image must invoke browser printing directly');
+  dom.window.dispatchEvent(new dom.window.Event('afterprint'));
+  assert.strictEqual(dom.window.document.body.classList.contains('image-preview-printing'), false);
 }
 
 async function testAcknowledgedAnnouncementsOpenAsNormalHistoryModal() {

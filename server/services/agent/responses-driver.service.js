@@ -21,12 +21,10 @@ const {
   applyContextBudgetToResponsesPayload,
   estimateTextTokens,
   inputBudgetForContextWindow,
-  outputBudgetForContextWindow,
 } = require('../../../shared/config/context-budget');
 
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ERROR_BYTES = 256 * 1024;
-const MAX_RESPONSE_BYTES = contract.AGENT_MAX_MODEL_RESPONSE_BYTES;
 const MAX_EVIDENCE_RESOURCES = Math.max(1, Number(contract.AGENT_MAX_RESOURCES) || 64);
 const MAX_FILE_TEXT_CHARS = 32000;
 
@@ -605,7 +603,7 @@ function buildTurnTools(tools = [], providerTools = []) {
   return result;
 }
 
-function buildResponsesPayload({ request, input, tools = [], requireToolCall = false, modelOverride = '', maxOutputTokens = 0 } = {}) {
+function buildResponsesPayload({ request, input, tools = [], requireToolCall = false, modelOverride = '' } = {}) {
   const model = stringValue(modelOverride || request?.model?.agent || request?.model?.chat);
   if (!model) throw driverError('请先选择 Agent 模型或聊天模型。', 'AGENT_MODEL_REQUIRED', 400);
   const payload = {
@@ -615,10 +613,6 @@ function buildResponsesPayload({ request, input, tools = [], requireToolCall = f
     // also accepts a complete JSON response and delivers it as one text block.
     stream: true,
   };
-  const outputTokens = Number(maxOutputTokens);
-  if (Number.isFinite(outputTokens) && outputTokens > 0) {
-    payload.max_output_tokens = Math.max(1, Math.floor(outputTokens));
-  }
   if (tools.length) {
     if (contract.utf8ByteLength(JSON.stringify(tools)) > contract.AGENT_TOOL_DEFINITION_BUDGET) {
       throw driverError(
@@ -1927,14 +1921,6 @@ function toolsRejected(info = {}) {
   return /(?:^|[^a-z])(?:tools?|functions?)(?:$|[^a-z])/.test(tokens);
 }
 
-function isUnsupportedOutputBudgetError(status = 0, raw = '') {
-  if (Number(status) !== 400) return false;
-  const text = String(raw || '');
-  if (!/\b(?:max_output_tokens|max_tokens)\b/i.test(text)) return false;
-  return /unsupported|unknown|unrecognized|invalid|not\s+allowed|extra_forbidden/i.test(text)
-    || /parameter|field/i.test(text);
-}
-
 function httpErrorMessage(status, rawText = '', { offeredWebSearch = false } = {}) {
   const parsed = safeParseJson(rawText);
   const provider = isPlainObject(parsed?.error) ? parsed.error : isPlainObject(parsed) ? parsed : {};
@@ -2050,26 +2036,20 @@ function createProviderError(error = {}, statusCode = 502, options = {}) {
     { upstreamCode: info.code, upstreamMessage: info.message },
   );
 }
-async function readBoundedText(response, touch = null, maxBytes = MAX_ERROR_BYTES, { strict = false } = {}) {
+async function readBoundedText(response, touch = null, maxBytes = MAX_ERROR_BYTES) {
   if (!response) return '';
-  const tooLarge = () => driverError('模型响应过大，已停止处理。', 'AGENT_RESPONSE_TOO_LARGE', 413);
+  const limit = Number(maxBytes);
+  const bounded = Number.isFinite(limit) && limit > 0;
   const body = response.body;
   if (!body || typeof body[Symbol.asyncIterator] !== 'function') {
     touch?.();
     if (typeof response.arrayBuffer === 'function') {
       const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length > maxBytes) {
-        if (strict) throw tooLarge();
-        return buffer.subarray(0, maxBytes).toString('utf8');
-      }
-      return buffer.toString('utf8');
+      return bounded ? buffer.subarray(0, limit).toString('utf8') : buffer.toString('utf8');
     }
     const raw = String(await response.text?.() || '');
-    if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
-      if (strict) throw tooLarge();
-      return Buffer.from(raw, 'utf8').subarray(0, maxBytes).toString('utf8');
-    }
-    return raw;
+    if (!bounded) return raw;
+    return Buffer.from(raw, 'utf8').subarray(0, limit).toString('utf8');
   }
   const decoder = new StringDecoder('utf8');
   let text = '';
@@ -2077,13 +2057,11 @@ async function readBoundedText(response, touch = null, maxBytes = MAX_ERROR_BYTE
   for await (const chunk of body) {
     touch?.();
     const buffer = Buffer.from(chunk);
-    if (bytes + buffer.length > maxBytes) {
-      if (strict) throw tooLarge();
-      text += decoder.write(buffer.subarray(0, Math.max(0, maxBytes - bytes)));
-      bytes = maxBytes;
+    if (bounded && bytes + buffer.length > limit) {
+      text += decoder.write(buffer.subarray(0, Math.max(0, limit - bytes)));
       break;
     }
-    bytes += buffer.length;
+    if (bounded) bytes += buffer.length;
     text += decoder.write(buffer);
   }
   text += decoder.end();
@@ -2533,9 +2511,8 @@ function createStreamingAccumulator({
   return { state, accept, finish };
 }
 
-async function consumeSseBody(bodyOrText, accumulator, { touch = null, maxBytes = MAX_RESPONSE_BYTES } = {}) {
+async function consumeSseBody(bodyOrText, accumulator, { touch = null } = {}) {
   let buffer = '';
-  let received = 0;
   const processBlock = block => {
     const parsed = parseSseBlock(block);
     if (!parsed) return;
@@ -2554,8 +2531,6 @@ async function consumeSseBody(bodyOrText, accumulator, { touch = null, maxBytes 
 
   const push = text => {
     buffer += text;
-    received += Buffer.byteLength(text, 'utf8');
-    if (received > maxBytes) throw driverError('模型响应过大，已停止处理。', 'AGENT_RESPONSE_TOO_LARGE', 413);
     const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop() || '';
     return blocks.some(processBlock);
@@ -2590,13 +2565,8 @@ function createResponsesDriver({
   upstreamFetch = createUpstreamFetch,
   upstreamLimiter = limiter,
   errorLog = null,
-  maxOutputTokens = null,
   now = () => new Date(),
 } = {}) {
-  const configuredOutputTokens = Number(maxOutputTokens);
-  const outputBudgetTokens = Number.isFinite(configuredOutputTokens) && configuredOutputTokens > 0
-    ? Math.max(1, Math.floor(configuredOutputTokens))
-    : outputBudgetForContextWindow(contextWindowTokens);
   const targetUrl = joinResponsesUrl(baseUrl);
   const chatCompletionsTargetUrl = joinChatCompletionsUrl(baseUrl);
   const headers = {
@@ -2659,13 +2629,7 @@ function createResponsesDriver({
           throw error;
         }
       };
-      let opened = await open(payload);
-      if (!opened.response?.ok && payload.max_output_tokens && isUnsupportedOutputBudgetError(opened.response?.status, opened.raw)) {
-        try { opened.handle?.cleanup?.(); } catch {}
-        const fallback = { ...payload };
-        delete fallback.max_output_tokens;
-        opened = await open(fallback);
-      }
+      const opened = await open(payload);
       requestHandle = opened.handle;
       const response = opened.response;
       if (!response?.ok) {
@@ -2686,7 +2650,7 @@ function createResponsesDriver({
         await consumeSseBody(response.body, accumulator, { touch: requestHandle.touch });
         return accumulator.finish();
       }
-      const raw = await readBoundedText(response, requestHandle.touch, MAX_RESPONSE_BYTES, { strict: true });
+      const raw = await readBoundedText(response, requestHandle.touch, 0);
       const parsed = safeParseJson(raw);
       if (!parsed || parsed.raw !== undefined) {
         throw invalidModelOutput('模型返回了无法解析的响应，请重试；如果反复失败，请检查模型或网关配置。');
@@ -2771,7 +2735,7 @@ function createResponsesDriver({
         await consumeSseBody(response.body, accumulator, { touch: requestHandle.touch });
         return accumulator.finish();
       }
-      const raw = await readBoundedText(response, requestHandle.touch, MAX_RESPONSE_BYTES, { strict: true });
+      const raw = await readBoundedText(response, requestHandle.touch, 0);
       const parsed = safeParseJson(raw);
       if (!parsed || parsed.raw !== undefined) {
         throw invalidModelOutput('模型返回了无法解析的响应，请重试；如果反复失败，请检查模型或网关配置。');
@@ -2919,7 +2883,6 @@ function createResponsesDriver({
           { role: 'user', content: webSearchUserContent(normalizedQuery) },
         ],
         stream: true,
-        max_tokens: 2048,
       },
       round: Math.max(1, Math.floor(Number(round) || 1)),
       turnSignal: signal,
@@ -3031,15 +2994,13 @@ function createResponsesDriver({
         input: effectiveInput,
         tools: turnTools,
         requireToolCall: !finalize && requireToolCall === true,
-        maxOutputTokens: outputBudgetTokens,
       });
-      const historyStart = (finalize ? 1 : 0) + baseInput.length;
       const protectedMessageIndexes = [];
       for (let index = 0; index < payload.input.length; index += 1) {
-        if (index >= historyStart || protectedMessages.has(payload.input[index])) protectedMessageIndexes.push(index);
+        if (protectedMessages.has(payload.input[index])) protectedMessageIndexes.push(index);
       }
       const toolTokens = estimateTextTokens(JSON.stringify(turnTools || []));
-      const inputBudgetTokens = Math.max(1, inputBudgetForContextWindow(contextWindowTokens, { outputBudgetTokens }) - toolTokens - 256);
+      const inputBudgetTokens = Math.max(1, inputBudgetForContextWindow(contextWindowTokens) - toolTokens - 256);
       payload = applyContextBudgetToResponsesPayload(payload, {
         contextWindowTokens,
         inputBudgetTokens,

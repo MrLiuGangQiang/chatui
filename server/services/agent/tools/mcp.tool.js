@@ -11,7 +11,6 @@ const TOOL_DEFINITION_BUDGET = contract.AGENT_TOOL_DEFINITION_BUDGET;
 const MAX_TOOL_NAME_LENGTH = 64;
 const MAX_SELECTOR_DESCRIPTION = contract.MCP_SELECTOR_DESCRIPTION_MAX;
 const MCP_TOOL_TIMEOUT_MS = contract.AGENT_MCP_TIMEOUT_DEFAULT_MS;
-const MCP_TOOL_OUTPUT_BUDGET_BYTES = contract.AGENT_TOOL_OUTPUT_BUDGET;
 
 function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -409,7 +408,6 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       effect: entry.risk === 'read' ? 'none' : 'state_change',
       cachePolicy: entry.risk === 'read' ? 'reuse' : 'never',
       timeoutMs: entry.timeoutMs,
-      outputBudgetBytes: MCP_TOOL_OUTPUT_BUDGET_BYTES,
       capability: 'mcp',
       stage: 'execute_capability',
       serverName: entry.serverLabel,
@@ -461,7 +459,6 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       effect: 'none',
       cachePolicy: 'reuse',
       timeoutMs: MCP_TOOL_TIMEOUT_MS,
-      outputBudgetBytes: MCP_TOOL_OUTPUT_BUDGET_BYTES,
       capability: 'mcp',
       stage: 'select_capability',
       toolName: SELECT_SERVER_TOOL,

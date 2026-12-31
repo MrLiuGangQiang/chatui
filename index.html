@@ -676,6 +676,10 @@
       </div>
       <span id="imagePreviewPosition" class="image-preview-position" aria-live="polite" hidden></span>
       <div id="imagePreviewActions" class="image-preview-actions">
+        <button id="imagePreviewPrint" class="image-preview-print image-preview-action" type="button" data-print-image="1" title="打印图片" aria-label="打印图片" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V3h10v5"/><path d="M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="7" y="14" width="10" height="7" rx="1"/><path d="M17 12h.01"/></svg>
+          <span class="image-preview-action-label">打印</span>
+        </button>
         <button id="imagePreviewCopy" class="image-preview-copy image-preview-action" type="button" data-copy-image="1" title="复制图片" aria-label="复制图片" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="9" width="12.5" height="12.5" rx="2.5"/><path d="M9 9V5.5A2.5 2.5 0 0 1 11.5 3h8A2.5 2.5 0 0 1 22 5.5v8a2.5 2.5 0 0 1-2.5 2.5H17"/></svg>
           <span class="image-preview-action-label">复制</span>
@@ -900,7 +904,7 @@
   <script src="./client/ui/image-edit-entry.js?v=1.0.0-frosted-circle"></script>
   <script src="./client/app/image-actions-workflow.js?v=1.2.87-mobile-image-copy"></script>
   <script src="./client/app/image-editor-workflow.js?v=1.0.11-direct-image-route"></script>
-  <script src="./client/app/image-preview-workflow.js?v=1.2.74-mobile-copy-enabled"></script>
+  <script src="./client/app/image-preview-workflow.js?v=1.2.75-preview-print"></script>
   <script src="./client/app/custom-select-workflow.js?v=1.2.71-streaming-scroll-guard"></script>
   <script src="./client/app/composer-layout-workflow.js?v=1.3.0-large-input-layout"></script>
   <script src="./client/app/performance-workflow.js?v=1.2.71"></script>
@@ -933,7 +937,7 @@
   <script src="./client/ui/message-renderer.js?v=1.2.65"></script>
   <script src="./client/ui/web-preview.js?v=1.0.8-preview-card-cache"></script>
   <script src="./client/ui/message-actions.js?v=1.2.80"></script>
-  <script src="./client/ui/image-actions.js?v=1.2.67-action-tooltips"></script>
+  <script src="./client/ui/image-actions.js?v=1.2.69-pure-image-print"></script>
   <script src="./client/ui/browser.js?v=1.2.65"></script>
   <script src="./client/ui/render-cache.js?v=1.2.67-reasoning-cleanup"></script>
   <script src="./client/ui/render-scheduler.js?v=1.2.67-reasoning-cleanup"></script>
@@ -943,7 +947,7 @@
   <script src="./client/app/browser.js?v=1.2.65"></script>
   <script src="./client/app/runtime-upgrade-workflow.js?v=1.0.0-runtime-migration"></script>
   <script src="./client/app/runtime.js?v=1.2.69-semver-label"></script>
-  <script src="./client/ui/announcement-center.js?v=1.0.4-mobile-copy-enabled"></script>
+  <script src="./client/ui/announcement-center.js?v=1.0.5-preview-print"></script>
   <script src="./client/ui/version-changelog.js?v=1.1.0-cards"></script>
   <script src="./client/app/media-workflow.js?v=1.2.72-image-blob-lifecycle"></script>
   <script src="./client/app/session-resources.js?v=1.1.1-session-draft-cleanup"></script>

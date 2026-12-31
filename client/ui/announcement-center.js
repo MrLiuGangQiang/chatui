@@ -14,6 +14,7 @@
     const fetchImpl = options.fetchImpl || root?.fetch?.bind(root);
     const storage = options.storage || root?.localStorage;
     const configuredOpenImagePreview = options.openImagePreview;
+    const windowRef = options.window || root?.window || root;
     const markdownRenderer = options.renderMarkdown
       || root?.[Symbol.for('chatui.module-registry.v1')]?.get('markdownRenderer')?.renderMarkdown;
     const requestTimeoutMs = Number.isFinite(Number(options.requestTimeoutMs))
@@ -163,6 +164,28 @@
       return configuredOpenImagePreview || null;
     }
 
+    function resolveImageActionsUi() {
+      return root?.ChatUIImageActions
+        || (typeof require === 'function' ? require('./image-actions') : {});
+    }
+
+    function printSharedImagePreview() {
+      const image = getElement('imagePreviewImg');
+      const source = String(
+        image?.src
+        || image?.dataset?.previewObjectUrl
+        || image?.dataset?.persistedSrc
+        || '',
+      ).trim();
+      if (!source) return false;
+      const ui = resolveImageActionsUi();
+      if (typeof ui?.printImage !== 'function') return false;
+      return ui.printImage(source, image?.dataset?.filename || 'announcement.png', {
+        document: documentRef,
+        window: windowRef,
+      });
+    }
+
     function openSharedImagePreview(source, filename = 'announcement.png') {
       const preview = getElement('imagePreview');
       const image = getElement('imagePreviewImg');
@@ -214,6 +237,11 @@
         copy.disabled = false;
         copy.classList.remove('is-disabled');
         copy.hidden = false;
+      }
+      const print = getElement('imagePreviewPrint');
+      if (print) {
+        print.disabled = false;
+        print.hidden = false;
       }
       return true;
     }
@@ -531,6 +559,19 @@
       getElement('closeAnnouncementBtn')?.addEventListener('click', close);
       getElement('acknowledgeAnnouncementBtn')?.addEventListener('click', acknowledge);
       getElement('announcementHistoryBtn')?.addEventListener('click', toggleHistory);
+      const printButton = getElement('imagePreviewPrint');
+      if (printButton && printButton.dataset.imagePrintBound !== '1') {
+        printButton.dataset.imagePrintBound = '1';
+        printButton.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          try {
+            printSharedImagePreview();
+          } catch (error) {
+            console.warn('print image preview failed', error);
+          }
+        });
+      }
       documentRef?.querySelectorAll?.('[data-close-announcement]')?.forEach(node => node.addEventListener('click', close));
       getElement('announcementModal')?.addEventListener('keydown', event => {
         event.stopPropagation();

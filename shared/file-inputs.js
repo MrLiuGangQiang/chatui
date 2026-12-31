@@ -20,7 +20,7 @@
   'use strict';
 
   const MAX_FILE_BYTES = 10 * 1024 * 1024;
-  const MAX_REQUEST_BYTES = 10 * 1024 * 1024;
+  const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
   const PDF_DETAILS = Object.freeze(['auto', 'low', 'high']);
 
   const CATEGORY_EXTENSIONS = Object.freeze({
@@ -208,7 +208,7 @@
   function validateRequestFiles(files = []) {
     const validated = (Array.isArray(files) ? files : []).map(validateFile);
     const totalBytes = validated.reduce((sum, file) => sum + file.size, 0);
-    if (totalBytes >= MAX_REQUEST_BYTES) throw validationError('本次上传的文件合计必须小于 10 MB', 'FILE_INPUT_REQUEST_TOO_LARGE');
+    if (totalBytes > MAX_REQUEST_BYTES) throw validationError('本次上传的文件合计不能超过 20 MB', 'FILE_INPUT_REQUEST_TOO_LARGE');
     return { files: validated, totalBytes };
   }
 

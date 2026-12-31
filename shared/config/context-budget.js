@@ -11,8 +11,6 @@
   'use strict';
 
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 262144;
-const MIN_RESERVED_OUTPUT_TOKENS = 2048;
-const MAX_RESERVED_OUTPUT_TOKENS = 8192;
 const MESSAGE_OVERHEAD_TOKENS = 4;
 const IMAGE_PART_TOKENS = 1024;
 const SUMMARY_MAX_TOKENS = 4096;
@@ -30,24 +28,8 @@ function normalizeContextWindowTokens(value, fallback = DEFAULT_CONTEXT_WINDOW_T
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : nextFallback;
 }
 
-function outputBudgetForContextWindow(contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS) {
-  const windowTokens = normalizeContextWindowTokens(contextWindowTokens);
-  // Reserve a quarter of the configured window for the model's answer. The
-  // upstream default output cap is often much smaller than the model window;
-  // sending the same budget keeps long answers from being silently cut off.
-  const reserve = Math.max(MIN_RESERVED_OUTPUT_TOKENS, Math.floor(windowTokens * 0.25));
-  return Math.max(1, Math.min(windowTokens - 1, reserve));
-}
-
-function inputBudgetForContextWindow(contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, options = {}) {
-  const windowTokens = normalizeContextWindowTokens(contextWindowTokens);
-  const requestedOutput = Number(options?.outputBudgetTokens);
-  const reserve = Number.isFinite(requestedOutput) && requestedOutput > 0
-    ? Math.min(windowTokens - 1, Math.max(1, Math.floor(requestedOutput)))
-    : windowTokens <= MIN_RESERVED_OUTPUT_TOKENS * 2
-      ? Math.max(1, Math.ceil(windowTokens * 0.2))
-      : Math.max(MIN_RESERVED_OUTPUT_TOKENS, Math.min(MAX_RESERVED_OUTPUT_TOKENS, Math.ceil(windowTokens * 0.05)));
-  return Math.max(1, windowTokens - reserve);
+function inputBudgetForContextWindow(contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS) {
+  return Math.max(1, normalizeContextWindowTokens(contextWindowTokens));
 }
 
 function estimateTextTokens(text = '') {
@@ -89,6 +71,37 @@ function estimateMessagesTokens(messages = []) {
   return (Array.isArray(messages) ? messages : []).reduce((sum, message) => sum + estimateMessageTokens(message), 0);
 }
 
+function textHeadForTokens(text = '', maxTokens = 0) {
+  const value = String(text ?? '');
+  const limit = Math.max(0, Math.floor(Number(maxTokens) || 0));
+  if (limit <= 0) return '';
+  if (estimateTextTokens(value) <= limit) return value;
+  let low = 0;
+  let high = value.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateTextTokens(value.slice(0, mid)) <= limit) low = mid;
+    else high = mid - 1;
+  }
+  let head = value.slice(0, low);
+  if (head.length) {
+    const last = head.charCodeAt(head.length - 1);
+    if (last >= 0xD800 && last <= 0xDBFF) head = head.slice(0, -1);
+  }
+  return head;
+}
+
+function truncateTextToTokens(value = '', maxTokens = 0, marker = '') {
+  const text = String(value ?? '');
+  const limit = Math.max(0, Math.floor(Number(maxTokens) || 0));
+  if (limit <= 0) return '';
+  if (estimateTextTokens(text) <= limit) return text;
+  const suffix = String(marker ?? '');
+  const suffixTokens = estimateTextTokens(suffix);
+  if (suffixTokens >= limit) return textHeadForTokens(suffix, limit);
+  return `${textHeadForTokens(text, limit - suffixTokens)}${suffix}`;
+}
+
 function contentToExcerpt(content, maxChars = 140) {
   let text = '';
   if (typeof content === 'string') text = content;
@@ -124,20 +137,70 @@ function makeSummaryMessage(omitted = [], maxTokens = SUMMARY_MAX_TOKENS) {
   return { role: 'system', content: text };
 }
 
-function groupHistoryTurns(entries = []) {
-  const groups = [];
+function toolHistoryCallId(message = {}) {
+  const type = String(message?.type || '');
+  if (type !== 'function_call' && type !== 'function_call_output') return '';
+  return String(message?.call_id || '').trim();
+}
+
+function groupHistoryEntries(entries = []) {
+  const list = Array.isArray(entries) ? entries : [];
+  const units = [];
+  const toolUnits = new Map();
   let current = [];
-  for (const entry of entries) {
+  const flush = () => {
+    if (!current.length) return;
+    units.push({ entries: current, firstIndex: current[0].index, tool: false });
+    current = [];
+  };
+  for (const entry of list) {
     const message = entry?.message || entry;
-    if (message?.role === 'user' && current.length) {
-      groups.push(current);
-      current = [entry];
-    } else {
-      current.push(entry);
+    const callId = toolHistoryCallId(message);
+    if (callId) {
+      let unit = toolUnits.get(callId);
+      if (!unit) {
+        flush();
+        unit = { entries: [], firstIndex: entry.index, tool: true, callId };
+        toolUnits.set(callId, unit);
+        units.push(unit);
+      }
+      unit.entries.push(entry);
+      continue;
     }
+    if (message?.role === 'user') {
+      flush();
+      current = [entry];
+      continue;
+    }
+    current.push(entry);
   }
-  if (current.length) groups.push(current);
-  return groups;
+  flush();
+  return units.sort((left, right) => left.firstIndex - right.firstIndex);
+}
+
+function trimToolGroupToBudget(group = {}, maxTokens = 0) {
+  const entries = Array.isArray(group.entries) ? group.entries : [];
+  const outputEntries = entries.filter(entry => entry?.message?.type === 'function_call_output');
+  if (!outputEntries.length) return null;
+  const fixedEntries = entries.filter(entry => !outputEntries.includes(entry));
+  const fixedCost = estimateMessagesTokens(fixedEntries.map(entry => entry.message));
+  const toolResultBudget = Math.max(0, Math.floor(Number(maxTokens) || 0) - fixedCost - outputEntries.length * MESSAGE_OVERHEAD_TOKENS);
+  if (toolResultBudget <= 0) return null;
+  const perResultBudget = Math.max(1, Math.floor(toolResultBudget / outputEntries.length));
+  let usedResult = 0;
+  const trimmedEntries = entries.map(entry => {
+    if (!outputEntries.includes(entry)) return entry;
+    const original = String(entry.message.output ?? '');
+    const remaining = Math.max(1, toolResultBudget - usedResult);
+    const resultLimit = Math.min(perResultBudget, remaining);
+    const marker = `\n[工具结果超出上下文预算，已截断：原始约 ${estimateTextTokens(original)} tokens]`;
+    const output = truncateTextToTokens(original, resultLimit, marker);
+    usedResult += estimateTextTokens(output);
+    return { ...entry, message: { ...entry.message, output } };
+  });
+  const cost = estimateMessagesTokens(trimmedEntries.map(entry => entry.message));
+  if (cost > maxTokens) return null;
+  return { ...group, entries: trimmedEntries, cost };
 }
 
 function applyContextBudget(messages = [], options = {}) {
@@ -190,15 +253,23 @@ function applyContextBudget(messages = [], options = {}) {
   }
 
   const optionalEntries = indexed.filter(entry => !requiredIndexes.has(entry.index) && entry.message?.role !== 'system');
-  const groups = groupHistoryTurns(optionalEntries);
+  const groups = groupHistoryEntries(optionalEntries);
 
   const retainedGroups = [];
   let omittedStart = 0;
   let used = requiredTokens;
   for (let index = groups.length - 1; index >= 0; index -= 1) {
     const group = groups[index];
-    const cost = estimateMessagesTokens(group.map(entry => entry.message));
+    const cost = estimateMessagesTokens(group.entries.map(entry => entry.message));
     if (used + cost > inputBudgetTokens) {
+      if (index === groups.length - 1 && group.tool && retainedGroups.length === 0) {
+        const trimmed = trimToolGroupToBudget(group, inputBudgetTokens - used);
+        if (trimmed) {
+          retainedGroups.unshift(trimmed);
+          used += trimmed.cost;
+          continue;
+        }
+      }
       // Keep a contiguous newest suffix; older turns must not jump ahead of an omitted newer turn.
       omittedStart = index + 1;
       break;
@@ -207,7 +278,7 @@ function applyContextBudget(messages = [], options = {}) {
     used += cost;
   }
 
-  let omittedEntries = groups.slice(0, omittedStart).flat();
+  let omittedEntries = groups.slice(0, omittedStart).flatMap(group => group.entries);
   let summary = null;
   let summaryInserted = false;
   const summarizeOmitted = options.summarizeOmitted !== false;
@@ -218,19 +289,22 @@ function applyContextBudget(messages = [], options = {}) {
     let summaryCost = estimateMessageTokens(summary);
     while (retainedGroups.length && used + summaryCost > inputBudgetTokens) {
       const removed = retainedGroups.shift();
-      used -= estimateMessagesTokens(removed.map(entry => entry.message));
-      omittedEntries = [...omittedEntries, ...removed].sort((left, right) => left.index - right.index);
+      used -= estimateMessagesTokens(removed.entries.map(entry => entry.message));
+      omittedEntries = [...omittedEntries, ...removed.entries].sort((left, right) => left.index - right.index);
       summary = makeSummaryMessage(omittedEntries.map(entry => entry.message), Math.min(summaryBudget, Math.max(32, inputBudgetTokens - used - MESSAGE_OVERHEAD_TOKENS)));
       summaryCost = estimateMessageTokens(summary);
     }
     if (used + summaryCost <= inputBudgetTokens) summaryInserted = true;
   }
 
-  const retainedIndexes = new Set(retainedGroups.flat().map(entry => entry.index));
+  const retainedMessagesByIndex = new Map();
+  for (const group of retainedGroups) {
+    for (const entry of group.entries) retainedMessagesByIndex.set(entry.index, entry.message);
+  }
   const systemMessages = indexed.filter(entry => systemIndexes.has(entry.index)).map(entry => entry.message);
   const retainedMessages = indexed
-    .filter(entry => !systemIndexes.has(entry.index) && (requiredIndexes.has(entry.index) || retainedIndexes.has(entry.index)))
-    .map(entry => entry.message);
+    .filter(entry => !systemIndexes.has(entry.index) && (requiredIndexes.has(entry.index) || retainedMessagesByIndex.has(entry.index)))
+    .map(entry => retainedMessagesByIndex.get(entry.index) || entry.message);
   const result = [...systemMessages, ...(summaryInserted ? [summary] : []), ...retainedMessages];
 
   return {
@@ -283,11 +357,11 @@ function applyContextBudgetToOpenAiPayload(payload = {}, options = {}) {
 const api = Object.freeze({
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   normalizeContextWindowTokens,
-  outputBudgetForContextWindow,
   inputBudgetForContextWindow,
   estimateTextTokens,
   estimateMessageTokens,
   estimateMessagesTokens,
+  truncateTextToTokens,
   applyContextBudget,
   applyContextBudgetToChatPayload,
   applyContextBudgetToResponsesPayload,

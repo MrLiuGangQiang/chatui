@@ -822,6 +822,45 @@ async function testMcpToolCallAcceptsBoundedImagePayloadAndReturnsTextSummary() 
   assert.strictEqual(result.content, '工单正文摘要');
   assert.deepStrictEqual(calls, ['initialize', 'notifications/initialized', 'tools/list', 'initialize', 'notifications/initialized', 'tools/call']);
 }
+
+async function testMcpToolCallDoesNotTruncateLargeTextOutput() {
+  const calls = [];
+  const largeText = 'x'.repeat(8 * 1024 * 1024 + 1024);
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body.method);
+    if (body.method === 'initialize') {
+      return jsonResponse(
+        { jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26', capabilities: {} } },
+        { 'Mcp-Session-Id': 'session-large-output' },
+      );
+    }
+    if (body.method === 'tools/list') {
+      return jsonResponse({ jsonrpc: '2.0', id: body.id, result: { tools: DISCOVERED_TOOLS } });
+    }
+    if (body.method === 'tools/call') {
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { content: [{ type: 'text', text: largeText }] },
+      });
+    }
+    return new Response('', { status: 202 });
+  };
+  const service = createPluginService({
+    initialConfig: MCP_SERVER_CONFIG,
+    assertUrl: async () => true,
+    discoveryTtlMs: 0,
+    fetchImpl,
+  });
+  await service.publicPluginsForDisplay();
+  const result = await service.callTool('authinex:search_kb', { query: 'large' });
+
+  assert.ok(Buffer.byteLength(result.content, 'utf8') > 8 * 1024 * 1024, 'fixture must exceed the old 8 MiB tool transport cap');
+  assert.strictEqual(result.content, largeText, 'MCP text output must be returned without truncation');
+  assert.deepStrictEqual(calls, ['initialize', 'notifications/initialized', 'tools/list', 'initialize', 'notifications/initialized', 'tools/call']);
+}
+
 async function testClientAuthDiscoveryUsesTestTokenAndCallsUseUserToken() {
   const config = {
     mcpServers: {
@@ -3755,6 +3794,7 @@ module.exports = [
   testMcpTestReportsToolSchemaErrorsInsteadOfConnectionFailure,
   testServerAuthDiscoversToolsAndCallsWithConfiguredToken,
   testMcpToolCallAcceptsBoundedImagePayloadAndReturnsTextSummary,
+  testMcpToolCallDoesNotTruncateLargeTextOutput,
   testClientAuthDiscoveryUsesTestTokenAndCallsUseUserToken,
   testClientFirstAuthFallsBackToServerTokenThenPrefersUserToken,
   testClientFirstAuthDoesNotFallbackAfterUserTokenRejected,

@@ -15,6 +15,7 @@ function createEnvironment({ openImageEdit = null, canWriteImageClipboard = () =
         <div class="image-preview-filemeta"><span id="imagePreviewFilename" hidden></span></div>
         <span id="imagePreviewPosition" hidden></span>
         <div id="imagePreviewActions">
+          <button id="imagePreviewPrint" type="button" hidden></button>
           <button id="imagePreviewCopy" type="button" hidden></button>
           <button id="imagePreviewDownload" type="button" hidden></button>
           <button id="imagePreviewClose" type="button"></button>
@@ -42,6 +43,7 @@ function createEnvironment({ openImageEdit = null, canWriteImageClipboard = () =
     imageClipboardUnsupportedMessage: () => 'unsupported',
     URL: { createObjectURL: () => 'blob:preview', revokeObjectURL: value => revoked.push(value) },
     openImageEdit: openImageEdit || (options => { editCalls.push(options); }),
+    window: dom.window,
   });
   return { dom, workflow, revoked, editCalls };
 }
@@ -270,6 +272,7 @@ function testImagePreviewMarkupUsesGalleryLayoutAndCurrentActions() {
     'imagePreviewFooter',
     'imagePreviewThumbnails',
     'imagePreviewDimensions',
+    'imagePreviewPrint',
     'imagePreviewDownload',
     'imagePreviewCopy',
     'imagePreviewClose',
@@ -279,13 +282,15 @@ function testImagePreviewMarkupUsesGalleryLayoutAndCurrentActions() {
   ]) {
     assert.ok(index.includes(`id="${id}"`), `gallery markup must include ${id}`);
   }
-  assert.ok(index.includes('class="image-preview-action-label">下载')
+  assert.ok(index.includes('class="image-preview-action-label">打印')
+    && index.includes('class="image-preview-action-label">下载')
     && index.includes('class="image-preview-action-label">复制')
     && index.includes('class="image-preview-action-label">关闭'),
-  'mobile gallery actions must label the existing download, copy, and close actions');
-  assert.ok(index.indexOf('id="imagePreviewCopy"') < index.indexOf('id="imagePreviewDownload"')
+  'mobile gallery actions must label the print, download, copy, and close actions');
+  assert.ok(index.indexOf('id="imagePreviewPrint"') < index.indexOf('id="imagePreviewCopy"')
+    && index.indexOf('id="imagePreviewCopy"') < index.indexOf('id="imagePreviewDownload"')
     && index.indexOf('id="imagePreviewDownload"') < index.indexOf('id="imagePreviewClose"'),
-  'copy, download, and close must leave room for the edit action at the front of the toolbar');
+  'print, copy, download, and close must leave room for the edit action at the front of the toolbar');
   assert.ok(!index.includes('imagePreviewFavorite') && !index.includes('imagePreviewShare'),
     'gallery mockup-only actions must not replace the current preview functions');
 
@@ -304,8 +309,8 @@ function testImagePreviewMarkupUsesGalleryLayoutAndCurrentActions() {
     'the close glyph must stay white inside the shared action group instead of inheriting a legacy accent');
   assert.match(flatTheme, /\.image-preview-thumbnail\.is-active\s*\{[^}]*border-color:/,
     'selected gallery thumbnails must be visibly marked');
-  assert.match(flatTheme, /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-actions\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/,
-    'mobile gallery actions must place edit, copy, download, and close in one bottom dock');
+  assert.match(flatTheme, /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-actions\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/,
+    'mobile gallery actions must place edit, print, copy, download, and close in one bottom dock');
   assert.match(flatTheme, /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-actions\s*\{[^}]*height:\s*56px\s*!important/,
     'mobile actions must collapse into one compact bottom dock');
   assert.match(flatTheme, /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-thumbnails\s*\{[^}]*height:\s*72px\s*!important/,
@@ -314,6 +319,29 @@ function testImagePreviewMarkupUsesGalleryLayoutAndCurrentActions() {
     'mobile must expose the filename as a subtle subtitle under the position counter');
   assert.match(flatTheme, /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-action-label\s*\{[^}]*display:\s*inline\s*!important/,
     'mobile action labels must be visible while desktop actions remain compact icons');
+}
+
+async function testPreviewPrintButtonPrintsCurrentImageAfterEdit() {
+  const { dom, workflow } = createEnvironment();
+  let printCalls = 0;
+  dom.window.print = () => { printCalls += 1; };
+  await workflow.openImagePreview('data:image/png;base64,one', 'one.png');
+  const print = dom.window.document.getElementById('imagePreviewPrint');
+  const actions = [...dom.window.document.querySelectorAll('#imagePreviewHeader button')].map(item => item.id);
+  assert.deepStrictEqual(actions, ['imagePreviewEdit', 'imagePreviewPrint', 'imagePreviewCopy', 'imagePreviewDownload', 'imagePreviewClose']);
+  assert.strictEqual(print.hidden, false);
+  print.click();
+  assert.strictEqual(printCalls, 1, 'the print button must invoke browser printing directly');
+  const style = dom.window.document.getElementById('chatui-image-preview-print-style');
+  assert.ok(style, 'printing must install the preview-only print stylesheet');
+  assert.match(style.textContent, /@page\s*\{\s*margin:\s*0/);
+  assert.match(style.textContent, /@media print/);
+  assert.match(style.textContent, /html, body \{[^}]*margin: 0 !important/);
+  assert.match(style.textContent, /#imagePreview \.image-preview-header/);
+  assert.match(style.textContent, /#imagePreview \.image-preview-stage > img/);
+  dom.window.dispatchEvent(new dom.window.Event('afterprint'));
+  assert.strictEqual(dom.window.document.body.classList.contains('image-preview-printing'), false);
+  dom.window.close();
 }
 
 async function testPreviewEditEntryReusesTheImageEditButtonAndOpensEditor() {
@@ -331,8 +359,8 @@ async function testPreviewEditEntryReusesTheImageEditButtonAndOpensEditor() {
     'the edit entry must join the shared gallery action group');
   assert.deepStrictEqual(
     [...dom.window.document.querySelectorAll('#imagePreviewHeader button')].map(item => item.id),
-    ['imagePreviewEdit', 'imagePreviewCopy', 'imagePreviewDownload', 'imagePreviewClose'],
-    'the preview toolbar must use Edit, Copy, Download, Close in that visual and keyboard order'
+    ['imagePreviewEdit', 'imagePreviewPrint', 'imagePreviewCopy', 'imagePreviewDownload', 'imagePreviewClose'],
+    'the preview toolbar must use Edit, Print, Copy, Download, Close in that visual and keyboard order'
   );
   assert.strictEqual(button.querySelector('.image-preview-action-label')?.textContent, '编辑',
     'the edit entry must expose a mobile label without duplicating its icon');
@@ -397,7 +425,7 @@ function testPreviewEditWiringReusesTheSharedEntryAndActionsWorkflow() {
     'the preview must reuse the transcript edit open flow');
   assert.ok(index.includes('client/ui/image-edit-entry.js?v=1.0.0-frosted-circle')
     && index.includes('image-actions-workflow.js?v=1.2.87-mobile-image-copy')
-    && index.includes('image-preview-workflow.js?v=1.2.74-mobile-copy-enabled'),
+    && index.includes('image-preview-workflow.js?v=1.2.75-preview-print'),
   'the shared edit entry must ship as its own module with refreshed asset revisions');
 }
 
@@ -425,6 +453,7 @@ module.exports = [
   testImagePreviewMarkupUsesGalleryLayoutAndCurrentActions,
   testMessagePreviewPassesAllMessageImagesAndSelectedPosition,
   testClosingPreviewClearsNavigationState,
+  testPreviewPrintButtonPrintsCurrentImageAfterEdit,
   testPreviewEditEntryReusesTheImageEditButtonAndOpensEditor,
   testPreviewEditButtonRecoversWhenOpeningThrowsSynchronously,
   testPreviewEditButtonRecoversFromInterruptedBusyState,

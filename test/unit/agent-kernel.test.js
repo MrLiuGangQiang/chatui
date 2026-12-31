@@ -7,7 +7,6 @@ const {
   normalizeToolOutput,
   normalizeExecutionResult,
   unwrapNestedToolArguments,
-  projectToolResultContext,
   MAX_STALLED_ROUNDS,
 } = require('../../server/services/agent/kernel.service');
 
@@ -39,7 +38,6 @@ function tool(name, extra = {}) {
     cachePolicy: risk === 'read' ? 'reuse' : 'never',
     toolName: name,
     timeoutMs: contract.AGENT_RUN_TIMEOUT_DEFAULT_MS,
-    outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
     ...extra,
   };
 }
@@ -2033,17 +2031,14 @@ async function testAgentKernelRejectsIncompleteToolDescriptorsAndOversizedDefini
   );
 }
 
-function testKernelToolOutputsAreBoundedAt512KiBAndContextIsCompressed() {
-  assert.strictEqual(contract.AGENT_TOOL_OUTPUT_BUDGET, 512 * 1024);
-  assert.strictEqual(contract.AGENT_TOOL_RESULT_CONTEXT_BUDGET, 512 * 1024);
+function testKernelToolOutputsAreNotTruncated() {
+  assert.strictEqual(Object.hasOwn(contract, 'AGENT_TOOL_OUTPUT_BUDGET'), false);
   assert.strictEqual(contract.AGENT_TOOL_DEFINITION_BUDGET, 512 * 1024);
 
-  const oversized = normalizeToolOutput('x'.repeat(contract.AGENT_TOOL_OUTPUT_BUDGET + 2048));
-  assert.ok(contract.utf8ByteLength(oversized) <= contract.AGENT_TOOL_OUTPUT_BUDGET);
-  assert.ok(oversized.includes('[tool output truncated: original'));
-  const perTool = normalizeToolOutput('y'.repeat(256), 64);
-  assert.ok(contract.utf8ByteLength(perTool) <= 64, 'per-tool output budget must be enforced');
-  assert.ok(perTool.includes('[tool output truncated: original'));
+  const full = 'x'.repeat(1024 * 1024 + 2048);
+  assert.strictEqual(normalizeToolOutput(full), full);
+  assert.strictEqual(normalizeToolOutput('y'.repeat(256), 64), 'y'.repeat(256), 'legacy per-tool caps must be ignored');
+  assert.strictEqual(normalizeExecutionResult({ content: full }).content, full);
 
   assert.throws(
     () => normalizeExecutionResult({ content: '' }),
@@ -2054,26 +2049,7 @@ function testKernelToolOutputsAreBoundedAt512KiBAndContextIsCompressed() {
     () => normalizeExecutionResult(null),
     error => error.code === 'AGENT_TOOL_RESULT_INVALID',
   );
-
-  const compressed = projectToolResultContext([
-    { callId: 'c1', name: 'first', output: 'a'.repeat(300 * 1024), originalBytes: 300 * 1024, digest: 'd1', compressed: false },
-    { callId: 'c2', name: 'second', output: 'b'.repeat(300 * 1024), originalBytes: 300 * 1024, digest: 'd2', compressed: false },
-  ]);
-  assert.strictEqual(compressed.length, 2);
-  assert.ok(compressed[0].output.includes('较早的工具结果已压缩'));
-  assert.strictEqual(compressed[1].output.length, 300 * 1024, 'the newest result must remain intact when older results can be compressed');
-  const total = compressed.reduce((sum, item) => sum + contract.utf8ByteLength(item.output), 0);
-  assert.ok(total <= contract.AGENT_TOOL_RESULT_CONTEXT_BUDGET);
-
-  assert.throws(
-    () => projectToolResultContext([
-      { callId: 'c1', name: 'small', output: 'a'.repeat(100 * 1024), originalBytes: 100 * 1024, digest: 'd1', compressed: false },
-      { callId: 'c2', name: 'large', output: 'b'.repeat(512 * 1024), originalBytes: 512 * 1024, digest: 'd2', compressed: false },
-    ]),
-    error => error.code === 'AGENT_TOOL_RESULT_CONTEXT_BUDGET_EXCEEDED',
-  );
 }
-
 async function testAgentKernelToolTimeoutReturnsNonFatalFailureToModel() {
   let turn = 0;
   let executions = 0;
@@ -2990,7 +2966,7 @@ module.exports = [
   testAgentKernelContinuesMcpWaitPollingUntilTerminalStatus,
   testAgentKernelContinuesAfterRepeatedToolFailureAndLetsModelCorrect,
   testAgentKernelRejectsIncompleteToolDescriptorsAndOversizedDefinitions,
-  testKernelToolOutputsAreBoundedAt512KiBAndContextIsCompressed,
+  testKernelToolOutputsAreNotTruncated,
   testAgentKernelToolTimeoutReturnsNonFatalFailureToModel,
   testAgentKernelRejectsUnexpectedNativeWebSearch,
   testAgentKernelDoesNotAutoRepeatStateChangingToolCalls,

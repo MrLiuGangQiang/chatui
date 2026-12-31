@@ -63,6 +63,7 @@ function responseErrorCode(response) {
 
 function testFileDataUriValidationAndDecodedAggregateLimit() {
   assert.strictEqual(MAX_FILE_INPUT_DECODED_BYTES, fileInputs.MAX_REQUEST_BYTES);
+  assert.ok(CHAT_VISUAL_BODY_BYTES >= Math.ceil(fileInputs.MAX_REQUEST_BYTES * 4 / 3), 'visual requests must fit the 20 MB compressed attachment limit after Base64 expansion');
   assert.strictEqual(CHAT_FILE_BODY_BYTES, 72 * 1024 * 1024);
   assert.strictEqual(isResponsesFileDataRequest({ api: 'responses' }, '/api/chat-jobs'), true);
   assert.strictEqual(isResponsesFileDataRequest({ api: 'responses' }, '/api/chat-stream-jobs'), true);
@@ -98,8 +99,16 @@ function testFileDataUriValidationAndDecodedAggregateLimit() {
       fileDataBytes: 'data:text/plain;base64,QUJD'.length + 'data:text/plain;base64,REVG'.length,
     }
   );
+  assert.deepStrictEqual(
+    inspectResponsesFileData(twoFiles, { requestUrl: '/api/chat-stream-jobs', maxDecodedBytes: 6 }),
+    {
+      count: 2,
+      decodedBytes: 6,
+      fileDataBytes: 'data:text/plain;base64,QUJD'.length + 'data:text/plain;base64,REVG'.length,
+    }
+  );
   assert.throws(
-    () => inspectResponsesFileData(twoFiles, { requestUrl: '/api/chat-stream-jobs', maxDecodedBytes: 6 }),
+    () => inspectResponsesFileData(twoFiles, { requestUrl: '/api/chat-stream-jobs', maxDecodedBytes: 5 }),
     error => error?.statusCode === 413 && error?.code === 'FILE_INPUT_REQUEST_TOO_LARGE'
   );
 }
@@ -117,6 +126,7 @@ function testPlainVisualAndFileRequestTiersStayIsolated() {
       input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,AAAA' }] }],
     },
   };
+  assert.strictEqual(validateChatRequestBody(visual, { requestUrl: '/api/responses', bodyBytes: Math.ceil(fileInputs.MAX_REQUEST_BYTES * 4 / 3) }).kind, 'visual');
   assert.strictEqual(validateChatRequestBody(visual, { requestUrl: '/api/responses', bodyBytes: CHAT_VISUAL_BODY_BYTES }).kind, 'visual');
   assert.throws(
     () => validateChatRequestBody(visual, { requestUrl: '/api/responses', bodyBytes: CHAT_VISUAL_BODY_BYTES + 1 }),
@@ -147,11 +157,12 @@ function testPlainVisualAndFileRequestTiersStayIsolated() {
   );
 }
 
-async function testManagedResponsesJobAcceptsBase64FileBeyondVisualLimit() {
-  const encoded = Buffer.alloc(9 * 1024 * 1024, 0x61).toString('base64');
+async function testManagedResponsesJobAcceptsBase64FileWithinDecodedLimit() {
+  const encoded = Buffer.alloc(fileInputs.MAX_REQUEST_BYTES - 1, 0x61).toString('base64');
   const body = responsesRequestBody(`data:application/pdf;base64,${encoded}`);
   const { extracted, response, rawBytes } = await extractBody('/api/chat-stream-jobs', body);
-  assert.ok(rawBytes > CHAT_VISUAL_BODY_BYTES, 'fixture must exceed the image-only request ceiling');
+  assert.ok(rawBytes > 24 * 1024 * 1024, 'fixture must exercise the larger file-capable body path');
+  assert.ok(rawBytes < CHAT_VISUAL_BODY_BYTES, 'the 20 MB attachment limit must fit the visual request envelope');
   assert.ok(rawBytes < CHAT_FILE_BODY_BYTES, 'fixture must remain below the absolute file JSON ceiling');
   assert.ok(extracted, `expected accepted file request, got ${response.body}`);
   assert.strictEqual(extracted.body.payload.input[0].content[0].type, 'input_file');
@@ -186,7 +197,7 @@ function testChatJobReleasesFileDataAndLogsOnlySummaries() {
 module.exports = [
   testFileDataUriValidationAndDecodedAggregateLimit,
   testPlainVisualAndFileRequestTiersStayIsolated,
-  testManagedResponsesJobAcceptsBase64FileBeyondVisualLimit,
+  testManagedResponsesJobAcceptsBase64FileWithinDecodedLimit,
   testMalformedManagedFileDataReturnsStable400,
   testChatJobReleasesFileDataAndLogsOnlySummaries,
 ];

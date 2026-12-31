@@ -440,8 +440,13 @@ function validateImageArgs(args, mode, promptLimit) {
       invalid('target_image_id 必须是资源清单中的图片资源 ID。');
     }
     normalized.target_image_id = args.target_image_id;
-    normalized.reference_image_ids = validateResourceIdArray(args.reference_image_ids, 'reference_image_ids');
-    normalized.style_reference_image_ids = validateResourceIdArray(args.style_reference_image_ids, 'style_reference_image_ids');
+    // The target image is already the edit source. Models sometimes repeat it as a
+    // content or style reference; drop that redundant alias before role validation.
+    const withoutTarget = value => Array.isArray(value)
+      ? value.filter(item => item !== normalized.target_image_id)
+      : value;
+    normalized.reference_image_ids = validateResourceIdArray(withoutTarget(args.reference_image_ids), 'reference_image_ids');
+    normalized.style_reference_image_ids = validateResourceIdArray(withoutTarget(args.style_reference_image_ids), 'style_reference_image_ids');
     if (args.mask_image_id !== undefined) {
       if (typeof args.mask_image_id !== 'string'
         || args.mask_image_id !== args.mask_image_id.trim()
@@ -655,7 +660,6 @@ function createImageToolAdapter({
         effect: 'state_change',
         cachePolicy: 'never',
         timeoutMs: contract.AGENT_BUILTIN_TOOL_TIMEOUT_MS,
-        outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
         toolName: contract.AGENT_TOOL_NAMES.imageGenerate,
         capability: 'image',
         stage: 'execute_capability',
@@ -665,16 +669,16 @@ function createImageToolAdapter({
       tools.push({
         name: contract.AGENT_TOOL_NAMES.imageEdit,
         title: '编辑图片',
-        description: '仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。目标、参考、风格图和蒙版只用清单中的 ID，自动读取原图。仅支持 PNG、JPEG、WebP、GIF；其他格式请用户转换后重新上传。',
+        description: '仅当最后一条用户消息明确要求编辑图片时调用；不得因历史消息或历史图片而调用。目标、参考、风格图和蒙版只用清单中的 ID，自动读取原图，目标图 ID 不要重复填入参考、风格或蒙版字段。仅支持 PNG、JPEG、WebP、GIF；其他格式请用户转换后重新上传。',
         inputSchema: {
           type: 'object',
           properties: {
             prompt: { type: 'string', minLength: 1, maxLength: MAX_PROMPT_CHARS, description: '单张改图说明；提供 prompts 时仅用于补充共用修改要求和保留项，可省略。' },
             ...batchProperties,
             target_image_id: { type: 'string', minLength: 1, maxLength: 128, description: '要修改的目标图片资源 ID' },
-            reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '内容参考图片资源 ID，可省略' },
-            style_reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '风格参考图片资源 ID，可省略' },
-            mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略' },
+            reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '内容参考图片资源 ID，可省略；不要填写 target_image_id' },
+            style_reference_image_ids: { type: 'array', maxItems: MAX_RESOURCE_IDS, items: { type: 'string', minLength: 1, maxLength: 128 }, description: '风格参考图片资源 ID，可省略；不要填写 target_image_id' },
+            mask_image_id: { type: 'string', maxLength: 128, description: '蒙版图片资源 ID，可省略；不能与 target_image_id 相同' },
             size: { type: 'string', enum: capabilityRegistry.IMAGE_SIZES, description: '可选输出尺寸' },
             quality: { type: 'string', enum: imageQualities, description: '可选质量' },
             background: { type: 'string', enum: imageBackgrounds, description: '可选背景' },
@@ -688,7 +692,6 @@ function createImageToolAdapter({
         effect: 'state_change',
         cachePolicy: 'never',
         timeoutMs: contract.AGENT_BUILTIN_TOOL_TIMEOUT_MS,
-        outputBudgetBytes: contract.AGENT_TOOL_OUTPUT_BUDGET,
         toolName: contract.AGENT_TOOL_NAMES.imageEdit,
         capability: 'image',
         stage: 'execute_capability',

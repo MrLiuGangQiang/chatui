@@ -106,6 +106,46 @@ function testExplicitQuoteIsProtectedAndOverflowFailsClosed() {
   );
 }
 
+function testContextBudgetDropsOldestToolPairsWithoutOrphaningCalls() {
+  const system = { role: 'system', content: 'system' };
+  const current = { role: 'user', content: 'CURRENT_REQUEST' };
+  const oldCall = { type: 'function_call', call_id: 'old_call', name: 'lookup', arguments: '{}' };
+  const oldOutput = { type: 'function_call_output', call_id: 'old_call', output: 'OLD_RESULT ' + 'o'.repeat(800) };
+  const newCall = { type: 'function_call', call_id: 'new_call', name: 'lookup', arguments: '{}' };
+  const newOutput = { type: 'function_call_output', call_id: 'new_call', output: 'NEW_RESULT' };
+  const budget = contextBudget.estimateMessagesTokens([system, current, newCall, newOutput]) + 8;
+  const result = contextBudget.applyContextBudget(
+    [system, current, oldCall, oldOutput, newCall, newOutput],
+    { inputBudgetTokens: budget, summarizeOmitted: false },
+  );
+  const callIds = result.messages.map(item => item.call_id).filter(Boolean);
+
+  assert.strictEqual(result.requiredOverflow, false);
+  assert.ok(!callIds.includes('old_call'), 'an old tool call and its output must be dropped together');
+  assert.strictEqual(callIds.filter(id => id === 'new_call').length, 2, 'the newest complete tool pair must remain');
+  assert.ok(result.finalEstimatedTokens <= budget);
+}
+
+function testContextBudgetTrimsNewestToolOutputToFit() {
+  const system = { role: 'system', content: 'system' };
+  const current = { role: 'user', content: 'CURRENT_REQUEST' };
+  const call = { type: 'function_call', call_id: 'latest_call', name: 'lookup', arguments: '{}' };
+  const output = { type: 'function_call_output', call_id: 'latest_call', output: 'x'.repeat(5000) };
+  const budget = contextBudget.estimateMessagesTokens([system, current, call]) + 120;
+  const result = contextBudget.applyContextBudget(
+    [system, current, call, output],
+    { inputBudgetTokens: budget, summarizeOmitted: false },
+  );
+  const keptOutput = result.messages.find(item => item.type === 'function_call_output');
+  const keptCall = result.messages.find(item => item.type === 'function_call');
+
+  assert.strictEqual(result.requiredOverflow, false);
+  assert.ok(keptCall && keptCall.call_id === 'latest_call');
+  assert.ok(keptOutput && keptOutput.call_id === 'latest_call');
+  assert.ok(keptOutput.output.includes('工具结果超出上下文预算'));
+  assert.ok(result.finalEstimatedTokens <= budget);
+}
+
 module.exports = [
   testContextBudgetPreservesSelectedRouteMessage,
   testContextBudgetKeepsProtectedHistoryInChronologicalOrder,
@@ -113,4 +153,6 @@ module.exports = [
   testRequiredContextOverflowFailsWithoutSemanticTruncation,
   testInputFileDataCountsTowardContextBudget,
   testExplicitQuoteIsProtectedAndOverflowFailsClosed,
+  testContextBudgetDropsOldestToolPairsWithoutOrphaningCalls,
+  testContextBudgetTrimsNewestToolOutputToFit,
 ];

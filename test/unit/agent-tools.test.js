@@ -1184,6 +1184,10 @@ function testImageToolsKeepBatchArgumentsInTheSchemaAndActionsInTheDescription()
     assert.match(prompts.description, /一次提交.*服务端.*分批/);
     assert.doesNotMatch(description + prompts.description, /多次调用/);
   }
+  const editDescriptor = descriptors.find(item => item.name === 'image_edit');
+  assert.match(editDescriptor.description, /不要重复/);
+  assert.match(editDescriptor.inputSchema.properties.reference_image_ids.description, /不要填写 target_image_id/);
+  assert.match(editDescriptor.inputSchema.properties.mask_image_id.description, /不能与 target_image_id 相同/);
 }
 
 async function testImageToolGeneratesMultipleArtifactsWithoutLeakingBytesOrUrls() {
@@ -1812,6 +1816,33 @@ async function testImageToolEditMapsTargetReferenceStyleAndMaskRoles() {
   assert.strictEqual(result.artifacts[0].kind, 'edit_image');
 }
 
+async function testImageToolDropsRedundantTargetFromReferenceRoles() {
+  const captured = [];
+  const resources = [imageResource('target_1')];
+  const adapter = createImageToolAdapter({
+    request: makeRequest({ resources: resources.map(item => ({ ...item })) }),
+    resources,
+    artifacts: [],
+    upstream: { baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test' },
+    onArtifactsReady: () => {},
+    runImageJobImpl: makeImageJobRunner(captured),
+  });
+  const result = await adapter.execute({
+    name: 'image_edit',
+    args: {
+      prompt: '给图片加一顶帽子',
+      target_image_id: 'target_1',
+      reference_image_ids: ['target_1'],
+      style_reference_image_ids: ['target_1'],
+      count: 1,
+      task_count: 1,
+    },
+  });
+  assert.strictEqual(captured.length, 1);
+  assert.deepStrictEqual(captured[0].job.files.map(file => file.routeRole), ['target']);
+  assert.strictEqual(result.artifacts.length, 1);
+}
+
 async function testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities() {
   assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'target_1', mask_image_id: 'bad id!' }, 'edit_image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 123 }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
@@ -1822,7 +1853,16 @@ async function testImageToolRejectsInvalidParametersResourcesAndProviderCapabili
     contract.AGENT_IMAGE_TASK_MAX, 'task totals at or above the cap must clamp to the task limit');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', quality: 'ultra' }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
   assert.throws(() => validateImageRunArgs({ prompt: 'x', unknown: true }, 'image'), error => error.code === 'AGENT_INVALID_TOOL_ARGUMENTS');
-  assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'a', reference_image_ids: ['a'] }, 'edit_image'), error => error.code === 'AGENT_RESOURCE_INVALID');
+  const deduplicatedEdit = validateImageRunArgs({
+    prompt: 'x',
+    target_image_id: 'a',
+    reference_image_ids: ['a'],
+    style_reference_image_ids: ['a'],
+  }, 'edit_image');
+  assert.deepStrictEqual(deduplicatedEdit.reference_image_ids, []);
+  assert.deepStrictEqual(deduplicatedEdit.style_reference_image_ids, []);
+  assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'a', mask_image_id: 'a' }, 'edit_image'), error => error.code === 'AGENT_RESOURCE_INVALID');
+  assert.throws(() => validateImageRunArgs({ prompt: 'x', target_image_id: 'a', reference_image_ids: ['b'], style_reference_image_ids: ['b'] }, 'edit_image'), error => error.code === 'AGENT_RESOURCE_INVALID');
   const captured = [];
   const resources = [imageResource('target_1')];
   const request = makeRequest({ resources: resources.map(item => ({ ...item })) });
@@ -2771,6 +2811,7 @@ module.exports = [
   testImageToolAcceptsPublicCrossOriginResultWithoutForwardingCredentials,
   testImageToolGeneratedImagesAreNotEditableUntilFrontendReuploadsThem,
   testImageToolEditMapsTargetReferenceStyleAndMaskRoles,
+  testImageToolDropsRedundantTargetFromReferenceRoles,
   testImageToolRejectsInvalidParametersResourcesAndProviderCapabilities,
   testImageToolRejectsReadableButNonEditableMimeGracefully,
   testImageToolReportsTaskLimitAndStopsBeforeExceedingIt,

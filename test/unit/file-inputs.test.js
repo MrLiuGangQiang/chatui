@@ -52,7 +52,10 @@ function testFileInputCategoriesAndMimeInference() {
   }
 }
 
-function testFileInputSizeLimitsAreStrictlyBelowTenMegabytes() {
+function testFileInputLimitsUseTenMegabyteFilesAndTwentyMegabyteAggregate() {
+  assert.strictEqual(fileInputs.MAX_FILE_BYTES, 10 * 1024 * 1024);
+  assert.strictEqual(fileInputs.MAX_REQUEST_BYTES, 20 * 1024 * 1024);
+
   const justBelowLimit = {
     name: 'largest-valid.txt',
     type: 'text/plain',
@@ -65,16 +68,18 @@ function testFileInputSizeLimitsAreStrictlyBelowTenMegabytes() {
     error => error?.code === 'FILE_INPUT_TOO_LARGE' && error?.statusCode === 413
   );
 
-  const aggregateBelowLimit = fileInputs.validateRequestFiles([
-    { name: 'part-one.txt', type: 'text/plain', size: Math.floor(fileInputs.MAX_REQUEST_BYTES / 2) },
-    { name: 'part-two.txt', type: 'text/plain', size: Math.ceil(fileInputs.MAX_REQUEST_BYTES / 2) - 1 },
+  const aggregateAtLimit = fileInputs.validateRequestFiles([
+    { name: 'part-one.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+    { name: 'part-two.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+    { name: 'part-three.txt', type: 'text/plain', size: 6 * 1024 * 1024 },
   ]);
-  assert.strictEqual(aggregateBelowLimit.totalBytes, fileInputs.MAX_REQUEST_BYTES - 1);
+  assert.strictEqual(aggregateAtLimit.totalBytes, fileInputs.MAX_REQUEST_BYTES);
 
   assert.throws(
     () => fileInputs.validateRequestFiles([
-      { name: 'part-one.txt', type: 'text/plain', size: fileInputs.MAX_REQUEST_BYTES / 2 },
-      { name: 'part-two.txt', type: 'text/plain', size: fileInputs.MAX_REQUEST_BYTES / 2 },
+      { name: 'part-one.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+      { name: 'part-two.txt', type: 'text/plain', size: 7 * 1024 * 1024 },
+      { name: 'part-three.txt', type: 'text/plain', size: 6 * 1024 * 1024 + 1 },
     ]),
     error => error?.code === 'FILE_INPUT_REQUEST_TOO_LARGE' && error?.statusCode === 413
   );
@@ -109,7 +114,7 @@ function testSharedFileInputsArePublishedThroughNeutralSymbolForCoreComposition(
 
 module.exports = [
   testFileInputCategoriesAndMimeInference,
-  testFileInputSizeLimitsAreStrictlyBelowTenMegabytes,
+  testFileInputLimitsUseTenMegabyteFilesAndTwentyMegabyteAggregate,
   testPdfDetailNormalization,
   testSharedFileInputsArePublishedThroughNeutralSymbolForCoreComposition,
 ];

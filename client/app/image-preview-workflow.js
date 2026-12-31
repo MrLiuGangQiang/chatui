@@ -9,6 +9,7 @@
       URL,
       openImageEdit,
       document = root?.document,
+      window: windowRef = root?.window || root,
     } = deps;
     const MIN_PREVIEW_SCALE = 0.5;
     const MAX_PREVIEW_SCALE = 5;
@@ -191,6 +192,28 @@
         || (typeof require === 'function' ? require('../ui/image-edit-entry') : {});
     }
 
+    function resolveImageActionsUi() {
+      return root?.ChatUIImageActions
+        || (typeof require === 'function' ? require('../ui/image-actions') : {});
+    }
+
+    function printImagePreview() {
+      const image = getElement('imagePreviewImg');
+      const source = String(
+        image?.src
+        || image?.dataset?.previewObjectUrl
+        || image?.dataset?.persistedSrc
+        || '',
+      ).trim();
+      if (!source) return false;
+      const ui = resolveImageActionsUi();
+      if (typeof ui?.printImage !== 'function') return false;
+      return ui.printImage(source, image?.dataset?.filename || 'image.png', {
+        document: document || root?.document,
+        window: windowRef,
+      });
+    }
+
     function resetPreviewEditButtonState(button = null) {
       const editButton = button || getElement('imagePreviewEdit');
       if (!editButton) return;
@@ -282,6 +305,11 @@
         copy.hidden = false;
         updateImagePreviewCopyAvailability();
       }
+      const printButton = getElement('imagePreviewPrint');
+      if (printButton) {
+        printButton.hidden = false;
+        printButton.disabled = false;
+      }
       const editButton = ensurePreviewEditButton();
       if (editButton) {
         resetPreviewEditButtonState(editButton);
@@ -297,7 +325,21 @@
 
     function bindPreviewControls() {
       const preview = getElement('imagePreview');
-      if (!preview || preview.dataset.previewControlsBound === '1') return;
+      if (!preview) return;
+      const printButton = getElement('imagePreviewPrint');
+      if (printButton && printButton.dataset.imagePrintBound !== '1') {
+        printButton.dataset.imagePrintBound = '1';
+        printButton.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          try {
+            printImagePreview();
+          } catch (error) {
+            console.warn('print image preview failed', error);
+          }
+        });
+      }
+      if (preview.dataset.previewControlsBound === '1') return;
       preview.dataset.previewControlsBound = '1';
       preview.addEventListener('wheel', event => {
         if (!preview.classList.contains('show')) return;
@@ -445,6 +487,8 @@
       previewIndex = -1;
       getElement('imagePreviewCopy') && (getElement('imagePreviewCopy').hidden = true);
       getElement('imagePreviewDownload') && (getElement('imagePreviewDownload').hidden = true);
+      const printButton = getElement('imagePreviewPrint');
+      if (printButton) printButton.hidden = true;
       const editButton = ensurePreviewEditButton();
       if (editButton) editButton.hidden = true;
       updatePreviewNavigation();
@@ -455,6 +499,7 @@
 
     return Object.freeze({
       updateImagePreviewCopyAvailability,
+      printImagePreview,
       resolvePreviewSrc,
       openImagePreview,
       closeImagePreview,

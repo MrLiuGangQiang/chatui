@@ -1817,7 +1817,7 @@ body {
   align-items: center !important;
   justify-content: flex-end !important;
   height: 48px;
-  gap: 30px !important;
+  gap: 12px !important;
   margin-left: auto !important;
   margin-right: 0 !important;
 }
@@ -2245,7 +2245,7 @@ body {
     bottom: calc(10px + env(safe-area-inset-bottom)) !important;
     z-index: 8 !important;
     display: grid !important;
-    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
     height: 56px !important;
     gap: 5px !important;
     margin: 0 !important;

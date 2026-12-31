@@ -93,7 +93,11 @@
     }
 
     const maxFileBytes = positiveBytes(fileInputs.MAX_FILE_BYTES, 10 * 1024 * 1024);
-    const maxRequestBytes = positiveBytes(fileInputs.MAX_REQUEST_BYTES, 10 * 1024 * 1024);
+    const maxRequestBytes = positiveBytes(fileInputs.MAX_REQUEST_BYTES, 20 * 1024 * 1024);
+
+    function formatMegabyteLimit(bytes) {
+      return `${Math.max(1, Math.round(Number(bytes) / (1024 * 1024)))} MB`;
+    }
 
     function attachmentBytes(item = {}) {
       const candidates = [item?.size, item?.bytes, item?.file?.size, item?.blob?.size];
@@ -126,11 +130,11 @@
       for (const item of Array.isArray(items) ? items : []) {
         const size = attachmentBytes(item);
         if (size >= maxFileBytes) {
-          throw fileSizeError(`文件必须小于 10 MB：${attachmentName(item)}`, 'FILE_INPUT_TOO_LARGE');
+          throw fileSizeError(`文件必须小于 ${formatMegabyteLimit(maxFileBytes)}：${attachmentName(item)}`, 'FILE_INPUT_TOO_LARGE');
         }
         totalBytes += size;
-        if (totalBytes >= maxRequestBytes) {
-          throw fileSizeError('本次上传的附件合计必须小于 10 MB', 'FILE_INPUT_REQUEST_TOO_LARGE');
+        if (totalBytes > maxRequestBytes) {
+          throw fileSizeError(`本次上传的附件合计不能超过 ${formatMegabyteLimit(maxRequestBytes)}`, 'FILE_INPUT_REQUEST_TOO_LARGE');
         }
       }
       return totalBytes;
@@ -620,6 +624,68 @@
     }
     async function convertBmpToPng(file) { const bitmap = await createImageBitmapImpl(file); try { const canvas = documentRef.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height; canvas.getContext('2d').drawImage(bitmap, 0, 0); const blob = await new Promise((resolve, reject) => canvas.toBlob(item => item ? resolve(item) : reject(new Error('BMP 转 PNG 失败')), 'image/png')); return new FileCtor([blob], replaceExt(file.name, '.png'), { type: 'image/png' }); } finally { bitmap.close?.(); } }
 
+    function prepareIncomingFile(file, index, taskId) {
+      const inputType = file.type || inferMimeByName(file.name);
+      const descriptor = { name: file.name, type: inputType, size: file.size };
+      if (!isImageFile(descriptor)) fileInputs.validateFile?.(descriptor);
+      let preparedFile = file;
+      let originalName = '';
+      let compressionNote = '';
+      setUploadPhase(taskId, '准备文件', 8);
+
+      const finalize = () => {
+        const item = {
+          file: preparedFile,
+          name: preparedFile.name,
+          originalName: originalName || (compressionNote ? file.name : ''),
+          type: preparedFile.type || inferMimeByName(preparedFile.name),
+          size: preparedFile.size,
+          dataUrl: '',
+          text: '',
+          unsupportedReason: '',
+          compressionNote,
+        };
+        if (!isImageFile(item)) {
+          fileInputs.validateFile?.(item);
+          item.inputFile = true;
+          if (fileInputs.isPdfFile?.(item)) item.pdfDetail = 'auto';
+        }
+        const itemBytes = attachmentBytes(item);
+        if (itemBytes >= maxFileBytes) {
+          throw fileSizeError(`文件必须小于 ${formatMegabyteLimit(maxFileBytes)}：${attachmentName(item)}`, 'FILE_INPUT_TOO_LARGE');
+        }
+        return { index, taskId, item, itemBytes };
+      };
+
+      const prepareAsync = async () => {
+        if (isBmpFile({ name: preparedFile.name, type: inputType })) {
+          try {
+            setUploadPhase(taskId, '转换 BMP', 10);
+            preparedFile = await convertBmpToPng(preparedFile);
+            setUploadPhase(taskId, '转换 BMP', 100);
+            originalName = file.name;
+          } catch {
+            preparedFile = file;
+          }
+        }
+        const type = preparedFile.type || inferMimeByName(preparedFile.name);
+        if (isImageFile({ name: preparedFile.name, type })) {
+          setUploadPhase(taskId, '检查图片', 18);
+          const compressed = await compressImageIfNeeded(preparedFile);
+          setUploadPhase(taskId, '检查图片', 100);
+          preparedFile = compressed.file;
+          compressionNote = compressed.changed ? compressed.note : '';
+        }
+        return finalize();
+      };
+
+      if (isBmpFile({ name: preparedFile.name, type: inputType })
+        || isImageFile({ name: preparedFile.name, type: inputType })) {
+        return prepareAsync();
+      }
+      return finalize();
+    }
+
     async function addFiles(files) {
       const incoming = [...files];
       if (!incoming.length) return;
@@ -634,75 +700,41 @@
       uploadTasks.forEach(task => taskSessionIds.set(task.id, sessionId));
       renderUploadProgress();
 
-      const preflightErrors = new Map();
-      incoming.forEach((file, index) => {
-        if (attachmentBytes(file) >= maxFileBytes) {
-          preflightErrors.set(index, fileSizeError(`文件必须小于 10 MB：${attachmentName(file)}`, 'FILE_INPUT_TOO_LARGE'));
-        }
-      });
-      const existingAttachmentBytes = (attachmentDraftFor(state, sessionId) || [])
-        .reduce((sum, item) => sum + attachmentBytes(item), 0);
-      const incomingAttachmentBytes = incoming.reduce((sum, file) => sum + attachmentBytes(file), 0);
-      if (existingAttachmentBytes + incomingAttachmentBytes >= maxRequestBytes) {
-        const aggregateError = fileSizeError('本次上传的附件合计必须小于 10 MB', 'FILE_INPUT_REQUEST_TOO_LARGE');
-        incoming.forEach((_file, index) => {
-          if (!preflightErrors.has(index)) preflightErrors.set(index, aggregateError);
-        });
-      }
-      if (preflightErrors.size) {
-        for (const [index, error] of preflightErrors) {
-          Object.assign(uploadTasks[index], { percent: 100, status: error.message, phase: '检查大小', error: true, done: true });
-        }
-        renderUploadProgress();
-        toast([...preflightErrors.values()][0].message);
-      }
-
-      const documentErrors = new Map();
-      incoming.forEach((file, index) => {
-        const descriptor = { name: file.name, type: file.type || inferMimeByName(file.name), size: file.size };
-        if (isImageFile(descriptor)) return;
-        try {
-          fileInputs.validateFile?.(descriptor);
-        } catch (err) {
-          documentErrors.set(index, err);
-        }
-      });
-
+      const preparedEntries = [];
       for (let index = 0; index < incoming.length; index += 1) {
         const taskId = uploadTasks[index]?.id;
         try {
-          const preflightError = preflightErrors.get(index);
-          if (preflightError) throw preflightError;
-          let file = incoming[index];
-          let originalName = '';
-          setUploadPhase(taskId, '准备文件', 8);
-          const inputType = file.type || inferMimeByName(file.name);
-          if (isBmpFile({ name: file.name, type: inputType })) try { setUploadPhase(taskId, '转换 BMP', 10); file = await convertBmpToPng(file); setUploadPhase(taskId, '转换 BMP', 100); originalName = incoming[index].name; } catch { file = incoming[index]; }
-          let compressionNote = '';
-          const type = file.type || inferMimeByName(file.name);
-          if (isImageFile({ name: file.name, type })) { setUploadPhase(taskId, '检查图片', 18); const compressed = await compressImageIfNeeded(file); setUploadPhase(taskId, '检查图片', 100); file = compressed.file; compressionNote = compressed.changed ? compressed.note : ''; }
-          const item = { file, name: file.name, originalName: originalName || (compressionNote ? incoming[index].name : ''), type: file.type || inferMimeByName(file.name), size: file.size, dataUrl: '', text: '', unsupportedReason: '', compressionNote };
+          const prepared = prepareIncomingFile(incoming[index], index, taskId);
+          preparedEntries.push(prepared && typeof prepared.then === 'function' ? await prepared : prepared);
+        } catch (err) {
+          if (!err?.statusCode || err.statusCode >= 500) console.warn('add file failed', err);
+          setUploadTask(taskId, { percent: 100, status: err?.message || '处理失败', error: true, done: true });
+          toast(err?.message || '附件处理失败');
+        }
+      }
+
+      const existingAttachmentBytes = (attachmentDraftFor(state, sessionId) || [])
+        .reduce((sum, item) => sum + attachmentBytes(item), 0);
+      const incomingAttachmentBytes = preparedEntries.reduce((sum, entry) => sum + entry.itemBytes, 0);
+      if (preparedEntries.length && existingAttachmentBytes + incomingAttachmentBytes > maxRequestBytes) {
+        const aggregateError = fileSizeError(`本次上传的附件合计不能超过 ${formatMegabyteLimit(maxRequestBytes)}`, 'FILE_INPUT_REQUEST_TOO_LARGE');
+        preparedEntries.forEach(entry => {
+          setUploadTask(entry.taskId, { percent: 100, status: aggregateError.message, phase: '检查大小', error: true, done: true });
+        });
+        renderUploadProgress();
+        toast(aggregateError.message);
+        autoResize();
+        finishUploadProgressSoon(sessionId);
+        focusComposerSubmitTarget();
+        return;
+      }
+
+      for (const entry of preparedEntries) {
+        const { index, taskId, item } = entry;
+        try {
           if (isImageFile(item)) {
-            item.dataUrl = await readFileAsDataURL(file, taskId, '读取图片');
+            item.dataUrl = await readFileAsDataURL(item.file, taskId, '读取图片');
           } else {
-            const validationError = documentErrors.get(index);
-            if (validationError) throw validationError;
-            fileInputs.validateFile?.(item);
-            item.inputFile = true;
-            if (fileInputs.isPdfFile?.(item)) item.pdfDetail = 'auto';
-          }
-
-          const itemBytes = attachmentBytes(item);
-          if (itemBytes >= maxFileBytes) {
-            throw fileSizeError(`文件必须小于 10 MB：${attachmentName(item)}`, 'FILE_INPUT_TOO_LARGE');
-          }
-          const currentDraft = attachmentDraftFor(state, sessionId) || [];
-          const currentBytes = currentDraft.reduce((sum, entry) => sum + attachmentBytes(entry), 0);
-          if (currentBytes + itemBytes >= maxRequestBytes) {
-            throw fileSizeError('本次上传的附件合计必须小于 10 MB', 'FILE_INPUT_REQUEST_TOO_LARGE');
-          }
-
-          if (!isImageFile(item)) {
             item.attachmentId = ensureAttachmentId(item, index);
             setUploadPhase(taskId, '保存文件', 35);
             await persistInputFile(item, index);
@@ -712,6 +744,10 @@
           setUploadPhase(taskId, '添加到附件', 80);
           const draft = attachmentDraftFor(state, sessionId);
           if (draft && sessionCanReceiveAttachments(state, sessionId) && attachmentDraftVersion(state, sessionId) === draftVersion) {
+            const currentDraftBytes = draft.reduce((sum, draftItem) => sum + attachmentBytes(draftItem), 0);
+            if (currentDraftBytes + entry.itemBytes > maxRequestBytes) {
+              throw fileSizeError(`本次上传的附件合计不能超过 ${formatMegabyteLimit(maxRequestBytes)}`, 'FILE_INPUT_REQUEST_TOO_LARGE');
+            }
             draft.push(item);
             if (sessionId === state.activeSessionId) {
               state.attachments = draft;
@@ -724,7 +760,7 @@
         } catch (err) {
           if (!err?.statusCode || err.statusCode >= 500) console.warn('add file failed', err);
           setUploadTask(taskId, { percent: 100, status: err?.message || '处理失败', error: true, done: true });
-          if (!preflightErrors.has(index)) toast(err?.message || '附件处理失败');
+          toast(err?.message || '附件处理失败');
         }
       }
       autoResize();

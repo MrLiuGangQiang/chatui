@@ -311,6 +311,7 @@ function serialiseError(err) {
     message: String(err.message || ''),
     code: String(err.code || err.cause?.code || ''),
     statusCode: Number(err.statusCode) || 0,
+    ...(err.diagnostic ? { diagnostic: redactString(String(err.diagnostic)).slice(0, 600) } : {}),
     stack: String(err.stack || '').split('\n').slice(0, 20).map(s => s.trim()),
   };
 }

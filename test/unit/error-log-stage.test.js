@@ -28,4 +28,23 @@ async function testErrorLoggerPersistsValidationStageWithoutDuplicatingErrorFiel
   await fs.rm(dir, { recursive: true, force: true });
 }
 
-module.exports = [testErrorLoggerPersistsValidationStageWithoutDuplicatingErrorFields];
+async function testErrorLoggerPersistsSafeDiagnosticField() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'chatui-error-diagnostic-'));
+  const logger = createErrorLogger({ root: dir, enabled: true });
+  const error = new Error('AI 没理解这条请求');
+  error.code = 'AGENT_TOOL_NOT_FOUND';
+  error.statusCode = 400;
+  error.diagnostic = 'tool=delegate_coding; offered=search_kb';
+  logger.log(error, { source: 'agent-job' });
+  await logger.flush();
+  const record = JSON.parse(await fs.readFile(logger.filePath, 'utf8'));
+  assert.strictEqual(record.error.code, 'AGENT_TOOL_NOT_FOUND');
+  assert.strictEqual(record.error.diagnostic, 'tool=delegate_coding; offered=search_kb');
+  await logger.close();
+  await fs.rm(dir, { recursive: true, force: true });
+}
+
+module.exports = [
+  testErrorLoggerPersistsValidationStageWithoutDuplicatingErrorFields,
+  testErrorLoggerPersistsSafeDiagnosticField,
+];

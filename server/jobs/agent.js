@@ -62,7 +62,7 @@ const AGENT_ERROR_COPY_BY_CODE = Object.freeze({
   AGENT_UPSTREAM_TIMEOUT: '模型服务响应超时，请稍后重试或检查 Endpoint。',
   AGENT_UPSTREAM_FAILED: '模型服务连接失败，请稍后重试或检查 Endpoint。',
   AGENT_UPSTREAM_REJECTED: '模型服务拒绝了请求，请检查模型是否支持 Responses 与当前输入形式。',
-  AGENT_TOOL_NOT_FOUND: contract.AGENT_ERROR_MESSAGES.misunderstood,
+  AGENT_TOOL_NOT_FOUND: contract.AGENT_ERROR_MESSAGES.unavailableCapability,
   AGENT_INVALID_TOOL_ARGUMENTS: contract.AGENT_ERROR_MESSAGES.misunderstood,
   AGENT_TOOL_NOT_AUTHORIZED: contract.AGENT_ERROR_MESSAGES.unavailableCapability,
   AGENT_TOOL_DESCRIPTOR_INVALID: '工具配置无效，请检查插件配置后重试。',

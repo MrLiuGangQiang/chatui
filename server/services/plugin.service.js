@@ -1000,6 +1000,26 @@ function createPluginService(options = {}) {
     return `chatui:plugins:tools:v4:${plugin.connectionId || plugin.id}:${fingerprint}`;
   }
 
+  function toolCatalogFingerprint(tools = []) {
+    const material = (Array.isArray(tools) ? tools : [])
+      .map(tool => ({
+        name: String(tool?.name || ''),
+        description: String(tool?.description || ''),
+        risk: String(tool?.risk || ''),
+        inputSchema: tool?.inputSchema || null,
+      }))
+      .sort((left, right) => left.name.localeCompare(right.name));
+    return crypto.createHash('sha256').update(JSON.stringify(material), 'utf8').digest('hex');
+  }
+
+  function clearPluginMcpSessions(pluginId = '') {
+    const prefix = String(pluginId || '') + ':';
+    if (prefix === ':') return;
+    for (const key of [...mcpSessions.keys()]) {
+      if (key.startsWith(prefix)) mcpSessions.delete(key);
+    }
+  }
+
   function cloneRoutingMetadata(servers = []) {
     return servers.map(server => ({ ...server }));
   }
@@ -1042,6 +1062,9 @@ function createPluginService(options = {}) {
   async function discoverConnectionTools(plugin, { signal = null, force = false } = {}) {
     const cacheKey = plugin.connectionId || plugin.id;
     const remoteKey = discoveryCacheKey(plugin);
+    const previousFingerprint = Array.isArray(plugin.tools) && plugin.tools.length
+      ? toolCatalogFingerprint(plugin.tools)
+      : '';
     if (!force && discoveryTtlMs > 0 && cacheUsable()) {
       let cachedRemote = null;
       try { cachedRemote = await cache.getJson(remoteKey); } catch {}
@@ -1052,6 +1075,10 @@ function createPluginService(options = {}) {
         try {
           const normalized = pluginContract.normalizeCachedMcpToolList(cachedTools);
           const instructions = typeof cachedRemote?.instructions === 'string' ? cachedRemote.instructions.trim() : '';
+          const nextFingerprint = toolCatalogFingerprint(normalized);
+          if (previousFingerprint && previousFingerprint !== nextFingerprint) {
+            clearPluginMcpSessions(plugin.id);
+          }
           plugin.tools = normalized;
           plugin.serverInstructions = instructions;
           plugin.availability = 'ready';
@@ -1062,6 +1089,10 @@ function createPluginService(options = {}) {
     }
     const cached = discoveryCache.get(cacheKey);
     if (!force && cached && cached.expiresAt > Date.now()) {
+      const nextFingerprint = toolCatalogFingerprint(cached.tools);
+      if (previousFingerprint && previousFingerprint !== nextFingerprint) {
+        clearPluginMcpSessions(plugin.id);
+      }
       plugin.tools = cached.tools;
       plugin.serverInstructions = String(cached.instructions || '').trim();
       plugin.availability = 'ready';
@@ -1077,10 +1108,19 @@ function createPluginService(options = {}) {
         abortedCode: 'MCP_DISCOVERY_ABORTED',
       });
       const normalizedTools = pluginContract.normalizeMcpToolList(discovered.tools);
+      const nextFingerprint = toolCatalogFingerprint(normalizedTools);
+      const catalogChanged = Boolean(previousFingerprint) && previousFingerprint !== nextFingerprint;
+      if (catalogChanged) clearPluginMcpSessions(plugin.id);
       plugin.serverInstructions = String(discovered.instructions || '').trim();
       plugin.tools = normalizedTools;
       plugin.availability = 'ready';
       plugin.lastDiscoveryErrorCode = '';
+      if (force || catalogChanged) {
+        discoveryCache.delete(cacheKey);
+        if (cacheUsable() && typeof cache.delete === 'function') {
+          try { await cache.delete(remoteKey); } catch {}
+        }
+      }
       discoveryCache.set(cacheKey, {
         tools: normalizedTools,
         instructions: plugin.serverInstructions,
@@ -1149,8 +1189,8 @@ function createPluginService(options = {}) {
     return publicPlugins();
   }
 
-  async function publicPluginsForDisplay() {
-    await ensureTools();
+  async function publicPluginsForDisplay(options = {}) {
+    await ensureTools({ force: options.force === true });
     return publicPlugins();
   }
 
@@ -1282,8 +1322,12 @@ function createPluginService(options = {}) {
     };
     const normalized = pluginContract.normalizePluginConfig(nextConfig);
     if (!normalized) throw adminValidationError('MCP 配置校验失败，请检查各服务配置', 'MCP_CONFIG_INVALID');
+    const cachePlugins = new Map();
+    for (const plugin of [...currentConfig.plugins, ...normalized.plugins]) {
+      if (plugin?.type === 'mcp') cachePlugins.set(plugin.id, plugin);
+    }
     if (cacheUsable() && typeof cache.delete === 'function') {
-      for (const plugin of currentConfig.plugins) {
+      for (const plugin of cachePlugins.values()) {
         try { await cache.delete(discoveryCacheKey(plugin)); } catch {}
       }
     }

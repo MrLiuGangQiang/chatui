@@ -11,8 +11,9 @@ function createPluginRoutes({ pluginService }) {
     if (req.method !== 'GET') {
       return sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: 'Method Not Allowed' } }, { 'Cache-Control': 'no-store' });
     }
+    const forceRefresh = new URL(req.url || '/', 'http://localhost').searchParams.get('refresh') === '1';
     const plugins = typeof pluginService.publicPluginsForDisplay === 'function'
-      ? await pluginService.publicPluginsForDisplay()
+      ? await pluginService.publicPluginsForDisplay({ force: forceRefresh })
       : pluginService.publicPlugins();
     return sendJson(res, 200, { plugins }, {
       'Cache-Control': 'no-store',

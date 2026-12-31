@@ -18,6 +18,7 @@ const richText = require('../../shared/rich-text');
 const { createPluginService } = require('../../server/services/plugin.service');
 const pluginService = require('../../client/services/plugin-service');
 const pluginWorkflowModule = require('../../client/features/plugins/workflow');
+const { createPluginRoutes } = require('../../server/api/routes/plugins');
 
 const MCP_SERVER_CONFIG = {
   mcpServers: {
@@ -331,6 +332,24 @@ function testMcpServersConfigNormalizesAndRejectsLegacyShapes() {
     'MCP service-level description is no longer part of the normalized config');
   assert.strictEqual(Object.prototype.hasOwnProperty.call(publicBusiness, 'description'), false,
     'MCP service-level description must not be exposed in the public view');
+}
+
+function testRichTextSanitizationRemovesWrapperBlankLinesAndNestedParagraphs() {
+  const cases = [
+    ["<meta charset='utf-8'>\n<div><p>第一行</p><p>第二行</p></div>", '<p>第一行</p><p>第二行</p>'],
+    ['<div><p>第一行</p><p>第二行</p></div>', '<p>第一行</p><p>第二行</p>'],
+    ['<br><p>第一行</p><p>第二行</p><br>', '<p>第一行</p><p>第二行</p>'],
+    ['<p><br></p><p>第一行</p><p>第二行</p><p><br></p>', '<p>第一行</p><p>第二行</p>'],
+    ['<ul>\n<li>一</li>\n<li>二</li>\n</ul>', '<ul><li>一</li><li>二</li></ul>'],
+    ['<p><strong>第一行</strong> <em>第二行</em></p>', '<p><strong>第一行</strong> <em>第二行</em></p>'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.strictEqual(
+      richText.sanitizeRichText(input, { maxLength: 4000 }),
+      expected,
+      'rich-text sanitization must remove wrapper blank lines and nested paragraphs: ' + input,
+    );
+  }
 }
 
 function testRichTextSanitizationAndMultilineNormalization() {
@@ -1402,6 +1421,154 @@ async function testEmptyMcpCatalogDoesNotShowStaleSelectedTools() {
   } finally {
     dom.window.close();
   }
+}
+
+async function testPluginCatalogMigrationCarriesForwardNewReadTools() {
+  const migratedPlugins = [{
+    id: 'authinex',
+    type: 'mcp',
+    label: 'AuthineX',
+    enabled: true,
+    availability: 'ready',
+    authType: 'none',
+    connectionId: 'mcp-authinex',
+    connectionLabel: 'AuthineX',
+    tools: [
+      { name: 'search_kb', risk: 'read', defaultEnabled: true },
+      { name: 'discover_tools', risk: 'read', defaultEnabled: true },
+      { name: 'invoke_tool', risk: 'read', defaultEnabled: true },
+      { name: 'write_tool', risk: 'write', defaultEnabled: true },
+      { name: 'create_ticket', risk: 'destructive', defaultEnabled: false },
+    ],
+  }];
+  const fixture = createPluginWorkflowFixture(
+    ['authinex:search_kb', 'authinex:removed_tool'],
+    migratedPlugins,
+  );
+  const { dom, document, workflow } = fixture;
+  try {
+    await workflow.loadPlugins();
+    assert.deepStrictEqual(
+      workflow.selectedToolIds(),
+      ['authinex:search_kb', 'authinex:discover_tools', 'authinex:invoke_tool'],
+      'a catalog migration must carry forward newly added default read-only tools without enabling new write tools',
+    );
+    document.getElementById('mcpConfigBtn').click();
+    document.querySelector('#pluginList .plugin-row[data-plugin-id="mcp-authinex"] [data-plugin-action="show-tools"]').click();
+    const selected = [...document.querySelectorAll('#pluginToolList input[type="checkbox"]:checked')]
+      .map(input => input.value);
+    assert.deepStrictEqual(
+      selected,
+      ['authinex:search_kb', 'authinex:discover_tools', 'authinex:invoke_tool'],
+      'the migrated read-only tools must also be reflected in the tools panel',
+    );
+  } finally {
+    dom.window.close();
+  }
+}
+
+async function testPluginCatalogMigrationPreservesOmittedToolsWithoutStaleSelection() {
+  const migratedPlugins = [{
+    id: 'authinex',
+    type: 'mcp',
+    label: 'AuthineX',
+    enabled: true,
+    availability: 'ready',
+    authType: 'none',
+    connectionId: 'mcp-authinex',
+    connectionLabel: 'AuthineX',
+    tools: [
+      { name: 'search_kb', risk: 'read', defaultEnabled: true },
+      { name: 'discover_tools', risk: 'read', defaultEnabled: true },
+    ],
+  }];
+  const fixture = createPluginWorkflowFixture(['authinex:search_kb'], migratedPlugins);
+  try {
+    await fixture.workflow.loadPlugins();
+    assert.deepStrictEqual(
+      fixture.workflow.selectedToolIds(),
+      ['authinex:search_kb'],
+      'without a stale selected tool, an explicit selection must remain explicit',
+    );
+  } finally {
+    fixture.dom.window.close();
+  }
+}
+
+async function testPluginRouteForwardsForcedRefresh() {
+  const seen = [];
+  const route = createPluginRoutes({
+    pluginService: {
+      async publicPluginsForDisplay(options) {
+        seen.push(options);
+        return [];
+      },
+    },
+  });
+  const response = {
+    status: 0,
+    body: '',
+    writeHead(status) { this.status = status; },
+    end(body) { this.body = body; },
+  };
+  await route.routePlugins({ method: 'GET', url: '/api/plugins?refresh=1' }, response);
+  assert.strictEqual(response.status, 200);
+  await route.routePlugins({ method: 'GET', url: '/api/plugins' }, response);
+  assert.deepStrictEqual(seen, [{ force: true }, { force: false }]);
+}
+
+async function testMcpForceRefreshReplacesCachedCatalog() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'chatui-mcp-force-refresh-'));
+  const filePath = path.join(directory, 'plugins.json');
+  fs.writeFileSync(filePath, JSON.stringify({
+    mcpServers: {
+      authinex: { type: 'http', url: 'https://mcp.example.com/authinex', authMode: 'none' },
+    },
+  }, null, 2) + '\n', 'utf8');
+  const schema = { type: 'object', properties: {}, additionalProperties: false };
+  let remoteTools = [
+    { name: 'search_kb', description: 'Search', inputSchema: schema, annotations: { readOnlyHint: true } },
+  ];
+  const cache = createTrackingCache();
+  const service = createPluginService({
+    configPath: filePath,
+    cache,
+    discoveryTtlMs: 60000,
+    assertUrl: async () => true,
+    async fetchImpl(_url, { body }) {
+      const { id, method } = JSON.parse(body);
+      if (method === 'notifications/initialized') return new Response('', { status: 202 });
+      const result = method === 'tools/list' ? { tools: remoteTools } : { capabilities: {} };
+      return Response.json({ jsonrpc: '2.0', id, result }, { headers: { 'Mcp-Session-Id': 'authinex-session' } });
+    },
+  });
+  try {
+    const first = await service.publicPluginsForDisplay();
+    assert.deepStrictEqual(first[0].tools.map(tool => tool.name), ['search_kb']);
+    const cacheKey = [...cache.store.keys()][0];
+    remoteTools = [
+      { name: 'search_kb', description: 'Search', inputSchema: schema, annotations: { readOnlyHint: true } },
+      { name: 'discover_tools', description: 'Discover', inputSchema: schema, annotations: { readOnlyHint: true } },
+    ];
+    const refreshed = await service.publicPluginsForDisplay({ force: true });
+    assert.deepStrictEqual(refreshed[0].tools.map(tool => tool.name), ['search_kb', 'discover_tools']);
+    const cached = JSON.parse(cache.store.get(cacheKey));
+    assert.deepStrictEqual(cached.tools.map(tool => tool.name), ['search_kb', 'discover_tools']);
+    assert.ok(cache.calls.some(call => call[0] === 'delete' && call[1] === cacheKey),
+      'force refresh must clear the old cache entry before recaching the changed catalog');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function testPluginServiceListSupportsForcedRefresh() {
+  const urls = [];
+  const result = await pluginService.listPlugins(async url => {
+    urls.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ plugins: [] }) };
+  }, { force: true });
+  assert.deepStrictEqual(urls, ['/api/plugins?refresh=1']);
+  assert.deepStrictEqual(result, []);
 }
 
 async function testPluginPanelShowsMcpListAndToolsView() {
@@ -3576,6 +3743,7 @@ function testBuiltInWebSearchToolShowsUnconfiguredStateAndCannotBeEnabled() {
 module.exports = [
   testMcpServersConfigNormalizesAndRejectsLegacyShapes,
   testRichTextSanitizationAndMultilineNormalization,
+  testRichTextSanitizationRemovesWrapperBlankLinesAndNestedParagraphs,
   testRoutingMetadataSchemaV2MigratesLegacyV1Payload,
   testMcpBusinessMetadataUsesLocalL1Cache,
   testClientAuthModeUsesAuthorizationAsTestToken,
@@ -3606,6 +3774,11 @@ module.exports = [
   testPluginConfigEntryReplacesGlobalToggleAndOpensPanel,
   testMcpConfigBadgeShowsEnabledServiceCount,
   testEmptyMcpCatalogDoesNotShowStaleSelectedTools,
+  testPluginCatalogMigrationCarriesForwardNewReadTools,
+  testPluginCatalogMigrationPreservesOmittedToolsWithoutStaleSelection,
+  testMcpForceRefreshReplacesCachedCatalog,
+  testPluginRouteForwardsForcedRefresh,
+  testPluginServiceListSupportsForcedRefresh,
   testPluginPanelShowsMcpListAndToolsView,
   testPluginToolViewSaveAndCancelReturnToList,
   testPluginToolViewMatchesServerCardsAndCloseReturnsToList,

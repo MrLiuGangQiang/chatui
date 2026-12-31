@@ -771,6 +771,133 @@ async function testMcpReconcilesRemovedToolsAfterReadyCatalogRefresh() {
   );
 }
 
+async function testMcpCatalogMigrationCarriesForwardNewReadTools() {
+  const schema = { type: 'object', properties: {}, additionalProperties: false };
+  const remoteTools = [
+    { name: 'search_kb', description: 'Search', inputSchema: schema, annotations: { readOnlyHint: true } },
+    { name: 'discover_tools', description: 'Discover', inputSchema: schema, annotations: { readOnlyHint: true } },
+    { name: 'invoke_tool', description: 'Invoke', inputSchema: schema, annotations: { readOnlyHint: true } },
+    { name: 'write_tool', description: 'Write', inputSchema: schema, annotations: { readOnlyHint: false } },
+    { name: 'create_ticket', description: 'Create ticket', inputSchema: schema, annotations: { destructiveHint: true } },
+  ];
+  const service = createPluginService({
+    initialConfig: {
+      mcpServers: {
+        authinex: { type: 'http', url: 'https://mcp.example.com/authinex', authMode: 'none' },
+      },
+    },
+    discoveryTtlMs: 0,
+    assertUrl: async () => true,
+    async fetchImpl(_url, { body }) {
+      const { id, method } = JSON.parse(body);
+      if (method === 'notifications/initialized') return new Response('', { status: 202 });
+      const result = method === 'tools/list' ? { tools: remoteTools } : { capabilities: {} };
+      return Response.json({ jsonrpc: '2.0', id, result }, { headers: { 'Mcp-Session-Id': 'authinex-session' } });
+    },
+  });
+  const request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: ['authinex:search_kb', 'authinex:removed_tool'],
+        clientTokens: {},
+      },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.deepStrictEqual(
+    descriptors.map(item => item.toolName),
+    ['search_kb', 'discover_tools', 'invoke_tool'],
+    'a catalog migration must carry forward newly added default read-only tools without enabling new write tools',
+  );
+}
+
+async function testMcpCatalogMigrationPreservesOmittedToolsWithoutStaleSelection() {
+  const schema = { type: 'object', properties: {}, additionalProperties: false };
+  const remoteTools = [
+    { name: 'search_kb', description: 'Search', inputSchema: schema, annotations: { readOnlyHint: true } },
+    { name: 'discover_tools', description: 'Discover', inputSchema: schema, annotations: { readOnlyHint: true } },
+  ];
+  const service = createPluginService({
+    initialConfig: {
+      mcpServers: {
+        authinex: { type: 'http', url: 'https://mcp.example.com/authinex', authMode: 'none' },
+      },
+    },
+    discoveryTtlMs: 0,
+    assertUrl: async () => true,
+    async fetchImpl(_url, { body }) {
+      const { id, method } = JSON.parse(body);
+      if (method === 'notifications/initialized') return new Response('', { status: 202 });
+      const result = method === 'tools/list' ? { tools: remoteTools } : { capabilities: {} };
+      return Response.json({ jsonrpc: '2.0', id, result }, { headers: { 'Mcp-Session-Id': 'authinex-session' } });
+    },
+  });
+  const request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: ['authinex:search_kb'],
+        clientTokens: {},
+      },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.deepStrictEqual(
+    descriptors.map(item => item.toolName),
+    ['search_kb'],
+    'without a stale selected tool, an explicit selection must remain explicit',
+  );
+}
+
+async function testMcpCatalogMigrationForcesRefreshOfStaleDiscoveryCache() {
+  const schema = { type: 'object', properties: {}, additionalProperties: false };
+  let remoteTools = [
+    { name: 'search_kb', description: 'Search', inputSchema: schema, annotations: { readOnlyHint: true } },
+  ];
+  let fetchCount = 0;
+  const service = createPluginService({
+    initialConfig: {
+      mcpServers: {
+        authinex: { type: 'http', url: 'https://mcp.example.com/authinex', authMode: 'none' },
+      },
+    },
+    discoveryTtlMs: 60000,
+    assertUrl: async () => true,
+    async fetchImpl(_url, { body }) {
+      const { id, method } = JSON.parse(body);
+      if (method === 'notifications/initialized') return new Response('', { status: 202 });
+      if (method === 'tools/list') fetchCount += 1;
+      const result = method === 'tools/list' ? { tools: remoteTools } : { capabilities: {} };
+      return Response.json({ jsonrpc: '2.0', id, result }, { headers: { 'Mcp-Session-Id': 'authinex-session' } });
+    },
+  });
+  await service.ensureTools();
+  remoteTools = [
+    { name: 'search_kb', description: 'Search', inputSchema: schema, annotations: { readOnlyHint: true } },
+    { name: 'discover_tools', description: 'Discover', inputSchema: schema, annotations: { readOnlyHint: true } },
+  ];
+  const request = makeRequest({
+    capabilities: {
+      mcp: {
+        enabled: true,
+        allowedToolIds: ['authinex:search_kb', 'authinex:removed_tool'],
+        clientTokens: {},
+      },
+    },
+  });
+  const adapter = createMcpToolAdapter({ pluginService: service, request });
+  const descriptors = await adapter.listTools();
+  assert.deepStrictEqual(
+    descriptors.map(item => item.toolName),
+    ['search_kb', 'discover_tools'],
+    'stale selected tools must force a fresh MCP discovery and recache the changed catalog',
+  );
+  assert.ok(fetchCount >= 2, 'force refresh must bypass the stale discovery cache');
+}
+
 async function testMcpFailsClosedWhenAllSelectedToolsWereRemoved() {
   const orders = plugin('orders', { tools: [tool('query')] });
   const service = makePluginService([orders]);
@@ -2611,6 +2738,9 @@ module.exports = [
   testMcpRejectsNonMcpSelectionAndKeepsNamesSafeAndStable,
   testMcpFailsClosedWhenSelectedToolsCannotAllLoad,
   testMcpReconcilesRemovedToolsAfterReadyCatalogRefresh,
+  testMcpCatalogMigrationCarriesForwardNewReadTools,
+  testMcpCatalogMigrationForcesRefreshOfStaleDiscoveryCache,
+  testMcpCatalogMigrationPreservesOmittedToolsWithoutStaleSelection,
   testMcpFailsClosedWhenSelectedServerRemainsUnavailable,
   testMcpFailsClosedWhenAllSelectedToolsWereRemoved,
   testImageToolUsesGptImageCompatibleParameterEnums,

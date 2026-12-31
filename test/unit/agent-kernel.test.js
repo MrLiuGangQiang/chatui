@@ -767,6 +767,7 @@ async function testAgentKernelStreamsExplicitFinalAnswerInToolCapableRound() {
 
 async function testAgentKernelFailsClosedOnUnknownTool() {
   let executed = false;
+  let caught = null;
   await assert.rejects(
     () => runAgentKernel({
       request: makeRequest(),
@@ -779,9 +780,14 @@ async function testAgentKernelFailsClosedOnUnknownTool() {
         async execute() { executed = true; return { content: 'bad' }; },
       },
     }),
-    error => error?.code === 'AGENT_TOOL_NOT_FOUND' && error.message === contract.AGENT_ERROR_MESSAGES.misunderstood,
+    error => {
+      caught = error;
+      return error?.code === 'AGENT_TOOL_NOT_FOUND' && error.message === contract.AGENT_ERROR_MESSAGES.misunderstood;
+    },
   );
   assert.strictEqual(executed, false);
+  assert.match(caught.diagnostic, /tool=not_available/);
+  assert.match(caught.diagnostic, /offered=known/);
 }
 
 async function testAgentKernelUsesPlainCopyForInvalidToolArguments() {

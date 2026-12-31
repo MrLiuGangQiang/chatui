@@ -555,7 +555,7 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
       let refreshed = false;
       if (typeof pluginService?.ensureTools === 'function') {
         try {
-          await pluginService.ensureTools();
+          await pluginService.ensureTools({ force: true });
           refreshed = true;
         } catch (error) {
           refreshError = error;
@@ -590,6 +590,27 @@ function createMcpToolAdapter({ pluginService = null, request = {} } = {}) {
         const staleSet = new Set(staleToolIds);
         selectedToolIds = selectedToolIds.filter(toolId => !staleSet.has(toolId));
         if (!selectedToolIds.length) throw selectedToolsUnavailableError();
+        // A ready catalog migration must not leave an explicit selection with
+        // the old server tools and without newly introduced safe defaults. Only
+        // carry forward read-only defaults, and only for servers that still
+        // have a surviving selected tool; write and destructive tools remain
+        // explicit opt-ins.
+        const changedServerIds = new Set(staleToolIds.map(toolId => toolId.slice(0, toolId.lastIndexOf(':'))));
+        const selectedAfterRefresh = new Set(selectedToolIds);
+        for (const plugin of publishedPlugins) {
+          if (!changedServerIds.has(plugin.id) || plugin.availability !== 'ready' || plugin.enabled === false) continue;
+          const serverPrefix = plugin.id + ':';
+          if (!selectedToolIds.some(toolId => toolId.startsWith(serverPrefix))) continue;
+          for (const tool of Array.isArray(plugin.tools) ? plugin.tools : []) {
+            if (tool.risk !== 'read' || tool.defaultEnabled === false) continue;
+            const toolId = serverPrefix + tool.name;
+            if (selectedAfterRefresh.has(toolId)) continue;
+            selectedAfterRefresh.add(toolId);
+            selectedToolIds.push(toolId);
+          }
+        }
+        selected = resolveSelected();
+        if (!selected.length) throw selectedToolsUnavailableError();
       }
     }
     if (!selected.length) {

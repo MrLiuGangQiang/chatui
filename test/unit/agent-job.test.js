@@ -488,7 +488,7 @@ async function testRunAgentJobSanitizesErrorsAndMarksCancellation() {
 
 function testPublicAgentErrorMapsProtocolFailuresToPlainCopy() {
   const cases = [
-    ['AGENT_TOOL_NOT_FOUND', '模型请求了不可用的能力，已停止执行。', 'AI 没理解这条请求，请重试；如果还无法理解，请切换更强模型。'],
+    ['AGENT_TOOL_NOT_FOUND', '模型请求了不可用的能力，已停止执行。', contract.AGENT_ERROR_MESSAGES.unavailableCapability],
     ['AGENT_INVALID_TOOL_ARGUMENTS', '模型生成的工具参数无效，请重试。', 'AI 没理解这条请求，请重试；如果还无法理解，请切换更强模型。'],
     ['AGENT_MODEL_OUTPUT_INVALID', '模型返回了无法解析的响应，请重试。', 'AI 返回的内容无法理解，请重试；如果反复失败，请切换模型。'],
     ['PLUGIN_SERVER_SELECTION_INVALID', '模型选择了不可用的 MCP 服务，已停止执行。', 'AI 请求了当前不可用的功能，请重试；如果反复失败，请检查插件配置或切换更强模型。'],

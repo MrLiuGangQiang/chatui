@@ -242,9 +242,10 @@
     writeClientTokens(storage, tokens);
   }
 
-  async function listPlugins(fetchImpl = root?.fetch?.bind?.(root)) {
+  async function listPlugins(fetchImpl = root?.fetch?.bind?.(root), options = {}) {
     if (typeof fetchImpl !== 'function') throw new TypeError('fetch is required');
-    const response = await fetchImpl('/api/plugins', { headers: { Accept: 'application/json' } });
+    const url = options.force === true ? '/api/plugins?refresh=1' : '/api/plugins';
+    const response = await fetchImpl(url, { headers: { Accept: 'application/json' } });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       const error = new Error(payload?.error?.message || '插件配置暂时不可用，请稍后重试');

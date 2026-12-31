@@ -136,19 +136,62 @@
       return [...new Set(ids)];
     }
 
+    function reconciledSelectedToolIds() {
+      const stored = storedSelectedToolIds();
+      const selectable = new Set(selectableToolIds());
+      const pluginById = new Map(plugins.map(plugin => [plugin.id, plugin]));
+      const changedServerIds = new Set();
+      for (const id of stored) {
+        if (selectable.has(id)) continue;
+        const separator = id.lastIndexOf(':');
+        const serverId = separator > 0 ? id.slice(0, separator) : '';
+        if (serverId && pluginById.has(serverId)) changedServerIds.add(serverId);
+      }
+      const selected = stored.filter(id => selectable.has(id));
+      const selectedSet = new Set(selected);
+      for (const serverId of changedServerIds) {
+        const plugin = pluginById.get(serverId);
+        if (!plugin || !selected.some(id => id.startsWith(serverId + ':'))) continue;
+        for (const tool of Array.isArray(plugin.tools) ? plugin.tools : []) {
+          if (!canSelectTool(plugin, tool) || tool.defaultEnabled === false || tool.risk !== 'read') continue;
+          const id = toolId(plugin, tool);
+          if (selectedSet.has(id)) continue;
+          selectedSet.add(id);
+          selected.push(id);
+        }
+      }
+      return selected;
+    }
+
     function configuredSelectedToolIds({ strict = false } = {}) {
       const explicit = hasExplicitToolSelection();
       if (!plugins.length) return [];
       const selectable = new Set(selectableToolIds());
       if (!explicit) return defaultSelectedToolIds();
       const stored = storedSelectedToolIds();
+      const selected = reconciledSelectedToolIds();
       const missing = stored.filter(id => !selectable.has(id));
       if (strict && missing.length) {
-        const error = new Error('已选择的 MCP 工具当前不可用，请重试；如果暂时不需要 MCP，可在插件面板清空工具选择或停用相关服务后继续。');
-        error.code = 'PLUGINS_UNAVAILABLE';
-        throw error;
+        const recoveredServers = new Set();
+        for (const id of missing) {
+          const separator = id.lastIndexOf(':');
+          const serverId = separator > 0 ? id.slice(0, separator) : '';
+          if (serverId && selected.some(selectedId => selectedId.startsWith(serverId + ':'))) {
+            recoveredServers.add(serverId);
+          }
+        }
+        const unrecovered = missing.some(id => {
+          const separator = id.lastIndexOf(':');
+          const serverId = separator > 0 ? id.slice(0, separator) : '';
+          return !recoveredServers.has(serverId);
+        });
+        if (unrecovered) {
+          const error = new Error('已选择的 MCP 工具当前不可用，请重试；如果暂时不需要 MCP，可在插件面板清空工具选择或停用相关服务后继续。');
+          error.code = 'PLUGINS_UNAVAILABLE';
+          throw error;
+        }
       }
-      return stored.filter(id => selectable.has(id));
+      return selected;
     }
 
     function selectedToolIds(options = {}) {
@@ -368,15 +411,13 @@
         draftEnabled = new Set(availableIds);
       }
 
-      const persistedSelected = storedSelectedToolIds();
       const explicitSelection = hasExplicitToolSelection();
       if (!plugins.length) {
         draftSelected = new Set();
         return;
       }
-      const selectable = new Set(selectableToolIds());
       draftSelected = new Set(explicitSelection
-        ? persistedSelected.filter(id => selectable.has(id))
+        ? reconciledSelectedToolIds()
         : defaultSelectedToolIds());
     }
 
@@ -1096,15 +1137,18 @@
       }
     }
 
-    async function loadPlugins() {
-      if (loadPromise) return loadPromise;
+    async function loadPlugins(options = {}) {
+      if (loadPromise) {
+        if (options.force !== true) return loadPromise;
+        await loadPromise;
+      }
       loadError = null;
       loading = true;
       if (panel) panel.dataset.loaded = '0';
       if (list && !plugins.length) renderLoading();
       loadPromise = (async () => {
         try {
-          const result = await service.listPlugins();
+          const result = await service.listPlugins(undefined, { force: options.force === true });
           if (!Array.isArray(result)) {
             const error = new Error('插件服务返回了无效数据，请稍后重试');
             error.code = 'PLUGINS_RESPONSE_INVALID';
@@ -1141,7 +1185,7 @@
       loadError = null;
       if (panel) panel.dataset.loaded = '0';
       if (list && !plugins.length) renderLoading();
-      return loadPlugins();
+      return loadPlugins({ force: true });
     }
 
     async function ensureLoaded() {
@@ -1233,7 +1277,7 @@
     function handlePluginsChanged() {
       loaded = false;
       if (panel) panel.dataset.loaded = '0';
-      void loadPlugins();
+      void loadPlugins({ force: true });
     }
 
     function initPanel() {

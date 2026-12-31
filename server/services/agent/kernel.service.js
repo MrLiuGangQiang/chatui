@@ -40,6 +40,7 @@ function kernelError(message, code = 'AGENT_FAILED', statusCode = 502, options =
   if (options.cause) error.cause = options.cause;
   if (options.fatal === false) error.fatal = false;
   if (options.retryable === true) error.retryable = true;
+  if (options.diagnostic) error.diagnostic = diagnosticField(options.diagnostic, 600);
   return error;
 }
 
@@ -542,7 +543,10 @@ function prepareToolCalls(calls, offeredTools, seenCallIds, maxToolCalls = contr
     seenCallIds.add(callId);
     const descriptor = toolMap.get(name);
     if (!descriptor) {
-      throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400);
+      const offered = offeredTools.map(tool => tool.name).filter(Boolean).join(',');
+      throw kernelError(contract.AGENT_ERROR_MESSAGES.misunderstood, 'AGENT_TOOL_NOT_FOUND', 400, {
+        diagnostic: `tool=${name}; offered=${offered}`,
+      });
     }
     const parsed = parseToolArguments(call.arguments);
     if (!parsed.ok) {

@@ -260,7 +260,7 @@
             if(replacement){const existingUser=(isTargetActive()?state.messages:targetSession.messages||[])[replacement.index];userMessageIdentity=existingUser?.id?{id:existingUser.id,turnId:existingUser.turnId||""}:null}
             if(!replacement&&(!resumePendingSubmit||!resumeUserCommitted)){
               const renderQuote = root?.withSentQuotePreview || (html => html);
-              const userHtml = renderQuote(renderUserMessageWithAttachments(promptText, attachments), quoteContext);
+              const userHtml = renderQuote(renderUserMessageWithAttachments(promptText,attachments), quoteContext);
               const rawText=buildUserMessageContent(promptText,attachments),apiContent=buildUserApiContent(promptText,attachments),identityApi=root?.ChatUIAppSessionPersistence||{},newIdentity=identityApi.createMessageTurnIdentity?.({sessionId,submissionId,role:"user",sequence:messageIndex})||{id:`message:${sessionId}:${submissionId}:user`,turnId:`turn:${sessionId}:${submissionId}`},message={role:"user",content:apiContent,html:userHtml,rawText,messageIndex,submissionId,...newIdentity};userMessageIdentity=newIdentity;
               quoteContext&&(message.quoteContext=quoteContext);initialImageContext&&(message.imageContext=initialImageContext);if(initialAttachmentContext){message.attachmentContext=initialAttachmentContext;try{const parsed=JSON.parse(initialAttachmentContext);message.content=parsed.content||apiContent}catch{}}
               if(isTargetActive()){state.messages.push(message);getActiveSession().messages=cloneMessageList(state.messages)}

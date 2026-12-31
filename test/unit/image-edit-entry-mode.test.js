@@ -191,8 +191,8 @@ function testSharedImageEditEntryFactoryServesTranscriptAndPreview() {
     const flatTheme = fs.readFileSync(path.join(__dirname, '../../styles/flat-theme.css'), 'utf8');
     assert.match(
       flatTheme,
-      /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-actions\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/,
-      'mobile preview actions must place edit, copy, download, and close in the shared bottom action bar'
+      /@media \(max-width: 640px\)\s*\{[\s\S]*?\.image-preview-actions\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/,
+      'mobile preview actions must place edit, print, copy, download, and close in the shared bottom action bar'
     );
     imageEditEntry.ensureImageEditStyle(dom.window.document);
     assert.strictEqual(dom.window.document.querySelectorAll('#chatui-image-edit-style').length, 1,

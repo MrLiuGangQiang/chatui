@@ -282,7 +282,10 @@ async function testContextRecallAndSummaryKeepHistoricalFileAnchored() {
     ],
     display: [],
   };
-  const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session, { docDataUrl }));
+  const deps = makeDeps(session, { docDataUrl });
+  const originalConfig = deps.getConfig;
+  deps.getConfig = () => ({ ...originalConfig(), context: { windowTokens: 8192, summarizeOmitted: true } });
+  const workflow = agentWorkflow.createAgentWorkflow(deps);
   const prepared = await workflow.buildAgentRequest({
     sessionId: session.id,
     promptText: '继续改之前说的第二种方案',
@@ -334,6 +337,7 @@ async function testContextRecallAndSummaryKeepHistoricalFileAnchored() {
 }
 async function testUnknownUploadedImageContextDoesNotAttachToLatestUserTurn() {
   const session = buildSession(7);
+  session.lastGeneratedImage = { src: 'indexeddb://unmapped', filename: 'unmapped.png' };
   let restoreCount = 0;
   const workflow = agentWorkflow.createAgentWorkflow(makeDeps(session, {
     uploadedContext: {

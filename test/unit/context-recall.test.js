@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const contextRecall = require('../../client/core/context-recall');
+const sharedContextRecall = require('../../shared/context-recall');
 
 function planHistory() {
   return [
@@ -16,6 +17,10 @@ function planHistory() {
   ];
 }
 
+function testContextRecallCompatibilityPathUsesSharedImplementation() {
+  assert.strictEqual(contextRecall, sharedContextRecall,
+    'browser and server must share one historical-reference and summary implementation');
+}
 function testResolveHistoricalReferenceFindsSecondPlanInFullHistory() {
   const messages = planHistory();
   const resolved = contextRecall.resolveHistoricalReference({
@@ -218,6 +223,7 @@ function testStructuredHistorySummaryDemotesInterruptedUserRequest() {
 }
 
 module.exports = [
+  testContextRecallCompatibilityPathUsesSharedImplementation,
   testResolveHistoricalReferenceFindsSecondPlanInFullHistory,
   testResolveHistoricalReferenceUsesTopicToDisambiguateSameOrdinal,
   testResolveHistoricalReferenceDoesNotLetLongerOldMessageOutrankNewerMatch,

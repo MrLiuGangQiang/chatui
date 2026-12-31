@@ -385,7 +385,7 @@ function testScreenshotActionUsesSimpleLabelAndPreviewStylesExist() {
     'the message action must be named simply 截图');
   assert.ok(!index.includes('title="复制截图"'), 'the old 复制截图 action label must be removed');
   assert.ok(index.includes('styles/message-actions-text.css?v=0.4.0-canonical-toolbar'));
-  assert.ok(index.includes('client/app/message-workflow.js?v=1.3.55-canonical-action-order'));
+  assert.ok(index.includes('client/app/message-workflow.js?v=1.3.56-session-local-quote'));
   assert.ok(index.includes('styles/message-screenshot.css?v=1.4.0-signature-frame'));
   assert.ok(index.includes('client/features/messages/message-screenshot.js?v=1.4.0-signature-frame'));
   assert.ok(!css.includes('.chatui-screenshot-shutter'), 'the capture animation must stay removed');

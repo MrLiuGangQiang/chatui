@@ -6,9 +6,7 @@ const sharedFileInputs = require('../../../shared/file-inputs');
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const MAX_DOCX_BYTES = 10 * 1024 * 1024;
 const MAX_DOCX_XML_BYTES = 8 * 1024 * 1024;
-const MAX_DOCX_TEXT_CHARS = 60000;
 const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_TEXT_FILE_CHARS = 60000;
 const TEXT_FILE_EXTENSIONS = new Set([...sharedFileInputs.CATEGORY_EXTENSIONS.text, '.csv', '.tsv', '.iif']);
 const TEXT_APPLICATION_MIMES = new Set([
   'application/csv',
@@ -91,7 +89,7 @@ function textMetadata(text = '', limit = 0) {
 }
 
 function extractDocxXmlText(xml = '') {
-  return textMetadata(extractDocxXmlTextFull(xml), MAX_DOCX_TEXT_CHARS).text;
+  return extractDocxXmlTextFull(xml);
 }
 
 function resourceDataBuffer(data, maxBytes) {
@@ -116,24 +114,24 @@ function docxBufferFromDataUrl(dataUrl = '') {
 
 async function extractDocxTextFromBufferDetailed(buffer) {
   if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_DOCX_BYTES) {
-    return textMetadata('', MAX_DOCX_TEXT_CHARS);
+    return textMetadata('');
   }
   try {
     const zip = await JSZip.loadAsync(buffer);
     const entry = zip.file('word/document.xml');
-    if (!entry) return textMetadata('', MAX_DOCX_TEXT_CHARS);
+    if (!entry) return textMetadata('');
     const declaredSize = Number(entry?._data?.uncompressedSize);
     if (Number.isFinite(declaredSize) && declaredSize > MAX_DOCX_XML_BYTES) {
-      return textMetadata('', MAX_DOCX_TEXT_CHARS);
+      return textMetadata('');
     }
     const xmlBytes = await entry.async('uint8array');
     if (!xmlBytes || xmlBytes.byteLength > MAX_DOCX_XML_BYTES) {
-      return textMetadata('', MAX_DOCX_TEXT_CHARS);
+      return textMetadata('');
     }
     const xml = Buffer.from(xmlBytes).toString('utf8');
-    return textMetadata(extractDocxXmlTextFull(xml), MAX_DOCX_TEXT_CHARS);
+    return textMetadata(extractDocxXmlTextFull(xml));
   } catch {
-    return textMetadata('', MAX_DOCX_TEXT_CHARS);
+    return textMetadata('');
   }
 }
 
@@ -143,7 +141,7 @@ async function extractDocxTextFromBuffer(buffer) {
 
 async function extractDocxTextFromDataUrlDetailed(dataUrl = '') {
   const buffer = docxBufferFromDataUrl(dataUrl);
-  if (!buffer) return textMetadata('', MAX_DOCX_TEXT_CHARS);
+  if (!buffer) return textMetadata('');
   return extractDocxTextFromBufferDetailed(buffer);
 }
 
@@ -191,12 +189,12 @@ function decodeTextBufferFull(buffer) {
 }
 
 function decodeTextBuffer(buffer) {
-  return textMetadata(decodeTextBufferFull(buffer), MAX_TEXT_FILE_CHARS).text;
+  return decodeTextBufferFull(buffer);
 }
 
 function extractTextFileFromDataDetailed(data) {
   const buffer = resourceDataBuffer(data, MAX_TEXT_FILE_BYTES);
-  return buffer ? textMetadata(decodeTextBufferFull(buffer), MAX_TEXT_FILE_CHARS) : textMetadata('', MAX_TEXT_FILE_CHARS);
+  return textMetadata(buffer ? decodeTextBufferFull(buffer) : '');
 }
 
 function extractTextFileFromData(data) {
@@ -205,10 +203,13 @@ function extractTextFileFromData(data) {
 
 async function prepareAgentResourceForModel(resource) {
   if (!resource || resource.type !== 'file' || !resource.data) return resource;
+  const docx = isDocxResource(resource);
+  const textFile = !docx && isTextFileResource(resource);
+  if (!docx && !textFile) return resource;
   const existingText = typeof resource.text === 'string' ? resource.text.trim() : '';
-  let extracted = textMetadata('', MAX_TEXT_FILE_CHARS);
-  if (isDocxResource(resource)) extracted = await extractDocxTextFromDataUrlDetailed(resource.data);
-  else if (isTextFileResource(resource)) extracted = extractTextFileFromDataDetailed(resource.data);
+  const extracted = docx
+    ? await extractDocxTextFromDataUrlDetailed(resource.data)
+    : extractTextFileFromDataDetailed(resource.data);
   const { data: _data, deferred: _deferred, ...withoutData } = resource;
   if (!extracted.text && !existingText) return { ...withoutData, data: resource.data, textUnavailable: true };
   return {
@@ -238,9 +239,7 @@ module.exports = {
   DOCX_MIME,
   MAX_DOCX_BYTES,
   MAX_DOCX_XML_BYTES,
-  MAX_DOCX_TEXT_CHARS,
   MAX_TEXT_FILE_BYTES,
-  MAX_TEXT_FILE_CHARS,
   isDocxResource,
   isTextFileResource,
   decodeXmlEntities,

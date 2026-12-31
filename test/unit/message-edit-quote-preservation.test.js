@@ -189,6 +189,20 @@ function testApplyPendingEditPreservesQuoteContext() {
   assert.strictEqual(node.__displayItem.quoteContext, quote, 'the edited display item must keep the quote');
   assert.ok(contentEl.innerHTML.includes('data-quote='), 'the edited bubble must render the quote preview again');
   assert.strictEqual(state.editingQuoteContext, '', 'applyPendingEdit must clear the captured edit quote');
+  const original = JSON.stringify({ attachments: [{ id: 'old', name: 'old.txt' }] });
+  const replaced = JSON.stringify({ attachments: [{ id: 'new', name: 'new.txt' }] });
+  Object.assign(state.messages[0], { attachmentContext: original, imageContext: original,
+    presentation: { kind: 'attachment', attachments: [{ id: 'old' }] } });
+  Object.assign(node.dataset, { attachmentContext: original, imageContext: original });
+  for (const next of [replaced, '']) {
+    sandbox.next = next;
+    vm.runInContext('(' + fn + ')("edited", { messageIndex: 0, node, attachments: [], attachmentContext: next, imageContext: "" })', sandbox);
+    for (const item of [state.messages[0], node.dataset, node.__displayItem]) {
+      assert.strictEqual(item.attachmentContext, next);
+      assert.strictEqual(item.imageContext, '');
+    }
+    assert.ok(!JSON.stringify(state.messages[0].presentation || {}).includes('old'));
+  }
 }
 
 function testEditQuoteRestorationIsWiredThroughSubmitAndSessionState() {
@@ -196,7 +210,7 @@ function testEditQuoteRestorationIsWiredThroughSubmitAndSessionState() {
   const submit = fs.readFileSync(path.join(ROOT, 'client/app/submit-workflow.js'), 'utf8');
   const sessionUi = fs.readFileSync(path.join(ROOT, 'client/app/session-ui-workflow.js'), 'utf8');
   assert.ok(app.includes('state.editingQuoteContext=String(e?.dataset?.quoteContext'), 'edit must capture the original quote');
-  assert.ok(submit.includes('state.editingQuoteContext?parseContextValue(state.editingQuoteContext):null'),
+  assert.ok(submit.includes('submitHelpers.parseContextValue(state.editingQuoteContext)'),
     'submit must restore the original quote while editing');
   assert.match(submit, /state\.editingIndex=null;\s*state\.editingNode=null;\s*state\.editingQuoteContext="";/,
     'submit must clear the captured edit quote when the edit completes');

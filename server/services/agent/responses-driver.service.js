@@ -6,6 +6,7 @@ const { createUpstreamFetch, normalizeUpstreamErrorMessage, readUpstreamErrorDet
 const { normalizeExtraHeaders } = require('../../proxy/headers');
 const { extractResponsesSources, webSourcesMarkdown } = require('../../proxy/responses-stream');
 const contract = require('../../../shared/agent-contract');
+const contextRecall = require('../../../shared/context-recall');
 const { AGENT_INTERRUPTED_TURN_NOTICE } = contract;
 const {
   AGENT_SYSTEM_PROMPT,
@@ -26,7 +27,6 @@ const {
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_ERROR_BYTES = 256 * 1024;
 const MAX_EVIDENCE_RESOURCES = Math.max(1, Number(contract.AGENT_MAX_RESOURCES) || 64);
-const MAX_FILE_TEXT_CHARS = 32000;
 
 function webSearchUserContent(query = '') {
   return `请联网搜索并核实：\n${stringValue(query)}`;
@@ -269,10 +269,6 @@ function resourceEvidenceParts(resources = [], options = {}) {
   const parts = [];
   const skipMedia = options.skipMedia instanceof Set ? options.skipMedia : new Set();
   const existingText = stringValue(options.existingText);
-  const fileBudget = options.fileBudget && typeof options.fileBudget === 'object'
-    ? options.fileBudget
-    : { remaining: MAX_FILE_TEXT_CHARS * 2 };
-  if (!Number.isFinite(Number(fileBudget.remaining))) fileBudget.remaining = MAX_FILE_TEXT_CHARS * 2;
   for (const resource of Array.isArray(resources) ? resources : []) {
     if (!resource?.id || resource.deferred === true) continue;
     if (resource.type === 'image' && resource.data) {
@@ -298,22 +294,11 @@ function resourceEvidenceParts(resources = [], options = {}) {
     }
     if (resource.type === 'file' && resource.text) {
       const sourceText = String(resource.text);
-      const reserved = options.requiredHistoryIds?.has(resource.id);
-      const remaining = reserved ? sourceText.length : Math.max(0, Math.floor(Number(fileBudget.remaining) || 0));
       const totalChars = Math.max(0, Number(resource.textMeta?.totalChars) || sourceText.length);
-      if (remaining <= 0) {
-        parts.push({
-          type: 'input_text',
-          text: `${attachmentEvidence(resource)}\n[文件正文未纳入本轮上下文：原文 ${totalChars} 字符，文件证据预算已用完]`,
-        });
-        continue;
-      }
-      const text = sourceText.slice(0, Math.min(remaining, 60000));
-      if (!reserved) fileBudget.remaining = remaining - text.length;
-      const truncated = text.length < sourceText.length || totalChars > text.length || resource.textMeta?.truncated === true;
+      const truncated = resource.textMeta?.truncated === true || resource.textTruncated === true || totalChars > sourceText.length;
       parts.push({
         type: 'input_text',
-        text: `${attachmentEvidence(resource, text)}${truncated ? `\n[文件内容已截断：本次保留 ${text.length} / ${totalChars} 字符]` : ''}`,
+        text: `${attachmentEvidence(resource, sourceText)}${truncated ? `\n[源文件正文在入站前已截断：当前仅有 ${sourceText.length} / ${totalChars} 字符]` : ''}`,
       });
     }
   }
@@ -353,6 +338,20 @@ function historyImageIndexPart(resources, canRead) {
   };
 }
 
+function historyFileIndexPart(resources, canRead) {
+  const files = (Array.isArray(resources) ? resources : [])
+    .filter(resource => resource?.id && resource.type === 'file');
+  if (!files.length) return null;
+  const lines = files.map(resource =>
+    `${resource.deferred === true ? '未加载' : '已加载'}：${resource.name}（文件 ID：${resource.id}）`
+  );
+  const hasDeferred = files.some(resource => resource.deferred === true);
+  const guidance = hasDeferred && canRead ? '\n明确指代的未加载文件需先用 resource_read 读取。' : '';
+  return {
+    type: 'input_text',
+    text: `<history_files>\n${xmlText(lines.join('\n'))}\n</history_files>${guidance}`,
+  };
+}
 function historyMarkerResourceId(part = {}) {
   if (!part || part.type !== 'input_text' || typeof part.text !== 'string') return '';
   if (typeof contract.parseHistoryResourceMarker === 'function') {
@@ -394,19 +393,13 @@ function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds
   const usedHistoryResourceIds = new Set();
   const protectedMessages = new Set();
   const requiredHistoryIds = new Set();
-  const historyFileBudget = { remaining: MAX_FILE_TEXT_CHARS * 2 };
-  // Only history hydrated during this Run becomes required. Reserve its file
-  // allowance before processing older optional history in chronological order.
+  // Only history hydrated during this Run becomes required. Other history
+  // evidence remains optional and is removed by the unified token budget.
   for (const id of deferredHistoryIds || []) {
     const resource = resourceById.get(id);
     if (!resource || resource.deferred === true) continue;
     requiredHistoryIds.add(id);
-    if (resource.type === 'file' && !resource.data) historyFileBudget.remaining -= resource.text?.length || 0;
   }
-  if (historyFileBudget.remaining < 0) {
-    throw driverError('所读取的历史附件超过正文预算，请减少附件后重试。', 'CONTEXT_REQUIRED_CONTENT_TOO_LARGE', 400);
-  }
-
   for (const message of rawMessages) {
     if (!message || !['system', 'user', 'assistant'].includes(message.role)) {
       throw driverError('Agent 消息角色无效。', 'AGENT_RUN_INVALID', 400);
@@ -447,11 +440,11 @@ function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds
         const existingText = messageText(keptParts);
         const imageIndexPart = historyImageIndexPart(historyResources, canRead);
         if (imageIndexPart) keptParts.push(imageIndexPart);
+        const fileIndexPart = historyFileIndexPart(historyResources, canRead);
+        if (fileIndexPart) keptParts.push(fileIndexPart);
         const injected = resourceEvidenceParts(historyResources, {
           skipMedia: existingMedia,
           existingText,
-          fileBudget: historyFileBudget,
-          requiredHistoryIds,
         });
         keptParts.push(...injected);
       }
@@ -491,7 +484,28 @@ function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds
   const hasDeferredInputResources = resources.some(resource => resource.deferred === true
     && (resource.source === 'current' || resource.source === 'quoted'));
   const hasHistoryResources = resources.some(resource => resource.source === 'history');
-
+  if (lastUserIndex > 0) {
+    const prompt = messageText(conversation[lastUserIndex].content).trim();
+    const resolved = prompt ? contextRecall.resolveHistoricalReference({
+      messages: conversation.slice(0, lastUserIndex).map((message, index) => ({
+        role: message.role,
+        content: message.content,
+        sourceIndex: index,
+      })),
+      prompt,
+    }) : null;
+    if (resolved?.status === 'resolved') {
+      for (const reference of resolved.references || []) {
+        const index = Number(reference?.sourceIndex);
+        if (Number.isInteger(index) && index >= 0 && index < lastUserIndex && conversation[index]) {
+          protectedMessages.add(conversation[index]);
+        }
+      }
+    }
+  }
+  const optionalSystemBlocks = historySummaryTexts
+    .map(summary => `<history_summary>\n${xmlText(summary)}\n</history_summary>`)
+    .filter(Boolean);
   systemTexts.push(buildAgentSystemPrompt({
     now,
     turnTools,
@@ -542,7 +556,7 @@ function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds
   const systemText = systemTexts.map(text => text.trim()).filter(Boolean).join('\n\n');
   if (systemText) input.push({ role: 'system', content: systemText });
   for (const message of conversation) input.push(message);
-  return { input, protectedMessages };
+  return { input, protectedMessages, optionalSystemBlocks };
 }
 
 function responsesToolForDescriptor(tool = {}) {
@@ -2562,6 +2576,7 @@ function createResponsesDriver({
   extraHeaders = {},
   upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
   contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
+  summarizeOmitted = false,
   upstreamFetch = createUpstreamFetch,
   upstreamLimiter = limiter,
   errorLog = null,
@@ -2904,6 +2919,10 @@ function createResponsesDriver({
       .filter(resource => resource?.source === 'history' && resource.deferred === true)
       .map(resource => resource.id);
     const historyItems = [];
+    const historyGroups = new Map();
+    const callGroupKeys = new Map();
+    const sideEffectCallIds = new Set();
+    let groupSequence = 0;
     let pendingFunctionItems = [];
     const webSearchAvailable = request.capabilities?.webSearch === true;
     let usedWebSearch = false;
@@ -2946,9 +2965,26 @@ function createResponsesDriver({
             outputIndexByCallId.set(String(item.call_id), index);
           }
         }
+        const newCallIds = [];
         for (const output of outputProjection) {
           const callId = stringValue(output?.callId || output?.call_id);
           if (!callId || typeof output?.output !== 'string') throw invalidModelOutput();
+          if (output?.replayRequired === true) sideEffectCallIds.add(callId);
+          const declaredRound = Number(output?.round);
+          if (Number.isInteger(declaredRound) && declaredRound > 0) {
+            const groupKey = `round:${declaredRound}`;
+            const previousKey = callGroupKeys.get(callId);
+            if (previousKey && previousKey !== groupKey) {
+              const previous = historyGroups.get(previousKey);
+              previous?.delete(callId);
+              if (previous && !previous.size) historyGroups.delete(previousKey);
+            }
+            if (!historyGroups.has(groupKey)) historyGroups.set(groupKey, new Set());
+            historyGroups.get(groupKey).add(callId);
+            callGroupKeys.set(callId, groupKey);
+          } else if (!callGroupKeys.has(callId)) {
+            newCallIds.push(callId);
+          }
           const existingIndex = outputIndexByCallId.get(callId);
           if (existingIndex !== undefined) {
             historyItems[existingIndex] = { ...historyItems[existingIndex], output: output.output };
@@ -2960,6 +2996,11 @@ function createResponsesDriver({
               output: output.output,
             });
           }
+        }
+        if (newCallIds.length) {
+          const groupKey = `batch:${++groupSequence}`;
+          historyGroups.set(groupKey, new Set(newCallIds));
+          for (const callId of newCallIds) callGroupKeys.set(callId, groupKey);
         }
         pendingFunctionItems = [];
       }
@@ -2979,7 +3020,7 @@ function createResponsesDriver({
       const turnTools = buildTurnTools(finalize ? [] : tools, effectiveProviderTools);
       // The broker hydrates resources in place. Pin their original user messages
       // for this Run only, even after the tool receipts have been compressed.
-      const { input: baseInput, protectedMessages } = assembleAgentInput(request, {
+      const { input: baseInput, protectedMessages, optionalSystemBlocks = [] } = assembleAgentInput(request, {
         now: baseNow,
         deferredHistoryIds,
         turnTools,
@@ -2999,13 +3040,36 @@ function createResponsesDriver({
       for (let index = 0; index < payload.input.length; index += 1) {
         if (protectedMessages.has(payload.input[index])) protectedMessageIndexes.push(index);
       }
+      const historyOffset = baseInput.length + (finalize ? 1 : 0);
+      const groupedHistory = [];
+      for (const [groupKey, callIds] of historyGroups) {
+        if (!callIds.size) continue;
+        const indexes = [];
+        for (let index = 0; index < historyItems.length; index += 1) {
+          if (callIds.has(String(historyItems[index]?.call_id || ''))) indexes.push(historyOffset + index);
+        }
+        if (indexes.length) groupedHistory.push({ groupKey, callIds, indexes });
+      }
+      groupedHistory.sort((left, right) => left.indexes[0] - right.indexes[0]);
+      const latestHistoryGroup = groupedHistory.at(-1);
+      const requiredToolGroups = groupedHistory
+        .filter(group => group === latestHistoryGroup
+          || [...group.callIds].some(callId => sideEffectCallIds.has(callId)))
+        .map(group => group.indexes);
+      const toolHistoryGroups = groupedHistory.map(group => group.indexes);
       const toolTokens = estimateTextTokens(JSON.stringify(turnTools || []));
       const inputBudgetTokens = Math.max(1, inputBudgetForContextWindow(contextWindowTokens) - toolTokens - 256);
       payload = applyContextBudgetToResponsesPayload(payload, {
         contextWindowTokens,
         inputBudgetTokens,
         protectedMessageIndexes,
-        summarizeOmitted: false,
+        optionalSystemBlocks,
+        requiredToolGroups,
+        toolHistoryGroups,
+        summarizeOmitted: summarizeOmitted === true,
+        buildSummary: (omitted, maxTokens) => contextRecall.buildStructuredHistorySummary(omitted, {
+          maxChars: Math.max(256, Math.floor(maxTokens * 2)),
+        }),
       });
       const result = await executeTurn({ payload, round, turnSignal, allowEmptyText });
 

@@ -1213,6 +1213,7 @@ async function testRunAgentJobPassesContextWindowToResponsesDriver() {
   let driverOptions = null;
   await runAgentJob(job, {
     contextWindowTokens: 8192,
+    summarizeOmitted: true,
     createDriver: options => {
       driverOptions = options;
       return {
@@ -1235,6 +1236,7 @@ async function testRunAgentJobPassesContextWindowToResponsesDriver() {
     }),
   });
   assert.strictEqual(driverOptions?.contextWindowTokens, 8192, 'the configured context window must reach the Responses driver');
+  assert.strictEqual(driverOptions?.summarizeOmitted, true, 'the configured summary policy must reach the Responses driver');
   assert.strictEqual(job.status, 'done');
 }
 

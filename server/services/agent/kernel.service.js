@@ -239,11 +239,13 @@ function toolFailureDiagnostic(item, error, { attempt = 0, round = 0 } = {}) {
   };
 }
 
-function createToolResultEntry({ callId, name, output }) {
+function createToolResultEntry({ callId, name, output, round = 0, replayRequired = false }) {
   return {
     callId: String(callId || ''),
     name: String(name || ''),
     output: normalizeToolOutput(output),
+    ...(Number.isInteger(round) && round > 0 ? { round } : {}),
+    ...(replayRequired === true ? { replayRequired: true } : {}),
   };
 }
 
@@ -659,17 +661,31 @@ async function runAgentKernel({
   const nativeSteps = new Map();
   const toolResultHistory = [];
   let pendingRoundOutputs = null;
-  const queueToolResult = ({ callId, name, imageGroup }, output) => {
+  const queueToolResult = (item, output) => {
+    const { callId, name, imageGroup } = item;
     if (imageGroup) {
       const parsed = parseToolArguments(output);
       imageGroup.outputs.push(parsed.ok ? parsed.value : output);
       if (imageGroup.outputs.length < imageGroup.size) return;
       output = { batches: imageGroup.outputs };
     }
-    const entry = createToolResultEntry({ callId, name, output });
+    const replayRequired = item?.replayRequired === true || item?.descriptor?.effect === 'state_change';
+    const entry = createToolResultEntry({
+      callId,
+      name,
+      output,
+      round: modelRounds,
+      replayRequired,
+    });
     toolResultHistory.push(entry);
     if (!Array.isArray(pendingRoundOutputs)) pendingRoundOutputs = [];
-    pendingRoundOutputs.push({ callId: entry.callId, name: entry.name, output: entry.output });
+    pendingRoundOutputs.push({
+      callId: entry.callId,
+      name: entry.name,
+      output: entry.output,
+      ...(entry.round ? { round: entry.round } : {}),
+      ...(entry.replayRequired ? { replayRequired: true } : {}),
+    });
   };
   const usedStepIds = new Set();
   let trace = contract.createAgentTrace({ title: '正在处理你的请求' });
@@ -1313,7 +1329,13 @@ async function runAgentKernel({
       } catch {}
       const functionOutputs = Array.isArray(pendingRoundOutputs) ? pendingRoundOutputs : null;
       const historyOutputs = toolResultHistory.length
-        ? toolResultHistory.map(({ callId, name, output }) => ({ callId, name, output }))
+        ? toolResultHistory.map(({ callId, name, output, round, replayRequired }) => ({
+          callId,
+          name,
+          output,
+          ...(round ? { round } : {}),
+          ...(replayRequired ? { replayRequired: true } : {}),
+        }))
         : null;
       pendingRoundOutputs = [];
 

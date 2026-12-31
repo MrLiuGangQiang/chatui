@@ -2969,7 +2969,7 @@ async function testResponsesDriverReservesFileAllowanceForRequestedHistoryOnly()
     await session.runTurn();
     const users = calls[0].body.input.filter(item => item.role === 'user');
     assert.ok(JSON.stringify(users[1]).includes('REPORT_END'));
-    assert.ok(JSON.stringify(users[0]).includes('文件内容已截断'));
+    assert.ok(JSON.stringify(users[0]).includes('a'.repeat(60000)), 'history that fits should be retained in full');
     assert.ok(!JSON.stringify(users.at(-1)).includes('REPORT_END'));
   } finally {
     session.close();
@@ -3100,7 +3100,174 @@ function testBuildAgentInputIndexesDeferredHistoryImagesForExplicitFollowUp() {
     'the historical image index must reflect the loaded tail resource');
 }
 
+async function testAgentWindowKeepsReferencedPlanWhenOnlyTheServerTrims() {
+  const workflow = require('../../client/app/agent-workflow');
+  const session = { messages: [
+    { role: 'user', content: '给出两种迁移方案' },
+    { role: 'assistant', content: '方案一：停机\n方案二：增量迁移 TARGET_PLAN' },
+    { role: 'user', content: '其他话题' },
+    { role: 'assistant', content: '无关'.repeat(2900) },
+    { role: 'user', content: '继续改之前说的第二种方案' },
+  ] };
+  const messages = workflow.buildAgentMessages({ session, promptText: session.messages.at(-1).content,
+    currentUserMessageIndex: 4, config: { context: { summarizeOmitted: false } } });
+  for (const contextWindowTokens of [4096, 16384]) {
+    const calls = [];
+    const driver = createResponsesDriver({ baseUrl: 'https://mock.test/v1', contextWindowTokens,
+      upstreamFetch: mockUpstreamHandler([jsonResponse({ status: 'completed', output: [{ type: 'output_text', text: 'ok' }] })], calls) });
+    const run = driver.createSession({ request: makeRequest({ messages }) });
+    try { await run.runTurn(); } finally { run.close(); }
+    const { input } = calls[0].body;
+    assert.strictEqual(JSON.stringify(input).split('TARGET_PLAN').length, 2, 'exactly one copy of the referenced plan');
+    assert.ok(JSON.stringify(input.at(-1)).includes(session.messages.at(-1).content));
+    assert.ok(estimateMessagesTokens(input) <= contextWindowTokens - 256);
+  }
+}
+
+async function testHistorySummaryCannotDisplaceRecentTurnsOrBlockANewQuestion() {
+  const calls = [];
+  const request = makeRequest({ messages: [
+    { role: 'system', content: '[较早历史结构化摘要]\n' + '背景'.repeat(2400) },
+    { role: 'user', content: 'recent question' }, { role: 'assistant', content: 'recent answer' },
+    { role: 'user', content: '你好' },
+  ] });
+  const driver = createResponsesDriver({ baseUrl: 'https://mock.test/v1', contextWindowTokens: 4096,
+    upstreamFetch: mockUpstreamHandler([jsonResponse({ status: 'completed', output: [{ type: 'output_text', text: 'ok' }] })], calls) });
+  const run = driver.createSession({ request });
+  try { await run.runTurn(); } finally { run.close(); }
+  assert.deepStrictEqual(calls[0].body.input.slice(-3), request.messages.slice(-3));
+  assert.ok(estimateMessagesTokens(calls[0].body.input) <= 4096 - 256);
+}
+
+async function testParallelReceiptsShareTheBudgetAndNeverDisappear() {
+  for (const hugeArgs of [false, true]) {
+    const calls = [];
+    const driver = createResponsesDriver({ baseUrl: 'https://mock.test/v1', contextWindowTokens: 4096,
+      upstreamFetch: mockUpstreamHandler([
+        jsonResponse({ status: 'completed', output: ['a', 'b'].map(call_id => ({ type: 'function_call', call_id,
+          name: 'lookup', arguments: JSON.stringify({ key: hugeArgs ? 'x'.repeat(20000) : call_id }) })) }),
+        jsonResponse({ status: 'completed', output: [{ type: 'output_text', text: 'ok' }] }),
+      ], calls) });
+    const run = driver.createSession({ request: makeRequest() });
+    try {
+      await run.runTurn({ tools: [toolForPrompt('lookup')] });
+      const next = run.runTurn({ round: 2, finalize: true, functionOutputs: [
+        { callId: 'a', output: 'first result ' + 'x'.repeat(30000) }, { callId: 'b', output: 'second result' },
+      ] });
+      if (hugeArgs) {
+        await assert.rejects(next, { code: 'CONTEXT_REQUIRED_CONTENT_TOO_LARGE' });
+        assert.strictEqual(calls.length, 1);
+        continue;
+      }
+      await next;
+      const { input } = calls[1].body;
+      assert.deepStrictEqual(input.filter(item => item.call_id).map(item => item.call_id), ['a', 'b', 'a', 'b']);
+      assert.match(input.at(-2).output, /^first result .*已截断/s);
+      assert.strictEqual(input.at(-1).output, 'second result');
+      assert.ok(estimateMessagesTokens(input) <= 4096 - 256);
+    } finally { run.close(); }
+  }
+}
+
+function testDeferredFilesAreIdentifiableOnTheirOwnHistoryTurns() {
+  const resources = ['a', 'b'].map(id => ({ id, name: 'report.txt', type: 'file', mime: 'text/plain', source: 'history', deferred: true }));
+  const messages = resources.flatMap(({ id }) => [
+    { role: 'user', content: [{ type: 'input_text', text: '报价' }, { type: 'input_text', text: contract.createHistoryResourceMarker(id) }] },
+    { role: 'assistant', content: '收到' },
+  ]);
+  const input = buildAgentInput(makeRequest({ resources, messages: [...messages, { role: 'user', content: '比较两次报价' }] }));
+  for (const [index, file] of resources.entries()) {
+    const parts = input[1 + index * 2].content.map(item => item.text).join(' ');
+    assert.ok(parts.includes(file.id) && parts.includes(file.name) && parts.includes('未加载'));
+    assert.ok(!parts.includes('[[chatui-history-resource:'));
+  }
+}
+
+async function testResponsesDriverPreservesSideEffectReceiptsAcrossBudgeting() {
+  const calls = [];
+  const driver = createResponsesDriver({
+    baseUrl: 'https://mock.test/v1',
+    contextWindowTokens: 4096,
+    upstreamFetch: mockUpstreamHandler([
+      jsonResponse({ status: 'completed', output: [{ type: 'function_call', call_id: 'write_call', name: 'write', arguments: '{}' }] }),
+      jsonResponse({ status: 'completed', output: [{ type: 'function_call', call_id: 'read_call', name: 'read', arguments: '{}' }] }),
+      jsonResponse({ status: 'completed', output: [{ type: 'output_text', text: 'ok' }] }),
+    ], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  try {
+    await session.runTurn({ round: 1, tools: [toolForPrompt('write'), toolForPrompt('read')] });
+    await session.runTurn({
+      round: 2,
+      tools: [toolForPrompt('write'), toolForPrompt('read')],
+      functionOutputs: [{
+        callId: 'write_call',
+        name: 'write',
+        output: 'WRITE_OK ' + 'x'.repeat(30000),
+        round: 1,
+        replayRequired: true,
+      }],
+    });
+    await session.runTurn({
+      round: 3,
+      tools: [],
+      historyOutputs: [
+        { callId: 'write_call', name: 'write', output: 'WRITE_OK ' + 'x'.repeat(30000), round: 1, replayRequired: true },
+        { callId: 'read_call', name: 'read', output: 'read result', round: 2 },
+      ],
+    });
+  } finally {
+    session.close();
+  }
+  const input = calls.at(-1).body.input;
+  assert.deepStrictEqual(input.filter(item => item.call_id).map(item => item.call_id),
+    ['write_call', 'write_call', 'read_call', 'read_call'],
+    'called side-effect receipts must remain paired with their calls');
+  const writeOutput = input.find(item => item.type === 'function_call_output' && item.call_id === 'write_call');
+  assert.match(writeOutput.output, /^WRITE_OK .*已截断/s, 'only the side-effect result body may be compressed');
+  assert.ok(!JSON.stringify(input).includes('replayRequired'), 'internal replay metadata must not reach the provider');
+  assert.ok(estimateMessagesTokens(input) <= 4096 - 256);
+}
+
+async function testResponsesDriverSummarizesOnlyServerOmittedHistoryWhenEnabled() {
+  for (const summarizeOmitted of [true, false]) {
+    const calls = [];
+    const request = makeRequest({ messages: [
+      { role: 'user', content: '必须保留本地降级路径' },
+      { role: 'assistant', content: 'x'.repeat(30000) },
+      { role: 'user', content: 'recent question' },
+      { role: 'assistant', content: 'recent answer' },
+      { role: 'user', content: 'current question' },
+    ] });
+    const driver = createResponsesDriver({
+      baseUrl: 'https://mock.test/v1',
+      contextWindowTokens: 4096,
+      summarizeOmitted,
+      upstreamFetch: mockUpstreamHandler([
+        jsonResponse({ status: 'completed', output: [{ type: 'output_text', text: 'ok' }] }),
+      ], calls),
+    });
+    const session = driver.createSession({ request });
+    try {
+      await session.runTurn();
+    } finally {
+      session.close();
+    }
+    const input = calls[0].body.input;
+    assert.deepStrictEqual(input.slice(-3), request.messages.slice(-3), 'summaries must never displace recent complete turns');
+    const summaries = input.filter(item => item.role === 'system' && item.content.includes('[较早历史结构化摘要]'));
+    assert.strictEqual(summaries.length, summarizeOmitted ? 1 : 0);
+    if (summarizeOmitted) assert.match(summaries[0].content, /必须保留本地降级路径/);
+    assert.ok(estimateMessagesTokens(input) <= 4096 - 256);
+  }
+}
 module.exports = [
+  testResponsesDriverPreservesSideEffectReceiptsAcrossBudgeting,
+  testResponsesDriverSummarizesOnlyServerOmittedHistoryWhenEnabled,
+  testAgentWindowKeepsReferencedPlanWhenOnlyTheServerTrims,
+  testHistorySummaryCannotDisplaceRecentTurnsOrBlockANewQuestion,
+  testParallelReceiptsShareTheBudgetAndNeverDisappear,
+  testDeferredFilesAreIdentifiableOnTheirOwnHistoryTurns,
   testResponsesDriverStripsDsmlMarkupAcrossStreamingChunks,
   testResponsesDriverStripsDsmlMarkupFromNonStreamingJson,
   testResponsesDriverNormalizesDsmlToolCalls,

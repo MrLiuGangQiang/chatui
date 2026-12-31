@@ -231,7 +231,7 @@ async function testAgentResourceBrokerPreparesTextAndUnreadableFilesBeforeNextRo
   assert.deepStrictEqual(textResource.textMeta, { totalChars: 11, keptChars: 11, truncated: false });
   assert.strictEqual(pdfResource.deferred, undefined);
   assert.strictEqual(pdfResource.data, pdfData, 'unreadable native files must remain available for input_file');
-  assert.strictEqual(pdfResource.textUnavailable, true);
+  assert.ok(!pdfResource.textUnavailable, 'native file handling is not failed text extraction');
 
   releaseAgentResourceBroker(job);
 }

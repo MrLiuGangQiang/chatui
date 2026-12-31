@@ -14,22 +14,14 @@
     || (typeof require === 'function' ? require('./formatting') : {});
   const contextRecall = registry?.get?.('contextRecall')
     || (typeof require === 'function' ? require('../core/context-recall') : {});
+  const contextBudget = root?.ChatUISharedContextBudget
+    || (typeof require === 'function' ? require('../../shared/config/context-budget') : {});
 
   const WAITING_TEXT = '正在处理你的请求';
   const TRACE_DURATION_TICK_MS = 250;
-  const MAX_HISTORY_MESSAGES = 96;
-  const MAX_MESSAGE_CHARS = 24000;
-  const MAX_QUOTE_CHARS = 2000;
-  const MAX_ATTACHMENT_NOTE_CHARS = 400;
-  const MAX_ATTACHMENT_NOTES = 12;
   const MAX_TRACE_DIAGNOSTIC_CHARS = Math.max(1, Number(contract.AGENT_MAX_TRACE_DIAGNOSTIC) || 2048);
-  const MIN_HISTORY_REFERENCE_CHARS = 160;
-  const MAX_HISTORY_CHARS = 160000;
-  const MAX_HISTORY_SUMMARY_CHARS = 4800;
-  const MAX_REFERENCE_CONTEXT_CHARS = 3200;
-  const RECENT_UNSUMMARIZED_MESSAGES = 24;
-  const MAX_RESOURCE_TEXT_CHARS = 60000;
   const MAX_AGENT_RESOURCES = Math.max(1, Number(contract.AGENT_MAX_RESOURCES) || 64);
+  const MAX_AGENT_MESSAGES = Math.max(1, Number(contract.AGENT_MAX_MESSAGES) || 512);
   const MAX_AGENT_IMAGE_TASK = Math.max(1, Number(contract.AGENT_IMAGE_TASK_MAX) || 16);
   // Keep a full image-task batch selectable so follow-up references such as
   // "the second-to-last image" resolve; image bytes remain lazily loaded.
@@ -564,7 +556,7 @@
     if (!data && /^data:/i.test(String(item.data || ''))) data = String(item.data);
     if (!data && /^data:/i.test(String(item.dataUrl || ''))) data = String(item.dataUrl);
     if (data && !/^data:/i.test(data)) data = `data:${normalizedMime(item, 'file')};base64,${data.replace(/\s+/g, '')}`;
-    const fileText = String(item.text || '').slice(0, MAX_RESOURCE_TEXT_CHARS);
+    const fileText = String(item.text || '');
     if (data || fileText) {
       return {
         id: resourceId(`file-${source}`, index, name, usedIds),
@@ -658,23 +650,29 @@
     return `meta:${type}:${name}:${metadataByteSize(item)}:${metadataImageMime(item) || normalizedMime(item, type)}`;
   }
 
-  function sameAttachmentRecord(left = {}, right = {}, type = 'file') {
-    if (!left || !right) return false;
-    const leftIds = [left.attachmentId, left.attachment_id, left.imageId, left.image_id, left.id].map(text).filter(Boolean);
-    const rightIds = [right.attachmentId, right.attachment_id, right.imageId, right.image_id, right.id].map(text).filter(Boolean);
-    if (leftIds.some(id => rightIds.includes(id))) return true;
-    const leftRef = durableAttachmentRef(left);
-    const rightRef = durableAttachmentRef(right);
-    if (leftRef && rightRef && leftRef === rightRef) return true;
-    const leftData = String(left.dataUrl || left.fileData || left.data || '');
-    const rightData = String(right.dataUrl || right.fileData || right.data || '');
-    if (leftData && rightData && leftData.length === rightData.length
-      && leftData.slice(0, 72) === rightData.slice(0, 72)
-      && leftData.slice(-72) === rightData.slice(-72)) return true;
-    const leftName = attachmentName(left, type, 1);
-    const rightName = attachmentName(right, type, 1);
-    return leftName === rightName && metadataByteSize(left) === metadataByteSize(right)
-      && (metadataImageMime(left) || normalizedMime(left, type)) === (metadataImageMime(right) || normalizedMime(right, type));
+  function attachmentIdentity(item) {
+    return text(item.attachmentId || item.attachment_id || item.id || item.imageId || item.image_id);
+  }
+
+  // An ordinal is a placement hint, not identity. Legacy records without
+  // durable IDs can be matched by metadata only when the match is unique.
+  function attachmentIndex(attachments, item, type) {
+    const id = attachmentIdentity(item);
+    const src = durableAttachmentRef(item);
+    let match = -1;
+    for (const [index, candidate] of attachments.entries()) {
+      if (!candidate || (isImageAttachment(candidate) ? 'image' : 'file') !== type) continue;
+      const otherId = attachmentIdentity(candidate);
+      if (id && otherId && id !== otherId) continue;
+      const otherSrc = durableAttachmentRef(candidate);
+      if (src && otherSrc && src !== otherSrc) continue;
+      if (id && id === otherId) return index;
+      if (src && src === otherSrc) return index;
+      if (id || otherId || src || otherSrc || attachmentDedupeKey(item, type) !== attachmentDedupeKey(candidate, type)) continue;
+      if (match !== -1) return -1;
+      match = index;
+    }
+    return match;
   }
 
   function findSessionMessageIndex(messages = [], message = null) {
@@ -682,19 +680,17 @@
     const list = Array.isArray(messages) ? messages : [];
     const directIndex = list.indexOf(message);
     if (directIndex >= 0) return directIndex;
-    const declaredIndex = parseIndex(message.messageIndex ?? message.message_index);
-    if (declaredIndex !== null && declaredIndex < list.length && list[declaredIndex]) return declaredIndex;
-    const ids = [message.id, message.messageId, message.message_id, message.submissionId, message.submission_id].map(text).filter(Boolean);
-    if (!ids.length) return -1;
-    return list.findIndex(candidate => candidate && [candidate.id, candidate.messageId, candidate.message_id, candidate.submissionId, candidate.submission_id]
-      .map(text).some(id => id && ids.includes(id)));
+    const id = text(message.messageId || message.message_id);
+    if (id) return list.findIndex(candidate => candidate?.role === message.role && (candidate.id || candidate.messageId) === id);
+    if (message.turnId) return list.findIndex(candidate => candidate?.role === message.role && candidate.turnId === message.turnId);
+    const index = parseIndex(message.messageIndex ?? message.message_index ?? message.responseIndex);
+    if (index !== null && list[index]?.role === message.role) return index;
+    return message.id ? list.findIndex(candidate => candidate?.role === message.role && candidate.id === message.id) : -1;
   }
 
   function locateAttachmentContextHint(item, source, type, options = {}, session = null) {
     if (!['current', 'quoted', 'context'].includes(source)) return null;
-    const messages = Array.isArray(session?.messages)
-      ? session.messages
-      : (Array.isArray(options.state?.messages) ? options.state.messages : []);
+    const messages = sessionMessages(session, options.state, options.sessionId);
     let messageIndex = null;
     if (source === 'current') messageIndex = parseIndex(options.currentUserMessageIndex);
     else if (source === 'quoted') messageIndex = findSessionMessageIndex(messages, options.quotedMessage);
@@ -708,25 +704,15 @@
     for (const [slot, rawContext] of contexts) {
       const context = parseHistoryContext(rawContext);
       const attachments = Array.isArray(context?.attachments) ? context.attachments : [];
-      for (let itemIndex = 0; itemIndex < attachments.length; itemIndex += 1) {
-        const candidate = attachments[itemIndex];
-        const candidateType = isImageAttachment(candidate) ? 'image' : 'file';
-        if (candidateType === type && sameAttachmentRecord(item, candidate, type)) {
-          return {
-            restoreKind: slot === 'imageContext' ? 'imageContext' : 'attachmentContext',
-            context,
-            contextMessageIndex: messageIndex,
-            contextItemIndex: itemIndex,
-          };
-        }
-      }
+      const contextItemIndex = attachmentIndex(attachments, item, type);
+      if (contextItemIndex >= 0) return { restoreKind: slot, context, contextMessageIndex: messageIndex, contextItemIndex };
     }
     return null;
   }
 
   function hintAttachmentRef(item = {}, resource = {}) {
     const durable = durableAttachmentRef(item);
-    const attachmentId = text(item.attachmentId || item.attachment_id || item.id);
+    const attachmentId = attachmentIdentity(item);
     const referenceId = text(item.referenceId || item.reference_id);
     const sourceIndex = Number(item.sourceIndex ?? item.source_index);
     return {
@@ -770,11 +756,7 @@
       if (restoreKind === 'imageContext' || restoreKind === 'quotedImageContext') {
         const sourceContext = context && typeof context === 'object' ? context : {};
         const sourceAttachments = Array.isArray(sourceContext.attachments) ? sourceContext.attachments : [];
-        const requestedIndex = parseIndex(contextItemIndex);
-        const indexedContextItem = requestedIndex !== null ? sourceAttachments[requestedIndex] : null;
-        const contextItem = (indexedContextItem && typeof indexedContextItem === 'object' ? indexedContextItem : null)
-          || sourceAttachments.find(candidate => sameAttachmentRecord(current, candidate, 'image'))
-          || null;
+        const contextItem = sourceAttachments[attachmentIndex(sourceAttachments, current, 'image')];
         const inlineImage = inlineImageDataUrl(current) || inlineImageDataUrl(contextItem);
         if (inlineImage) current.dataUrl = inlineImage;
         if (!inlineImage && typeof deps.restoreImageAttachmentsFromContext !== 'function') {
@@ -969,6 +951,11 @@
     }
   }
 
+  function sessionMessages(session, state, sessionId = session?.id) {
+    if (Array.isArray(session?.messages)) return session.messages;
+    return state?.activeSessionId === sessionId && Array.isArray(state?.messages) ? state.messages : [];
+  }
+
   function resolveHistoryCutoff(sourceMessages, options = {}) {
     const messages = Array.isArray(sourceMessages) ? sourceMessages : [];
     const replacementIndex = parseIndex(options.replacementIndex);
@@ -983,13 +970,6 @@
       if (messages[index]?.role === 'user') return index;
     }
     return messages.length;
-  }
-
-  function findLastMessageIndex(sourceMessages, cutoff, role = '') {
-    for (let index = Math.min(sourceMessages.length, cutoff) - 1; index >= 0; index -= 1) {
-      if (!role || sourceMessages[index]?.role === role) return index;
-    }
-    return -1;
   }
 
   function imageContextReferenceIds(context) {
@@ -1040,7 +1020,12 @@
   }
 
   function findUserMessageForImageMessage(sourceMessages, cutoff, imageMessageIndex) {
-    if (imageMessageIndex < 0) return findLastMessageIndex(sourceMessages, cutoff, 'user');
+    if (imageMessageIndex < 0 || imageMessageIndex >= cutoff) return -1;
+    const origin = sourceMessages[imageMessageIndex];
+    if (origin?.role === 'assistant' && (origin.replyToMessageId || origin.turnId)) {
+      return sourceMessages.findIndex((message, index) => index < imageMessageIndex && message?.role === 'user'
+        && (origin.replyToMessageId ? message.id === origin.replyToMessageId : message.turnId === origin.turnId));
+    }
     if (sourceMessages[imageMessageIndex]?.role === 'user') return imageMessageIndex;
     for (let index = imageMessageIndex - 1; index >= 0; index -= 1) {
       if (sourceMessages[index]?.role === 'user') return index;
@@ -1051,9 +1036,7 @@
   async function collectHistoryAttachments(sessionId, options, deps, notes = []) {
     const state = deps.state || options.state || {};
     const session = (state.sessions || []).find(item => item?.id === sessionId) || options.session || {};
-    const sourceMessages = Array.isArray(session.messages) && session.messages.length
-      ? session.messages
-      : (Array.isArray(state.messages) ? state.messages : []);
+    const sourceMessages = sessionMessages(session, state, sessionId);
     const cutoff = resolveHistoryCutoff(sourceMessages, options);
     const candidates = [];
     const seen = new Set();
@@ -1069,10 +1052,6 @@
       return true;
     };
 
-    const hasPersistedGeneratedImageMessages = sourceMessages
-      .slice(0, cutoff)
-      .some(message => message?.role === 'assistant'
-        && parseHistoryContext(message?.imageContext)?.attachments?.length);
     const minImageIndex = Math.max(0, cutoff - MAX_HISTORY_IMAGE_LOOKBACK);
     let imageCount = 0;
     const addImageGroup = (items, role, knownMessageIndex, context = null, contextMessageIndex = null) => {
@@ -1081,7 +1060,7 @@
         .filter(entry => entry.item && typeof entry.item === 'object' && isImageAttachment(entry.item));
       if (!entries.length) return;
       const anchor = role === 'user'
-        ? (knownMessageIndex >= 0 ? knownMessageIndex : findLastMessageIndex(sourceMessages, cutoff, 'user'))
+        ? knownMessageIndex
         : findUserMessageForImageMessage(sourceMessages, cutoff, knownMessageIndex);
       if (anchor < 0 || anchor < minImageIndex) return;
       const groupReferenceId = text(context?.referenceId || context?.selectedReferenceId);
@@ -1119,22 +1098,6 @@
         generatedContext.context,
         generatedContext.index,
       );
-    } else if (!hasPersistedGeneratedImageMessages) {
-      const previous = session.lastGeneratedImage
-        || (sessionId === state.activeSessionId ? state.lastGeneratedImage : null);
-      const previousImages = Array.isArray(previous?.images)
-        ? previous.images
-        : (previous?.src ? [{ src: previous.src, filename: previous.filename || 'previous-image.png' }] : []);
-      if (previousImages.length) {
-        const items = previousImages.map((item, index) => ({
-          ...item,
-          name: item.filename || item.name || `previous-image-${index + 1}`,
-          type: item.type || item.mime || metadataImageMime(item) || 'image/png',
-          sourceIndex: Number(item.sourceIndex) || index + 1,
-          referenceId: item.referenceId || previous.referenceId || '',
-        }));
-        addImageGroup(items, 'assistant', -1, null, null);
-      }
     }
     if (uploadedContext) {
       addImageGroup(
@@ -1185,9 +1148,7 @@
   function collectQuotedResourceCandidates(options = {}, session = {}) {
     const result = [];
     const seen = new Set();
-    const messages = Array.isArray(session.messages)
-      ? session.messages
-      : (Array.isArray(options.state?.messages) ? options.state.messages : []);
+    const messages = sessionMessages(session, options.state, options.sessionId);
     const quotedMessage = options.quotedMessage && typeof options.quotedMessage === 'object'
       ? options.quotedMessage
       : null;
@@ -1353,32 +1314,16 @@
     return `${streamed}\n${final}`;
   }
 
-  function appendBudgetedSection(base = '', section = '', maxChars = MAX_MESSAGE_CHARS, { minChars = 24 } = {}) {
-    const current = String(base || '');
-    const next = String(section || '').trim();
-    if (!next) return current;
-    const separator = current ? '\n\n' : '';
-    const available = Math.max(0, maxChars - current.length - separator.length);
-    if (available <= 0) return current;
-    if (next.length <= available) return current + separator + next;
-    if (available < minChars) return current;
-    const preview = next.slice(0, Math.max(1, available - 1)).replace(/\s+$/u, '');
-    return preview ? current + separator + preview + '…' : current;
-  }
-
   function isInterruptedAssistantStatus(value = '') {
     if (typeof contract.isInterruptedTurnStatus === 'function' && contract.isInterruptedTurnStatus(value)) return true;
     const status = text(value);
     return status === '用户停止'
       || status === '任务已停止，请重新发送或继续新任务'
-      || /^任务已停止(?:…)?(?:\s*已等待\s*\d+\s*秒…?)?$/.test(status);
+      || /^任务已停止…?[\s\S]*?(?:已等待\s*\d+\s*秒…?)?$/.test(status);
   }
-
   function buildAgentMessages(options = {}, deps = {}) {
     const session = options.session || {};
-    const sourceMessages = Array.isArray(session.messages) && session.messages.length
-      ? session.messages
-      : (Array.isArray(options.state?.messages) ? options.state.messages : []);
+    const sourceMessages = sessionMessages(session, options.state, options.sessionId);
     const isStatusText = typeof deps.isChatStatusText === 'function' ? deps.isChatStatusText : () => false;
     const cutoff = resolveHistoryCutoff(sourceMessages, options);
     const anchorsByMessage = new Map();
@@ -1406,7 +1351,6 @@
       if (message.role === 'assistant' && (!content || isStatusText(content) || isInterruptedAssistantStatus(content))) continue;
       if (message.role === 'user' && !content) content = '已发送附件';
       if (!content) continue;
-      content = content.slice(0, MAX_MESSAGE_CHARS);
       mapped.push({ role: message.role, content, sourceIndex: index });
     }
 
@@ -1420,65 +1364,14 @@
       }
     }
 
-    // History resources are collected before raw history is trimmed. Reserve a
-    // bounded compact-anchor budget so a retained resource never loses the
-    // original user turn that carries its marker.
-    const hasHistoryAnchors = anchorsByMessage.size > 0;
-    const historyCharBudget = Math.max(
-      0,
-      MAX_HISTORY_CHARS - (hasHistoryAnchors ? MAX_REFERENCE_CONTEXT_CHARS : 0),
-    );
-    let kept = [];
-    let totalChars = 0;
-    for (let index = mapped.length - 1; index >= 0 && kept.length < MAX_HISTORY_MESSAGES; index -= 1) {
-      const message = mapped[index];
-      if (kept.length && totalChars + message.content.length > historyCharBudget) break;
-      kept.push(message);
-      totalChars += message.content.length;
-    }
-    kept.reverse();
-    const keptSourceIndexSet = new Set(kept.map(message => message.sourceIndex));
-    const missingAnchors = [];
-    const maxMissingAnchors = MAX_HISTORY_IMAGE_RESOURCES + MAX_HISTORY_FILE_RESOURCES;
-    for (let index = mapped.length - 1; index >= 0 && missingAnchors.length < maxMissingAnchors; index -= 1) {
-      const message = mapped[index];
-      if (message.role !== 'user'
-        || !anchorsByMessage.has(message.sourceIndex)
-        || keptSourceIndexSet.has(message.sourceIndex)) continue;
-      const content = message.content.length > MIN_HISTORY_REFERENCE_CHARS
-        ? `${message.content.slice(0, MIN_HISTORY_REFERENCE_CHARS - 1).replace(/\s+$/u, '')}…`
-        : message.content;
-      missingAnchors.push({ ...message, content });
-      keptSourceIndexSet.add(message.sourceIndex);
-    }
-    if (missingAnchors.length) {
-      kept = kept.concat(missingAnchors).sort((left, right) => left.sourceIndex - right.sourceIndex);
-    }
-    const keptSourceIndexes = kept.map(message => message.sourceIndex);
-    const omittedHistory = mapped.filter(message => !keptSourceIndexSet.has(message.sourceIndex));
-    // Server-side context budgeting can trim part of the 96-message raw window.
-    // For long chats, summarize everything before the newest 24 messages so the
-    // fallback summary already covers likely-trimmed turns without changing the
-    // raw-window size.
-    const summaryHistory = mapped.length > MAX_HISTORY_MESSAGES
-      ? mapped.slice(0, Math.max(omittedHistory.length, mapped.length - RECENT_UNSUMMARIZED_MESSAGES))
-      : omittedHistory;
-
-    const messages = [];
-    const systemPrompt = cleanAgentText(
-      session?.hasSystemPromptOverride ? session?.systemPrompt : (options.config?.systemPrompt || ''),
-    );
-    if (systemPrompt) messages.push({ role: 'system', content: systemPrompt.slice(0, MAX_MESSAGE_CHARS) });
-    if (summaryHistory.length && typeof contextRecall?.buildStructuredHistorySummary === 'function') {
-      const historySummary = contextRecall.buildStructuredHistorySummary(summaryHistory, {
-        maxChars: MAX_HISTORY_SUMMARY_CHARS,
-      });
-      if (historySummary) messages.push({ role: 'system', content: historySummary });
-    }
-    for (const message of kept) {
+    const historyMessages = [];
+    const historySourceIndexes = [];
+    const protectedHistoryIndexes = [];
+    for (const message of mapped) {
       const resourceIds = message.role === 'user' ? (anchorsByMessage.get(message.sourceIndex) || []) : [];
+      const historyIndex = historyMessages.length;
       if (!resourceIds.length) {
-        messages.push({ role: message.role, content: message.content });
+        historyMessages.push({ role: message.role, content: message.content });
       } else {
         const markers = resourceIds.map(resourceId => {
           const marker = typeof contract.createHistoryResourceMarker === 'function'
@@ -1486,61 +1379,147 @@
             : `[[chatui-history-resource:${resourceId}]]`;
           return marker ? { type: 'input_text', text: marker } : null;
         }).filter(Boolean);
-        messages.push({
+        historyMessages.push({
           role: message.role,
           content: [{ type: 'input_text', text: message.content }, ...markers],
         });
+        if (markers.length) protectedHistoryIndexes.push(historyIndex);
       }
+      historySourceIndexes.push(message.sourceIndex);
       if (message.role === 'user' && message.interrupted) {
-        messages.push({ role: 'assistant', content: INTERRUPTED_TURN_NOTICE });
+        if (resourceIds.length) protectedHistoryIndexes.push(historyMessages.length);
+        historyMessages.push({ role: 'assistant', content: INTERRUPTED_TURN_NOTICE });
+        historySourceIndexes.push(message.sourceIndex);
       }
     }
 
     const prompt = cleanAgentText(options.promptText ?? options.rawPromptText ?? '');
-    const promptText = prompt;
     const quoteText = cleanAgentText(extractMessageText(options.quotedMessage || {}));
     const quoteSection = quoteText
-      ? `引用消息：\n> ${quoteText.slice(0, MAX_QUOTE_CHARS).replace(/\n/g, '\n> ')}`
+      ? `引用消息：\n> ${quoteText.replace(/\n/g, '\n> ')}`
       : '';
-    const quoteReserve = quoteSection ? quoteSection.length + (prompt ? 2 : 0) : 0;
-    let current = prompt.slice(0, Math.max(0, MAX_MESSAGE_CHARS - quoteReserve));
-    current = appendBudgetedSection(current, quoteSection, MAX_MESSAGE_CHARS, { minChars: 24 });
     const notes = (Array.isArray(options.attachmentNotes) ? options.attachmentNotes : [])
-      .map(text).filter(Boolean).slice(0, MAX_ATTACHMENT_NOTES);
+      .map(text).filter(Boolean);
     const notesSection = notes.length
-      ? `附件说明：\n${notes.map(note => `- ${note.slice(0, MAX_ATTACHMENT_NOTE_CHARS)}`).join('\n')}`
+      ? `附件说明：\n${notes.map(note => `- ${note}`).join('\n')}`
       : '';
-    current = appendBudgetedSection(current, notesSection, MAX_MESSAGE_CHARS, { minChars: 24 });
+    let current = [prompt, quoteSection, notesSection].filter(Boolean).join('\n\n');
     if (!current) current = '请分析本轮附件。';
-    if (promptText && !options.quotedMessage && typeof contextRecall?.buildHistoricalReferenceContext === 'function') {
-      const separatorLength = current ? 2 : 0;
-      const remaining = MAX_MESSAGE_CHARS - current.length - separatorLength;
-      if (remaining >= MIN_HISTORY_REFERENCE_CHARS) {
-        const referenceContext = contextRecall.buildHistoricalReferenceContext({
-          messages: mapped,
-          prompt: promptText,
-          recentSourceIndexes: keptSourceIndexes,
-          maxChars: Math.min(MAX_REFERENCE_CONTEXT_CHARS, remaining),
-        });
-        current = appendBudgetedSection(current, referenceContext, MAX_MESSAGE_CHARS, { minChars: MIN_HISTORY_REFERENCE_CHARS });
-      }
-    }
-    messages.push({ role: 'user', content: current.slice(0, MAX_MESSAGE_CHARS) });
 
-    if (messages.length > 512) {
-      const leadingSystem = [];
-      while (leadingSystem.length < 8 && leadingSystem.length < messages.length
-        && messages[leadingSystem.length]?.role === 'system') {
-        leadingSystem.push(messages[leadingSystem.length]);
+    const config = options.config || {};
+    const contextConfig = config.context || {};
+    const contextWindowTokens = contextBudget.normalizeContextWindowTokens(
+      contextConfig.windowTokens ?? config.contextWindowTokens,
+    );
+    const inputBudgetTokens = contextBudget.inputBudgetForContextWindow(contextWindowTokens);
+    const summarizeOmitted = contextConfig.summarizeOmitted === true;
+    const summaryMinTokens = Math.max(1, Number(contextBudget.SUMMARY_MIN_TOKENS) || 64);
+    const summaryMaxTokens = Math.max(summaryMinTokens, Number(contextBudget.SUMMARY_MAX_TOKENS) || 2048);
+    const summaryMinReserve = summaryMinTokens + 32;
+    const historyMessageLimit = Math.max(1, MAX_AGENT_MESSAGES - (summarizeOmitted ? 1 : 0));
+    const systemPrompt = cleanAgentText(
+      session?.hasSystemPromptOverride ? session?.systemPrompt : (config.systemPrompt || ''),
+    );
+    const systemOffset = systemPrompt ? 1 : 0;
+    const runBudget = (content, budgetTokens = inputBudgetTokens) => {
+      const candidates = [];
+      if (systemPrompt) candidates.push({ role: 'system', content: systemPrompt });
+      candidates.push(...historyMessages.map(message => ({ role: message.role, content: message.content })));
+      candidates.push({ role: 'user', content });
+      const result = contextBudget.applyContextBudget(candidates, {
+        contextWindowTokens,
+        inputBudgetTokens: budgetTokens,
+        maxMessages: historyMessageLimit,
+        protectedMessageIndexes: protectedHistoryIndexes.map(index => index + systemOffset),
+        summarizeOmitted: false,
+      });
+      if (result.requiredOverflow) throw contextBudget.requiredContentOverflowError(result);
+      return result;
+    };
+
+    let result = runBudget(current);
+    const retainedSources = budgetResult => {
+      const retained = new Set(budgetResult.retainedMessageIndexes);
+      const sourceIndexes = new Set();
+      for (let index = 0; index < historySourceIndexes.length; index += 1) {
+        if (retained.has(systemOffset + index)) sourceIndexes.add(historySourceIndexes[index]);
       }
-      return [...leadingSystem, ...messages.slice(-(512 - leadingSystem.length))];
+      return sourceIndexes;
+    };
+
+    if (prompt && !quoteText && typeof contextRecall.buildHistoricalReferenceContext === 'function') {
+      const baseRequiredTokens = (systemPrompt ? contextBudget.estimateMessageTokens({ role: 'system', content: systemPrompt }) : 0)
+        + contextBudget.estimateMessageTokens({ role: 'user', content: current });
+      const spare = Math.max(0, inputBudgetTokens - baseRequiredTokens - 48);
+      const referenceLimit = Math.min(
+        Math.max(1, Number(contextRecall.DEFAULT_REFERENCE_MAX_CHARS) || 3200),
+        Math.max(80, Math.floor(Math.min(inputBudgetTokens * 0.45, spare))),
+      );
+      const referenceContext = contextRecall.buildHistoricalReferenceContext({
+        messages: mapped,
+        prompt,
+        recentSourceIndexes: [...retainedSources(result)],
+        maxChars: referenceLimit,
+      });
+      if (referenceContext) {
+        current = `${current}\n\n${referenceContext}`;
+        result = runBudget(current);
+      }
     }
-    return messages;
+
+    let retainedSourceIndexes = retainedSources(result);
+    let omittedHistory = mapped.filter(message => !retainedSourceIndexes.has(message.sourceIndex));
+    if (summarizeOmitted
+      && omittedHistory.length
+      && inputBudgetTokens - result.finalEstimatedTokens - 8 < summaryMinTokens
+      && inputBudgetTokens > summaryMinReserve) {
+      try {
+        // Reserve the minimum summary slot only after history has actually
+        // overflowed. The budget removes the oldest retained group first, so
+        // the newest complete turns remain intact.
+        const compacted = runBudget(current, inputBudgetTokens - summaryMinReserve);
+        result = compacted;
+        retainedSourceIndexes = retainedSources(result);
+        omittedHistory = mapped.filter(message => !retainedSourceIndexes.has(message.sourceIndex));
+      } catch (error) {
+        if (error?.code !== 'CONTEXT_REQUIRED_CONTENT_TOO_LARGE') throw error;
+      }
+    }
+    let finalMessages = result.messages;
+    if (summarizeOmitted && omittedHistory.length && typeof contextRecall.buildStructuredHistorySummary === 'function') {
+      const remainingForSummary = inputBudgetTokens - result.finalEstimatedTokens;
+      const summaryTextLimit = Math.min(
+        summaryMaxTokens,
+        Math.max(summaryMinTokens, Math.floor(inputBudgetTokens * 0.25)),
+        remainingForSummary - 8,
+      );
+      if (summaryTextLimit >= summaryMinTokens) {
+        const summaryText = contextRecall.buildStructuredHistorySummary(omittedHistory, {
+          maxChars: Math.max(256, summaryTextLimit),
+        });
+        const summaryContent = contextBudget.truncateTextToTokens(summaryText, summaryTextLimit, '');
+        if (summaryContent) {
+          const summaryMessage = { role: 'system', content: summaryContent };
+          const summaryCost = contextBudget.estimateMessagesTokens([summaryMessage]);
+          if (result.finalEstimatedTokens + summaryCost <= inputBudgetTokens
+            && finalMessages.length < MAX_AGENT_MESSAGES) {
+            let insertAt = 0;
+            while (insertAt < finalMessages.length && finalMessages[insertAt].role === 'system') insertAt += 1;
+            finalMessages = [
+              ...finalMessages.slice(0, insertAt),
+              summaryMessage,
+              ...finalMessages.slice(insertAt),
+            ];
+          }
+        }
+      }
+    }
+    return finalMessages;
   }
   function resolveMode(options = {}, deps = {}) {
     const state = deps.state || options.state || {};
-    if (state.autoMode !== false) return 'auto';
-    const mode = text(state.mode || options.mode);
+    if ((options.autoMode ?? state.autoMode) !== false) return 'auto';
+    const mode = text(options.mode || state.mode);
     return ['chat', 'image', 'edit_image'].includes(mode) ? mode : 'auto';
   }
 
@@ -1631,6 +1610,9 @@
     const state = deps.state || options.state || {};
     const sessionId = text(options.sessionId || state.activeSessionId);
     const session = (state.sessions || []).find(item => item?.id === sessionId) || options.session || {};
+    if (options.quotedMessage?.sessionId && options.quotedMessage.sessionId !== sessionId) {
+      throw new Error('引用不属于当前会话，请重新选择。');
+    }
     const chatModel = text(
       (typeof deps.getSessionChatModel === 'function' ? deps.getSessionChatModel(sessionId, config) : '')
       || session.chatModel
@@ -3196,7 +3178,7 @@
       const loaders = new Map();
       const messages = Array.isArray(session?.messages)
         ? session.messages
-        : (Array.isArray(state.messages) ? state.messages : []);
+        : [];
       for (const hint of normalizeResourceHints(hints)) {
         let restoreKind = hint.restore || 'direct';
         let item = null;
@@ -3209,11 +3191,13 @@
             : (['imageContext', 'quotedImageContext'].includes(restoreKind) ? message.imageContext : '');
           context = parseHistoryContext(rawContext);
           const attachments = Array.isArray(context?.attachments) ? context.attachments : [];
-          item = attachments[hint.itemIndex] || null;
+          const type = isImageAttachment(hint.ref || hint) ? 'image' : 'file';
+          const index = hint.ref ? attachmentIndex(attachments, hint.ref, type) : -1;
+          item = attachments[index] || null;
         }
-        if (!item && hint.ref) {
+        if (!item && hint.ref?.src && contextMessageIndex === null) {
           item = { ...hint.ref };
-          if (['imageContext', 'quotedImageContext'].includes(restoreKind) && !context) restoreKind = 'direct';
+          if (restoreKind !== 'attachmentContext') restoreKind = 'direct';
         }
         if (!item) continue;
         loaders.set(hint.id, createDeferredResourceLoader({

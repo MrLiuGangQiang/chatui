@@ -99,7 +99,7 @@ function createSubmitFixture({
     buildUserApiContent: text => text,
     addMessage: role => ({ dataset: {}, isConnected: true, role, __displayItem: null }),
     appendSessionDisplayMessage: (_sessionId, role, content, options = {}) => {
-      const item = { id: `display-${session.display.length + 1}`, role, content, ...options };
+      const item = { id: `display-${session.display.length + 1}`, role, content, ...options, html: options.html ? content : '' };
       session.display.push(item);
       if (role === 'assistant') captured.liveItem = item;
       return item;
@@ -682,7 +682,69 @@ async function testAgentSubmitMarksEveryPendingStageAsAgentOwned() {
   }
 }
 
+async function testSubmitKeepsItsSessionDraftAcrossAsyncPreparation() {
+  for (const stage of ['ensureRuntimeCurrent', 'prepareUserAttachmentPreviews']) {
+    let sent;
+    const fixture = createSubmitFixture({ agentWorkflow: {
+      async runAgent(options) { sent = options; options.onDurableHandoff(); return { ok: true }; },
+    } });
+    const { state, session, deps, prompt, storage } = fixture;
+    const other = { id: 'other', messages: [{ role: 'user', content: 'other question' }], display: [] };
+    state.sessions.push(other);
+    state.attachments = [{ name: 'a.txt', text: 'A' }];
+    state.quotedMessage = { sessionId: session.id, role: 'user', content: 'quote A' };
+    deps.getQuotedMessage = () => state.quotedMessage;
+    deps.getActiveSession = () => state.sessions.find(item => item.id === state.activeSessionId);
+    deps.applyPendingEdit = () => null;
+    deps[stage] = async () => {
+      state.activeSessionId = other.id;
+      state.messages = other.messages;
+      state.attachments = [{ name: 'b.txt', text: 'B' }];
+      state.quotedMessage = { sessionId: other.id, role: 'user', content: 'quote B' };
+      state.editingIndex = 0;
+      prompt.value = 'other draft';
+      return true;
+    };
+    const restore = [replaceGlobal('window', globalThis), replaceGlobal('localStorage', storage),
+      replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow)];
+    try {
+      await submitWorkflow.createSubmitWorkflow(deps).onSubmit({ preventDefault() {} });
+      assert.strictEqual(sent?.sessionId, session.id, stage);
+      assert.strictEqual(sent.currentUserMessageIndex, 0);
+      assert.strictEqual(sent.quotedMessage.content, 'quote A');
+      assert.deepStrictEqual(sent.attachments.map(file => file.name), ['a.txt']);
+      assert.strictEqual(prompt.value, 'other draft');
+      assert.strictEqual(state.attachments[0].name, 'b.txt');
+      assert.strictEqual(state.editingIndex, 0);
+      assert.strictEqual(other.messages.length, 1);
+    } finally { restore.reverse().forEach(fn => fn()); }
+  }
+}
+
+async function testEditHandsCapturedAttachmentSetToReplacement() {
+  for (const name of ['new.txt', '']) {
+    const fixture = createSubmitFixture({ editing: true, messages: [{ role: 'user', content: 'old' }],
+      agentWorkflow: { async runAgent(options) { options.onDurableHandoff(); return { ok: true }; } } });
+    const { deps, state, storage } = fixture;
+    const capture = name ? { attachments: [{ name, id: 'new' }] } : null;
+    if (name) state.attachments.push({ name, text: 'new file' });
+    deps.buildUserAttachmentContext = async () => capture;
+    const replace = deps.applyPendingEdit;
+    let edited;
+    deps.applyPendingEdit = (text, options) => { edited = options; return replace(text, options); };
+    const restore = [replaceGlobal('window', globalThis), replaceGlobal('localStorage', storage),
+      replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow)];
+    try {
+      await submitWorkflow.createSubmitWorkflow(deps).onSubmit({ preventDefault() {} });
+      assert.strictEqual(edited.attachmentContext, capture ? JSON.stringify(capture) : '');
+      assert.strictEqual(edited.imageContext, '');
+    } finally { restore.reverse().forEach(fn => fn()); }
+  }
+}
+
 module.exports = [
+  testSubmitKeepsItsSessionDraftAcrossAsyncPreparation,
+  testEditHandsCapturedAttachmentSetToReplacement,
   testNormalSubmitUsesAgentOnly,
   testQuotedAndCurrentAttachmentsArePassedToAgent,
   testExplicitQuoteRefreshKeepsVisiblePreview,

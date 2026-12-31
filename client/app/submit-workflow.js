@@ -134,6 +134,42 @@
       return runSubmit(e, options);
     }
 
+    // Capture composer ownership before the first await. A pending submission
+    // is its own draft and never inherits the active session's input.
+    function captureSubmission(sessionId, pending) {
+      const { state } = deps;
+      const editIndex = parseOptionalMessageIndex(pending ? pending.editMessageIndex : state.editingIndex);
+      const quote = pending ? submitHelpers.parseContextValue(pending.quoteContext)
+        : editIndex === null ? deps.getQuotedMessage?.()
+          : submitHelpers.parseContextValue(state.editingQuoteContext);
+      const quotedMessage = quote && (!quote.sessionId || quote.sessionId === sessionId) ? quote : null;
+      const files = pending ? [] : [...state.attachments];
+      return {
+        sessionId, editIndex, editNode: pending ? null : state.editingNode,
+        submitMode: pending?.submitMode || state.mode, autoMode: state.autoMode,
+        files, quotedMessage, quoteContext: submitHelpers.quoteContextJson(quotedMessage),
+      };
+    }
+
+    function clearSubmittedDraft(draft, promptValue) {
+      const { state } = deps;
+      const { sessionId, files } = draft;
+      const active = state.activeSessionId === sessionId;
+      const session = state.sessions.find(item => item.id === sessionId);
+      const prompt = active ? deps.$('prompt') : null;
+      if ((active ? prompt.value : state.promptDrafts.get(sessionId)) === promptValue) {
+        if (active) prompt.value = '';
+        state.promptDrafts.set(sessionId, '');
+        if (session) session.promptDraft = '';
+      }
+      const attachments = active ? state.attachments : state.attachmentDrafts?.get(sessionId);
+      if (attachments?.length === files.length && files.every((file, i) => attachments[i] === file)) {
+        deps.clearAttachments(sessionId);
+      }
+      if (draft.quotedMessage) deps.clearQuotedMessage?.(sessionId, draft.quotedMessage);
+      if (active) deps.scheduleAutoResize();
+    }
+
     async function runSubmit(e, options = {}) {
       with (deps) {
 
@@ -154,21 +190,33 @@
             if(state.suppressNextSubmitStop){releaseSubmitClaim();return void(state.suppressNextSubmitStop=!1)}
             releaseSubmitClaim();return void(s?await stopActiveRun(state.activeSessionId):toast("当前正在处理，点击停止按钮可中断"))
           }
-          if(hasPendingUploads()){releaseSubmitClaim();return updateSendAvailability(),void toast("文件还在处理中，请等待完成后再发送")}
+          if(!resumePendingSubmit&&hasPendingUploads()){releaseSubmitClaim();return updateSendAvailability(),void toast("文件还在处理中，请等待完成后再发送")}
           state.suppressNextSubmitStop=!1;
           const rawPromptValue=String((options?.promptOverride!==undefined&&options?.promptOverride!==null&&options?.promptOverride!==""?options.promptOverride:(resumePendingSubmit?.rawPromptText??resumePendingSubmit?.promptText??$("prompt").value))),messageSizeGuard=(root?.ChatUICorePreflightGuards||(typeof window!=='undefined'?window.ChatUICorePreflightGuards:null)||{}).validateMessageSize?.(rawPromptValue);if(messageSizeGuard&&!messageSizeGuard.ok){resumePendingSubmit&&clearPendingSubmit(resumePendingSubmit.sessionId||state.activeSessionId);toast(messageSizeGuard.message||"消息过长，请改为上传文本文件或分段发送");releaseSubmitClaim();return}const rawPromptText=rawPromptValue.trim();
           try { root?.ChatUIApp?.appContext?.getWorkflowModule?.('historyAnchorNav')?.cancelPendingJump?.({ clearSpacer: true }); } catch {}
           let promptText=rawPromptText;
           const resumeHasInput=jobLifecycle.pendingSubmitHasRecoverableInput?.(resumePendingSubmit)||!!(resumePendingSubmit&&(resumePendingSubmit.promptText||resumePendingSubmit.rawPromptText||resumePendingSubmit.imageContext||resumePendingSubmit.attachmentContext||Number(resumePendingSubmit.attachmentCount)>0));
           if(!promptText&&!state.attachments.length&&!resumeHasInput){releaseSubmitClaim();return}
+          const draft = captureSubmission(submitSessionKey, resumePendingSubmit);
+          const { sessionId, submitMode, quotedMessage, quoteContext, editIndex: initialEditMessageIndex } = draft;
+          const isTargetActive = () => state.activeSessionId === sessionId;
           unlockDoneSound({userGesture:!resumePendingSubmit&&(e?.isTrusted===!0||root.navigator?.userActivation?.isActive===!0)});
           if(!(await runtimeGuard())){releaseSubmitClaim();return}
           saveConfig(!0);
-          const sessionId=resumePendingSubmit?.sessionId||state.activeSessionId,run=ensureActiveRun(sessionId),submissionId=resumePendingSubmit?.submissionId||jobLifecycle.makeSubmissionId?.()||`submit-${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2,6)}`,startedAt=resumePendingSubmit?.startedAt||Date.now(),initialAttachmentCount=resumePendingSubmit?Math.max(0,Number(resumePendingSubmit.attachmentCount||0)||0):state.attachments.length,initialEditMessageIndex=resumePendingSubmit?parseOptionalMessageIndex(resumePendingSubmit.editMessageIndex):parseOptionalMessageIndex(state.editingIndex);let activeJobId="",activeJobKind="",handoffCommitted=!1,terminalCommitted=!1,attachments=resumePendingSubmit?[]:[...state.attachments],attachmentRestoreFailure=null,assistantNode=null,liveItem=null;
+          if (!state.sessions.some(item => item.id === sessionId)) { releaseSubmitClaim(); return; }
+          const run = ensureActiveRun(sessionId);
+          const submissionId = resumePendingSubmit?.submissionId || jobLifecycle.makeSubmissionId?.()
+            || 'submit-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+          const startedAt = resumePendingSubmit?.startedAt || Date.now();
+          const initialAttachmentCount = resumePendingSubmit
+            ? Math.max(0, Number(resumePendingSubmit.attachmentCount) || 0) : draft.files.length;
+          let attachments = draft.files.map(item => ({ ...item }));
+          let activeJobId = '', activeJobKind = '', handoffCommitted = false, terminalCommitted = false;
+          let attachmentRestoreFailure = null, assistantNode = null, liveItem = null;
           const submissionCancelled=()=>!!run.stopped||!!run.abortController?.signal?.aborted||!!state.disposedSessionIds?.has?.(sessionId)||!state.sessions?.some?.(item=>item.id===sessionId);
           const commitTerminalEvent=(type,details={})=>{if(!type||terminalCommitted)return!1;terminalCommitted=!0;emitTaskEvent(sessionId,type,details);return!0};
           try{
-            if(!resumePendingSubmit&&!savePendingSubmit(sessionId,{submissionId,jobKind:"agent",stage:"accepted",promptText,rawPromptText,submitMode:state.mode,userCommitted:!1,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,startedAt})){clearActiveRun(sessionId,run);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");releaseSubmitClaim();return}
+            if(!resumePendingSubmit&&!savePendingSubmit(sessionId,{submissionId,jobKind:"agent",stage:"accepted",promptText,rawPromptText,submitMode,quoteContext,userCommitted:!1,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,startedAt})){clearActiveRun(sessionId,run);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");releaseSubmitClaim();return}
             emitTaskEvent(sessionId,taskEvents.TASK_ACCEPTED,{submissionId});
             emitTaskEvent(sessionId,taskEvents.ATTACHMENT_CAPTURE_STARTED,{submissionId});
             setSessionBusy(sessionId,!0);
@@ -177,20 +225,18 @@
             await prepareUserAttachmentPreviews(attachments);
             const initialUploadedContext=await buildUploadedImageContext(rawPromptText,attachments),initialAttachmentContextValue=await buildUserAttachmentContext(rawPromptText,attachments),initialImageContext=resumePendingSubmit?.imageContext||(initialUploadedContext?JSON.stringify(initialUploadedContext):""),initialAttachmentContext=resumePendingSubmit?.attachmentContext||(initialAttachmentContextValue?JSON.stringify(initialAttachmentContextValue):"");
             if(submissionCancelled()){clearPendingSubmit(sessionId);return}
-            const targetSession=state.sessions?.find?.(item=>item.id===sessionId),submitMode=resumePendingSubmit?.submitMode||state.mode;
+            const targetSession=state.sessions?.find?.(item=>item.id===sessionId);
             if(!targetSession){clearPendingSubmit(sessionId);return}
-            const isTargetActive=()=>sessionId===state.activeSessionId;
             const persistTargetMessages=async()=>isTargetActive()?await saveChatHistory():"function"==typeof saveSessionMessages?await saveSessionMessages(sessionId,targetSession.messages||[]):void 0;
             const persistPendingTerminalMessages=async()=>{try{return await persistTargetMessages()}catch(err){const failure=err instanceof Error?err:new Error(String(err));failure.preservePendingSubmit=!0;throw failure}};
             const resumedMessageIndex=parseOptionalMessageIndex(resumePendingSubmit?.messageIndex);
-            let messageIndex=initialEditMessageIndex!==null?initialEditMessageIndex:resumedMessageIndex!==null?resumedMessageIndex:(Array.isArray(targetSession?.messages)&&targetSession.messages.length?targetSession.messages.length:state.messages.length),resumeUserCommitted=resumePendingSubmit?jobLifecycle.isPendingSubmissionCommitted?.(targetSession.messages||[],resumePendingSubmit)!==!1:!1;
+            let messageIndex=initialEditMessageIndex!==null?initialEditMessageIndex:resumedMessageIndex!==null?resumedMessageIndex:(targetSession.messages?.length || (isTargetActive() ? state.messages.length : 0)),resumeUserCommitted=resumePendingSubmit?jobLifecycle.isPendingSubmissionCommitted?.(targetSession.messages||[],resumePendingSubmit)!==!1:!1;
             const committedPendingMessage=resumePendingSubmit?jobLifecycle.findPendingSubmissionMessage?.(targetSession.messages||[],resumePendingSubmit):null;
             if(committedPendingMessage){const committedIndex=(targetSession.messages||[]).indexOf(committedPendingMessage);Number.isFinite(committedIndex)&&committedIndex>=0&&(messageIndex=committedIndex,resumeUserCommitted=!0)}
             const attachmentCaptureIncomplete=!!resumePendingSubmit&&initialAttachmentCount>0&&(!attachments.length||!!attachmentRestoreFailure);
-            if(!savePendingSubmit(sessionId,{...resumePendingSubmit,submissionId,jobKind:"agent",stage:"captured",promptText,rawPromptText,submitMode,messageIndex,userCommitted:resumeUserCommitted,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,quoteContext:resumePendingSubmit?.quoteContext||"",imageContext:initialImageContext,attachmentContext:initialAttachmentContext,startedAt})){clearPendingSubmit(sessionId);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");return}
+            if(!savePendingSubmit(sessionId,{...resumePendingSubmit,submissionId,jobKind:"agent",stage:"captured",promptText,rawPromptText,submitMode,messageIndex,userCommitted:resumeUserCommitted,editExisting:initialEditMessageIndex!==null,editMessageIndex:initialEditMessageIndex,attachmentCount:initialAttachmentCount,quoteContext,imageContext:initialImageContext,attachmentContext:initialAttachmentContext,startedAt})){clearPendingSubmit(sessionId);toast("无法保存任务恢复状态，请清理浏览器存储空间后重试");return}
             emitTaskEvent(sessionId,taskEvents.ATTACHMENT_CAPTURED,{submissionId});
             const parseContextValue=submitHelpers.parseContextValue;
-            const quotedMessage=resumePendingSubmit?.quoteContext?parseContextValue(resumePendingSubmit.quoteContext):(state.editingIndex===null?getQuotedMessage?.():(state.editingQuoteContext?parseContextValue(state.editingQuoteContext):null)),quoteContext=submitHelpers.quoteContextJson(resumePendingSubmit?.quoteContext||quotedMessage||"");
             let quotedImageContext=parseContextValue(quotedMessage?.imageContext);
             const inheritedQuotedImageContext=submitHelpers.inheritQuotedImageContext?.({
               quotedMessage,
@@ -198,12 +244,24 @@
               parseContextValue,
             });
             if(inheritedQuotedImageContext) quotedImageContext=inheritedQuotedImageContext;
-            let replacement=null,userNode=null,userDisplayItem=null,imageContext="",attachmentContext="",userMessageIdentity=null;
-
-            if(initialEditMessageIndex!==null&&isTargetActive())replacement=applyPendingEdit(promptText,{submissionId,messageIndex:initialEditMessageIndex,node:state.editingNode}),replacement&&(messageIndex=replacement.index,resumeUserCommitted=!0);
+            let replacement = null, userNode = null, userDisplayItem = null, userMessageIdentity = null;
+            if (initialEditMessageIndex !== null && !resumeUserCommitted) {
+              if (!isTargetActive() || (draft.editNode && draft.editNode !== state.editingNode)) {
+                throw new Error('编辑的会话已切换，未发送。请回到原会话重新编辑。');
+              }
+              replacement = applyPendingEdit(promptText, {
+                submissionId, messageIndex: initialEditMessageIndex, node: draft.editNode, attachments,
+                imageContext: initialImageContext, attachmentContext: initialAttachmentContext, quoteContext,
+              });
+              if (!replacement) throw new Error('找不到编辑的原消息，请重新选择后发送。');
+              messageIndex = replacement.index;
+              resumeUserCommitted = true;
+            }
             if(replacement){const existingUser=(isTargetActive()?state.messages:targetSession.messages||[])[replacement.index];userMessageIdentity=existingUser?.id?{id:existingUser.id,turnId:existingUser.turnId||""}:null}
             if(!replacement&&(!resumePendingSubmit||!resumeUserCommitted)){
-              const userHtml=renderUserMessageWithAttachments(promptText,attachments),rawText=buildUserMessageContent(promptText,attachments),apiContent=buildUserApiContent(promptText,attachments),identityApi=root?.ChatUIAppSessionPersistence||{},newIdentity=identityApi.createMessageTurnIdentity?.({sessionId,submissionId,role:"user",sequence:messageIndex})||{id:`message:${sessionId}:${submissionId}:user`,turnId:`turn:${sessionId}:${submissionId}`},message={role:"user",content:apiContent,html:userHtml,rawText,messageIndex,submissionId,...newIdentity};userMessageIdentity=newIdentity;
+              const renderQuote = root?.withSentQuotePreview || (html => html);
+              const userHtml = renderQuote(renderUserMessageWithAttachments(promptText, attachments), quoteContext);
+              const rawText=buildUserMessageContent(promptText,attachments),apiContent=buildUserApiContent(promptText,attachments),identityApi=root?.ChatUIAppSessionPersistence||{},newIdentity=identityApi.createMessageTurnIdentity?.({sessionId,submissionId,role:"user",sequence:messageIndex})||{id:`message:${sessionId}:${submissionId}:user`,turnId:`turn:${sessionId}:${submissionId}`},message={role:"user",content:apiContent,html:userHtml,rawText,messageIndex,submissionId,...newIdentity};userMessageIdentity=newIdentity;
               quoteContext&&(message.quoteContext=quoteContext);initialImageContext&&(message.imageContext=initialImageContext);if(initialAttachmentContext){message.attachmentContext=initialAttachmentContext;try{const parsed=JSON.parse(initialAttachmentContext);message.content=parsed.content||apiContent}catch{}}
               if(isTargetActive()){state.messages.push(message);getActiveSession().messages=cloneMessageList(state.messages)}
               else targetSession.messages=cloneMessageList([...(targetSession.messages||[]),message]);
@@ -215,10 +273,15 @@
             }
             if(!userMessageIdentity){const committedMessages=isTargetActive()?state.messages:targetSession.messages||[],committedUser=committedMessages.find(message=>message?.role==="user"&&String(message?.submissionId||"")===String(submissionId))||committedMessages.find(message=>message?.role==="user"&&String(message?.messageIndex||"")===String(messageIndex))||null;userMessageIdentity=committedUser?.id?{id:committedUser.id,turnId:committedUser.turnId||""}:null}
             if(submissionCancelled()){clearPendingSubmit(sessionId);return}
-            if(!resumePendingSubmit)$("prompt").value="",state.promptDrafts.set(sessionId,""),clearAttachments(),clearQuotedMessage?.(),scheduleAutoResize();
+            if (!resumePendingSubmit) clearSubmittedDraft(draft, rawPromptValue);
+            if (replacement && isTargetActive() && state.editingNode === draft.editNode) {
+              state.editingIndex=null;
+              state.editingNode=null;
+              state.editingQuoteContext="";
+            }
             setSessionBusy(sessionId,!0);
             const sessionForReply=isTargetActive()?getActiveSession():targetSession;
-            responseIndex=resolveSubmitResponseIndex({resumedResponseIndex:resumePendingSubmit?.responseIndex,replacementResponseIndex:replacement?.responseIndex,sessionMessageCount:sessionForReply?.messages?.length,stateMessageCount:state.messages?.length});
+            responseIndex=resolveSubmitResponseIndex({resumedResponseIndex:resumePendingSubmit?.responseIndex,replacementResponseIndex:replacement?.responseIndex,sessionMessageCount:sessionForReply?.messages?.length,stateMessageCount:isTargetActive()?state.messages?.length:0});
             const routingStatus=executionStatus.executionStageText?.("reading_context")||"正在读取当前对话上下文";
             if(resumePendingSubmit){
               const displayItems=sessionForReply?.display||[],pendingDisplayId=jobLifecycle.pendingSubmitDisplayId?.(resumePendingSubmit)||resumePendingSubmit.liveItemId||"";
@@ -272,40 +335,10 @@
             };
             if(attachmentCaptureIncomplete)return finishPreflightReply("页面刷新后未能完整恢复原始附件。为避免模型在缺少资源时继续执行，请重新上传附件后再试。",{metaText:"未发送到模型"});
             const preflightText=String(promptText||"").trim(),preflightGuard=root?.ChatUICorePreflightGuards||window.ChatUICorePreflightGuards||{};
-            const hasPreviousFileContext=()=>{const messages=targetSession.messages||state.messages||[];return messages.some(message=>{const context=parseContextValue(message?.attachmentContext);return Array.isArray(context?.attachments)&&context.attachments.some(item=>item&&!String(item.type||item.mime||'').startsWith('image/'))})};
-            const hasQuotedImageContext=!!(quotedImageContext?.attachments?.length);
-            const preflightConfig=typeof getConfig==="function"?getConfig():{};const preflightDecision=preflightGuard.buildPreflightDecision?.({input:preflightText,attachments,previousAssistantCount:(targetSession.messages||[]).filter(m=>m&&m.role==="assistant").length,config:preflightConfig,isImageFile:typeof isImageFile==="function"?isImageFile:void 0,hasPreviousEditableImage:!!(typeof getLatestUploadedImageContext==="function"&&getLatestUploadedImageContext(sessionId)),hasPreviousFileContext:hasPreviousFileContext(),hasQuotedImageContext,recentMessages:targetSession.messages||state.messages||[]});
-            if(preflightDecision?.action==="reply")return finishPreflightReply(preflightDecision.message,{metaText:preflightDecision.metaText});
-            const isImageAttachment=item=>typeof isImageFile==="function"?isImageFile(item):String(item?.type||item?.file?.type||"").startsWith("image/");
-            const currentTurnAttachments=[...attachments];
-            const hasQuotedMessage=!!quotedMessage;
-
-            if(!replacement&&(quoteContext||attachments.some(isImageAttachment))){
-              const quotePreviewFactory=root?.ChatUIApp?.appContext?.getWorkflowModule?.('quotePreview')?.createQuotePreview;
-              const quotePreviewInstance=typeof quotePreviewFactory==='function'?quotePreviewFactory({}):null;
-              const withSentQuotePreview=typeof quotePreviewInstance?.withSentQuotePreview==='function'?quotePreviewInstance.withSentQuotePreview:(typeof root?.withSentQuotePreview==='function'?root.withSentQuotePreview:(html=>String(html||'')));
-              const refreshedUserHtml=withSentQuotePreview(renderUserMessageWithAttachments(promptText,attachments),quoteContext);
-              const refreshedRawText=buildUserMessageContent(promptText,attachments);
-              const messages=isTargetActive()?state.messages:targetSession.messages||[];
-              const message=messages.find(e=>"user"===e?.role&&String(e.messageIndex)===String(messageIndex))||[...messages].reverse().find(e=>"user"===e?.role);
-              if(message){message.html=refreshedUserHtml;message.rawText=refreshedRawText;quoteContext&&(message.quoteContext=quoteContext)}
-              if(userDisplayItem){userDisplayItem.html=refreshedUserHtml;userDisplayItem.rawText=refreshedRawText;quoteContext&&(userDisplayItem.quoteContext=quoteContext);persistSessionDisplay(sessionId)}
-              if(userNode?.isConnected){
-                if(updateMessage)updateMessage(userNode,refreshedUserHtml,{html:!0,rawText:refreshedRawText,messageIndex,quoteContext,skipSave:!0,noScroll:!0});
-                else{const contentNode=userNode.querySelector?.(".content");contentNode&&(contentNode.innerHTML=refreshedUserHtml);quoteContext&&(userNode.dataset.quoteContext=quoteContext)}
-                quoteContext&&(userNode.dataset.quoteContext=quoteContext,userNode.classList?.add?.("has-quote"))
-              }
-              await persistTargetMessages()
-            }
-            if(!replacement){
-              imageContext=initialImageContext;attachmentContext=initialAttachmentContext;
-              if(userDisplayItem){userDisplayItem.imageContext=imageContext;userDisplayItem.attachmentContext=attachmentContext;persistSessionDisplay(sessionId)}
-              const messages=isTargetActive()?state.messages:targetSession.messages||[],message=messages.find(e=>"user"===e?.role&&String(e.messageIndex)===String(messageIndex))||[...messages].reverse().find(e=>"user"===e?.role);
-              if(message){imageContext&&(message.imageContext=imageContext);if(attachmentContext){message.attachmentContext=attachmentContext;try{const parsed=JSON.parse(attachmentContext);message.content=parsed.content||buildUserApiContent(promptText,attachments)}catch{message.content=buildUserApiContent(promptText,attachments)}}quoteContext&&(message.quoteContext=quoteContext)}
-              if(userNode){imageContext&&(userNode.dataset.imageContext=imageContext);attachmentContext&&(userNode.dataset.attachmentContext=attachmentContext);quoteContext&&(userNode.dataset.quoteContext=quoteContext)}
-              if(replacement?.node){imageContext&&(replacement.node.dataset.imageContext=imageContext);attachmentContext&&(replacement.node.dataset.attachmentContext=attachmentContext);quoteContext&&(replacement.node.dataset.quoteContext=quoteContext);if(replacement.node.__displayItem){imageContext&&(replacement.node.__displayItem.imageContext=imageContext);attachmentContext&&(replacement.node.__displayItem.attachmentContext=attachmentContext);quoteContext&&(replacement.node.__displayItem.quoteContext=quoteContext)}}
-              await persistTargetMessages()
-            }
+            const preflightDecision = preflightGuard.buildPreflightDecision?.({
+              input: preflightText, attachments, config: deps.getConfig?.() || {},
+            });
+            if (preflightDecision?.action === 'reply') return finishPreflightReply(preflightDecision.message, { metaText: preflightDecision.metaText });
             if(submissionCancelled()){clearPendingSubmit(sessionId);return}
             if(typeof deps.agentWorkflow?.runAgent!=="function"){
               const error=new Error("智能处理服务不可用，请刷新页面后重试");
@@ -374,10 +407,12 @@
               submissionId,
               promptText,
               rawPromptText,
-              attachments:currentTurnAttachments,
+              attachments,
+              mode:submitMode,
+              autoMode:draft.autoMode,
               quotedAttachments:[],
               quotedImageContext:quotedImageContext||null,
-              quotedMessage:hasQuotedMessage?quotedMessage:null,
+              quotedMessage,
               currentUserMessageIndex:replacement?replacement.index:messageIndex,
               replacementIndex:replacement?replacement.index:null,
               responseIndex:agentResponseIndex,
@@ -392,9 +427,6 @@
             completeAgentDurableHandoff();
             if(typeof clearAgentJob==="function")clearAgentJob(sessionId,preparedAgentJobId);
             completeAgentInterfaceTask();
-            state.editingIndex=null;
-            state.editingNode=null;
-            state.editingQuoteContext="";
             return agentResult;
           }catch(err){
             const preservePendingSubmit=root?.ChatUIAppJobWorkflow?.shouldPreservePendingSubmitOnError?.(err,state,run)||false,cancelled=submissionCancelled(),terminalBeforeError=terminalCommitted;
@@ -403,7 +435,7 @@
           }finally{
             submissionCancelled()&&commitTerminalEvent(taskEvents.TASK_STOPPED,{submissionId,jobId:activeJobId,jobKind:activeJobKind});
             releaseSubmitClaim();
-            finishSessionTask(sessionId,{run,focusPrompt:!0})
+            finishSessionTask(sessionId,{run,focusPrompt:isTargetActive()})
           }
 
       }

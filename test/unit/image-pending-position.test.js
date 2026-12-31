@@ -308,8 +308,8 @@ function testCanonicalWaitingPositionBundleIsCacheBusted() {
     'client/app/session-display.js?v=2.1.17-session-rich-prompts',
     'client/app/chat-workflow.js?v=1.6.6-agent-reasoning-follow',
     'client/app/image-workflow.js?v=1.6.7-stable-turn-identity',
-    'client/app/message-workflow.js?v=1.3.55-canonical-action-order',
-    'app.js?v=2.4.6-model-reasoning-defaults',
+    'client/app/message-workflow.js?v=1.3.56-session-local-quote',
+    'app.js?v=2.4.7-context-session-safety',
   ]) {
     assert.ok(index.includes(asset), `the browser must load the cache-busted ${asset} implementation`);
   }

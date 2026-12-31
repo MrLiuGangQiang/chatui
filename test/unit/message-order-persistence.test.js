@@ -137,7 +137,7 @@ function testBlankDisplayIndexLeavesFreshMessageAtVisibleTail() {
 function testEverySubmitModePublishesCanonicalMessageBeforeDomProjection() {
   const submit = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
-  const universalIndex = 'messageIndex=initialEditMessageIndex!==null?initialEditMessageIndex:resumedMessageIndex!==null?resumedMessageIndex:(Array.isArray(targetSession?.messages)&&targetSession.messages.length?targetSession.messages.length:state.messages.length)';
+  const universalIndex = 'messageIndex=initialEditMessageIndex!==null?initialEditMessageIndex:resumedMessageIndex!==null?resumedMessageIndex:(targetSession.messages?.length || (isTargetActive() ? state.messages.length : 0))';
   const canonicalWrite = 'if(isTargetActive()){state.messages.push(message);getActiveSession().messages=cloneMessageList(state.messages)}';
   const domProjection = 'userNode=isTargetActive()?addMessage("user",userHtml';
 
@@ -151,7 +151,7 @@ function testEverySubmitModePublishesCanonicalMessageBeforeDomProjection() {
 function testEditSubmitAlwaysUsesReplacementPathAndCommitsBeforeAgentExecution() {
   const submit = fs.readFileSync(path.join(__dirname, '../../client/app/submit-workflow.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
-  const unifiedEdit = 'if(initialEditMessageIndex!==null&&isTargetActive())replacement=applyPendingEdit(promptText,{submissionId,messageIndex:initialEditMessageIndex,node:state.editingNode})';
+  const unifiedEdit = 'replacement = applyPendingEdit(promptText, {';
   const committedReplacement = 'if(typeof replaceSessionMessages==="function")await replaceSessionMessages(sessionId,state.messages,{lastGeneratedImage:null});else await persistTargetMessages()';
 
   assert.ok(submit.includes(unifiedEdit), 'editing must replace the selected turn regardless of the current chat/image mode');

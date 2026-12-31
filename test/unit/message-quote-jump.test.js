@@ -256,7 +256,30 @@ function testRefreshedQuotePreviewStillJumpsAndHighlightsTarget() {
     fixture.dom.window.close();
   }
 }
+function testQuoteStaysInItsSessionAndRetainsOriginalTurnAfterRestore() {
+  const dom = new JSDOM('<article class="message assistant" data-response-index="1" data-raw-text="answer"></article>');
+  const { document } = dom.window;
+  const helpers = require('../../client/app/submit-workflow.helpers');
+  const messages = [
+    { role: 'user', id: 'user-a', turnId: 'turn-a', imageContext: JSON.stringify({ attachments: [{ id: 'photo' }] }) },
+    { role: 'assistant', id: 'answer-a', turnId: 'turn-a', replyToMessageId: 'user-a', content: 'answer' },
+  ];
+  const state = { activeSessionId: 'a', sessions: [{ id: 'a', messages }, { id: 'b', messages: [] }] };
+  try {
+    const workflow = messageWorkflow.createMessageWorkflow({ state, document });
+    workflow.selectQuotedMessage(document.querySelector('article'));
+    state.activeSessionId = 'b';
+    assert.strictEqual(workflow.getQuotedMessage(), null);
+    state.activeSessionId = 'a';
+    const quote = helpers.parseContextValue(helpers.quoteContextJson(workflow.getQuotedMessage()));
+    const inherited = helpers.inheritQuotedImageContext({ quotedMessage: quote, sessionMessages: messages,
+      parseContextValue: helpers.parseContextValue });
+    assert.strictEqual(inherited?.attachments[0].id, 'photo');
+  } finally { dom.window.close(); }
+}
+
 module.exports = [
+  testQuoteStaysInItsSessionAndRetainsOriginalTurnAfterRestore,
   testQuoteJumpCancelsCompetingTailFocusBeforeScrolling,
   testQuoteJumpUsesInstantScrollWhenMotionIsReduced,
   testRefreshedQuotePreviewStillJumpsAndHighlightsTarget,

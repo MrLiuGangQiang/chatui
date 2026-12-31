@@ -564,20 +564,35 @@ function testBuildAgentMessagesTruncatesReplacementHistory() {
 }
 
 function testBuildAgentMessagesPreservesQuotePriorityWithinCurrentMessageBudget() {
-  const longPrompt = 'P'.repeat(23990);
-  const messages = agentWorkflow.buildAgentMessages({
-    session: { messages: [] },
-    promptText: longPrompt,
-    quotedMessage: { role: 'assistant', content: '关键引用内容' },
-    attachmentNotes: ['较低优先级的附件说明'],
-    config: {},
-  }, { isChatStatusText: formatting.isChatStatusText });
-  const current = messages.at(-1);
-  assert.ok(current.content.length <= 24000, 'the final user message must stay within the transport budget');
-  assert.ok(current.content.includes('引用消息：\n> 关键引用内容'),
-    'an explicit quote must survive even when the current prompt is near the character limit');
-  assert.ok(!current.content.includes('较低优先级的附件说明'),
-    'lower-priority notes must yield before the explicit quote');
+  const { MAX_USER_MESSAGE_CHARS, validateMessageSize } = require('../../client/core/preflight-guards');
+  const tail = '只分析，不要执行';
+  for (const size of [23998, 24008, MAX_USER_MESSAGE_CHARS]) {
+    const promptText = 'P'.repeat(size - tail.length) + tail;
+    assert.ok(validateMessageSize(promptText).ok);
+    const messages = agentWorkflow.buildAgentMessages({
+      session: { messages: [] }, promptText,
+      quotedMessage: { role: 'assistant', content: '关键引用内容' },
+      attachmentNotes: ['文件说明'],
+    });
+    assert.ok(messages.at(-1).content.startsWith(promptText), 'quotes must never displace the user’s final instruction');
+    assert.match(messages.at(-1).content, /引用消息：\n> 关键引用内容/);
+  }
+}
+
+function testEmptyBackgroundSessionNeverBorrowsActiveHistory() {
+  const state = { activeSessionId: 'other', messages: [
+    { role: 'user', content: 'previous' }, { role: 'assistant', content: 'foreign data' }, { role: 'user', content: 'later' },
+  ] };
+  const messages = agentWorkflow.buildAgentMessages({ session: { id: 'target', messages: [] }, state, promptText: 'hello' });
+  assert.deepStrictEqual(messages, [{ role: 'user', content: 'hello' }]);
+}
+
+function testBuildAgentMessagesPreservesWholeHistoryWhenItFits() {
+  const history = Array.from({ length: 104 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'turn ' + i }));
+  history[1].content = 'x'.repeat(170000) + 'end of answer';
+  const messages = agentWorkflow.buildAgentMessages({ session: { messages: history }, replacementIndex: history.length,
+    promptText: 'hello', config: { context: { windowTokens: 262144, summarizeOmitted: true } } });
+  assert.deepStrictEqual(messages.slice(0, -1), history);
 }
 
 function testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory() {
@@ -588,7 +603,7 @@ function testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory
       content: '有三种方案：\n1. 停机迁移\n2. 增量同步并保留回滚记录\n3. 双写迁移',
     },
   ];
-  for (let index = 0; index < 100; index += 1) {
+  for (let index = 0; index < contract.AGENT_MAX_MESSAGES; index += 1) {
     history.push({
       role: index % 2 === 0 ? 'user' : 'assistant',
       content: `历史填充 ${index}`,
@@ -601,7 +616,7 @@ function testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory
     session,
     promptText: current.content,
     currentUserMessageIndex: history.length,
-    config: {},
+    config: { context: { summarizeOmitted: true } },
   }, { isChatStatusText: formatting.isChatStatusText });
 
   assert.strictEqual(messages[0].role, 'system');
@@ -612,50 +627,28 @@ function testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory
   assert.match(currentMessage.content, /继续改之前说的第二种方案/);
   assert.match(currentMessage.content, /\[历史指代承接/);
   assert.match(currentMessage.content, /增量同步并保留回滚记录/);
-  assert.strictEqual(
-    messages.filter(message => message.role === 'user' || message.role === 'assistant').length,
-    97,
-    'the request must keep the 96 recent history messages plus the current user turn',
-  );
-  assert.ok(messages.some(message => message.content === '历史填充 99'));
-  assert.strictEqual(session.messages.length, 103, 'building outbound context must not mutate session history');
+  assert.ok(messages.length <= contract.AGENT_MAX_MESSAGES);
+  assert.strictEqual(messages[1].role, 'user');
+  assert.ok(messages.some(message => message.content === '历史填充 ' + (contract.AGENT_MAX_MESSAGES - 1)));
+  assert.strictEqual(session.messages.length, contract.AGENT_MAX_MESSAGES + 3);
 }
 
-function testLongAgentHistorySummaryCoversMessagesThatServerMayTrim() {
+function testAgentSummarizesOnlyOmittedHistoryWhenEnabled() {
   const history = [
-    { role: 'user', content: '先给我几个支付方案' },
-    { role: 'assistant', content: '方案一：轮询查询\n方案二：异步通知' },
+    { role: 'user', content: '必须保留本地降级路径' }, { role: 'assistant', content: 'x'.repeat(24000) },
+    { role: 'user', content: '新问题' }, { role: 'assistant', content: '新回答' },
   ];
-  for (let index = 2; index < 102; index += 1) {
-    const content = index === 20
-      ? '阶段约束：必须保留本地降级路径'
-      : `历史填充 ${index}`;
-    history.push({
-      role: index % 2 === 0 ? 'user' : 'assistant',
-      content,
-    });
+  for (const summarizeOmitted of [true, false]) {
+    const messages = agentWorkflow.buildAgentMessages({ session: { messages: history }, replacementIndex: history.length,
+      promptText: '继续', config: { context: { windowTokens: 4096, summarizeOmitted } } });
+    const summary = messages.find(item => item.role === 'system');
+    assert.strictEqual(!!summary, summarizeOmitted);
+    if (summary) {
+      assert.match(summary.content, /必须保留本地降级路径/);
+      assert.doesNotMatch(summary.content, /新回答/);
+    }
+    assert.deepStrictEqual(messages.slice(-3, -1), history.slice(-2));
   }
-  const current = { role: 'user', content: '继续现在的话题' };
-  const session = { messages: [...history, current] };
-
-  const messages = agentWorkflow.buildAgentMessages({
-    session,
-    promptText: current.content,
-    currentUserMessageIndex: history.length,
-    config: {},
-  }, { isChatStatusText: formatting.isChatStatusText });
-
-  const summary = messages.find(message => message.role === 'system');
-  assert.ok(summary, 'long histories must include a structured summary');
-  assert.match(summary.content, /阶段约束：必须保留本地降级路径/,
-    'messages inside the raw window that a smaller server budget may trim must already be summarized');
-  assert.ok(messages.some(message => message.content === '阶段约束：必须保留本地降级路径'),
-    'the raw recent window must remain unchanged');
-  assert.strictEqual(
-    messages.filter(message => message.role === 'user' || message.role === 'assistant').length,
-    97,
-    'the request must still keep the 96 recent history messages plus the current user turn',
-  );
 }
 
 async function testBuildAgentRequestKeepsTrimmedHistoryResourceAnchor() {
@@ -695,6 +688,7 @@ async function testBuildAgentRequestKeepsTrimmedHistoryResourceAnchor() {
         apiKey: 'test-api-key',
         chatModel: 'gpt-5',
         imageModel: 'gpt-image-1',
+        context: { windowTokens: 8192 },
       }),
       restoreImageAttachmentsFromContext: async () => [{
         name: 'trim.png',
@@ -797,7 +791,7 @@ function testBuildAgentMessagesRecallRespectsReplacementCutoff() {
     session: { messages: sessionMessages },
     promptText: '继续改之前说的第二种方案',
     replacementIndex,
-    config: {},
+    config: { context: { windowTokens: 256, summarizeOmitted: true } },
   }, { isChatStatusText: formatting.isChatStatusText });
 
   assert.match(messages[0].content, /\[较早历史结构化摘要\]/);
@@ -4771,7 +4765,37 @@ async function testAgentFinalizationKeepsStreamedReasoningWhenTerminalSnapshotOm
   dom.window.close();
 }
 
+async function testResumeBindsEqualNameFilesByIdentityEvenAfterReordering() {
+  const items = ['Alpha', 'Bravo', 'Delta'].map(id => ({ id, name: 'report.txt', type: 'text/plain',
+    size: 5, text: id, src: 'indexeddb://' + id }));
+  const user = { role: 'user', messageIndex: '0', content: 'compare', attachmentContext: JSON.stringify({ attachments: items }) };
+  const liveItem = { id: 'display', role: 'assistant', pending: '1', responseIndex: '1' };
+  const session = { id: 'files', messages: [user], display: [liveItem] };
+  const { deps, calls, state } = makeFixture({ session, liveItem });
+  const prepared = await agentWorkflow.createAgentWorkflow(deps).buildAgentRequest({
+    sessionId: session.id, promptText: 'compare', currentUserMessageIndex: 0, attachments: items,
+  });
+  const snapshot = { id: 'agentjob-equalfiles', kind: 'agent', handoffAccepted: true, displayItemId: 'display',
+    prompt: 'compare', responseIndex: 1, currentUserMessageIndex: 0, resourceHints: prepared.resourceHints };
+  calls.persistedStorage.set(session.id, snapshot);
+  state.activeRuns.clear();
+  user.attachmentContext = JSON.stringify({ attachments: [items[1], items[2], items[0]] });
+  const resourceIds = prepared.request.resources.map(item => item.id);
+  let received;
+  const delivered = new Promise(resolve => { received = resolve; });
+  deps.getAgentJob = async () => ({ id: snapshot.id, status: 'running', resourceRequest: { id: 'req', resourceIds } });
+  deps.submitAgentResources = async ({ resources }) => { received(resources); };
+  deps.waitJobEvent = async ({ onUpdate }) => {
+    await delivered;
+    onUpdate({ status: 'done', id: snapshot.id, data: { choices: [{ message: { content: 'ok' } }] } });
+  };
+  await agentWorkflow.createAgentWorkflow(deps).resumeAgentJob(session.id);
+  assert.deepStrictEqual((await delivered).map(item => item.text), ['Alpha', 'Bravo', 'Delta']);
+  assert.deepStrictEqual(prepared.resourceHints.map(hint => hint.itemIndex), [0, 1, 2]);
+}
+
 module.exports = [
+  testResumeBindsEqualNameFilesByIdentityEvenAfterReordering,
   testConcurrentAgentSessionsKeepLiveOutputIsolated,
   testAgentKeepsTheFirstDisplayedImageWhenLaterWorkFails,
   testAgentWaitingTraceMeasuresStepDurations,
@@ -4784,8 +4808,10 @@ module.exports = [
   testBuildAgentRequestNormalizesBearerClientTokens,
   testBuildAgentMessagesTruncatesReplacementHistory,
   testBuildAgentMessagesPreservesQuotePriorityWithinCurrentMessageBudget,
+  testEmptyBackgroundSessionNeverBorrowsActiveHistory,
+  testBuildAgentMessagesPreservesWholeHistoryWhenItFits,
   testBuildAgentMessagesRecallsOmittedSecondPlanAndSummarizesOlderHistory,
-  testLongAgentHistorySummaryCoversMessagesThatServerMayTrim,
+  testAgentSummarizesOnlyOmittedHistoryWhenEnabled,
   testBuildAgentRequestKeepsTrimmedHistoryResourceAnchor,
   testBuildAgentMessagesSkipsRecentReferenceAndManualQuoteAutoRecall,
   testBuildAgentMessagesRecallRespectsReplacementCutoff,

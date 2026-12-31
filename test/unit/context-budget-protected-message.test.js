@@ -146,7 +146,73 @@ function testContextBudgetTrimsNewestToolOutputToFit() {
   assert.ok(result.finalEstimatedTokens <= budget);
 }
 
+function testContextBudgetKeepsOptionalSummaryOutOfRecentTurns() {
+  const block = '<history_summary>\n' + '旧背景'.repeat(400) + '\n</history_summary>';
+  const system = { role: 'system', content: 'CORE_RULES\n\n' + block };
+  const recent = [
+    { role: 'user', content: 'recent question' },
+    { role: 'assistant', content: 'recent answer' },
+    { role: 'user', content: 'current question' },
+  ];
+  const baseCost = contextBudget.estimateMessagesTokens([{ role: 'system', content: 'CORE_RULES' }, ...recent]);
+  const tight = contextBudget.applyContextBudget([system, ...recent], {
+    inputBudgetTokens: baseCost + 8,
+    optionalSystemBlocks: [block],
+    summarizeOmitted: false,
+  });
+  const tightJson = JSON.stringify(tight.messages);
+  assert.ok(tightJson.includes('CORE_RULES'));
+  assert.ok(!tightJson.includes('旧背景旧背景'), 'an optional summary must not displace recent complete turns');
+  assert.deepStrictEqual(tight.messages.slice(-3), recent);
+
+  const roomy = contextBudget.applyContextBudget([system, ...recent], {
+    inputBudgetTokens: contextBudget.estimateMessagesTokens([system, ...recent]) + 8,
+    optionalSystemBlocks: [block],
+    summarizeOmitted: false,
+  });
+  assert.ok(JSON.stringify(roomy.messages).includes('旧背景旧背景'), 'a summary that fits must be restored');
+}
+
+function testContextBudgetHonorsMessageLimitWithoutBackfillingOlderTurns() {
+  const messages = [
+    { role: 'system', content: 'system' },
+    { role: 'user', content: 'old question' },
+    { role: 'assistant', content: 'old answer' },
+    { role: 'user', content: 'recent question' },
+    { role: 'assistant', content: 'recent answer' },
+    { role: 'user', content: 'current question' },
+  ];
+  const result = contextBudget.applyContextBudget(messages, { inputBudgetTokens: 10000, maxMessages: 4 });
+  const contents = result.messages.map(message => message.content);
+  assert.deepStrictEqual(contents, ['system', 'recent question', 'recent answer', 'current question']);
+  assert.strictEqual(result.requiredOverflow, false);
+}
+
+function testContextBudgetSharesRequiredParallelToolOutputBudget() {
+  const system = { role: 'system', content: 'system' };
+  const current = { role: 'user', content: 'CURRENT_REQUEST' };
+  const callA = { type: 'function_call', call_id: 'a', name: 'read', arguments: '{}' };
+  const callB = { type: 'function_call', call_id: 'b', name: 'read', arguments: '{}' };
+  const outputA = { type: 'function_call_output', call_id: 'a', output: 'A_RESULT ' + 'x'.repeat(20000) };
+  const outputB = { type: 'function_call_output', call_id: 'b', output: 'B_RESULT' };
+  const fixed = contextBudget.estimateMessagesTokens([system, current, callA, callB]);
+  const budget = fixed + 320;
+  const result = contextBudget.applyContextBudget(
+    [system, current, callA, callB, outputA, outputB],
+    { inputBudgetTokens: budget, requiredToolGroups: [[2, 3, 4, 5]], summarizeOmitted: false },
+  );
+  assert.strictEqual(result.requiredOverflow, false);
+  assert.deepStrictEqual(result.messages.filter(item => item.call_id).map(item => item.call_id), ['a', 'b', 'a', 'b']);
+  const keptA = result.messages.find(item => item.type === 'function_call_output' && item.call_id === 'a');
+  const keptB = result.messages.find(item => item.type === 'function_call_output' && item.call_id === 'b');
+  assert.match(keptA.output, /^A_RESULT .*已截断/s);
+  assert.strictEqual(keptB.output, 'B_RESULT');
+  assert.ok(result.finalEstimatedTokens <= budget);
+}
 module.exports = [
+  testContextBudgetKeepsOptionalSummaryOutOfRecentTurns,
+  testContextBudgetHonorsMessageLimitWithoutBackfillingOlderTurns,
+  testContextBudgetSharesRequiredParallelToolOutputBudget,
   testContextBudgetPreservesSelectedRouteMessage,
   testContextBudgetKeepsProtectedHistoryInChronologicalOrder,
   testContextBudgetNeverBackfillsOlderHistoryAfterNewerOverflow,

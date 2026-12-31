@@ -443,6 +443,7 @@ async function runAgentJob(job, {
   agentMaxToolCalls,
   agentMaxToolActions,
   contextWindowTokens,
+  summarizeOmitted = false,
   imageDeliveryTimeoutMs = DEFAULT_IMAGE_DELIVERY_TIMEOUT_MS,
   resourceDeliveryTimeoutMs,
   requestTrace = null,
@@ -515,6 +516,7 @@ async function runAgentJob(job, {
         extraHeaders: job.extraHeaders,
         upstreamTimeoutMs,
         contextWindowTokens,
+        summarizeOmitted,
         errorLog,
       });
       const runtime = createRuntime({
@@ -706,6 +708,7 @@ function createAgentJobHandlers({
   agentMaxToolCalls,
   agentMaxToolActions,
   contextWindowTokens,
+  summarizeOmitted = false,
   imageDeliveryTimeoutMs,
   resourceDeliveryTimeoutMs = undefined,
   requestTrace = null,
@@ -805,7 +808,7 @@ function createAgentJobHandlers({
       if (!outcome.created) return sendJson(res, 200, publicJob(job), JOB_RESPONSE_HEADERS);
       withLimiter(
         agentLimiter,
-        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, agentMaxToolCalls, agentMaxToolActions, contextWindowTokens, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, requestTrace, errorLog, notifyJob, providerCapabilities, webSearchCapability, imageCapability }),
+        () => runJobImpl(job, { pluginService, upstreamTimeoutMs, agentRunTimeoutMs, agentMaxToolCalls, agentMaxToolActions, contextWindowTokens, summarizeOmitted, imageDeliveryTimeoutMs, resourceDeliveryTimeoutMs, requestTrace, errorLog, notifyJob, providerCapabilities, webSearchCapability, imageCapability }),
         { signal: jobCancellationSignal(job) },
       ).catch(error => {
         if (preserveJobCancellation(job)) {

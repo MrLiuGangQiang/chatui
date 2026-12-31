@@ -33,7 +33,7 @@
     );
     if (!content && !hasImageContext) return null;
     const quote = { role: normalizeQuoteRole(context.role, 'user'), content: content || '[图片消息]' };
-    ['sessionId', 'displayItemId', 'messageIndex', 'responseIndex', 'imageContext', 'attachmentContext'].forEach(key => {
+    ['sessionId', 'displayItemId', 'messageId', 'turnId', 'replyToMessageId', 'messageIndex', 'responseIndex', 'imageContext', 'attachmentContext'].forEach(key => {
       const altKey = key === 'imageContext' ? 'image_context' : key === 'attachmentContext' ? 'attachment_context' : key;
       const raw = context[key] ?? context[altKey];
       if (raw !== undefined && raw !== null && raw !== '') quote[key] = typeof raw === 'string' ? raw : JSON.stringify(raw);

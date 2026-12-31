@@ -153,7 +153,7 @@ async function testUnreadableBinaryAttachmentFailsClosedWithoutReplacingCurrentR
   assert.ok(currentText.includes('不能用历史助手回复或历史附件替代'));
 }
 
-async function testAgentFileEvidenceReportsPerFileTruncationAndBudgetOmission() {
+async function testAgentFileEvidenceIncludesEverySelectedBodyWhenTheWindowFits() {
   const resources = [
     { id: 'file_budget_a', type: 'file', name: 'a.txt', mime: 'text/plain', source: 'current', data: dataUrl('A'.repeat(60001), 'text/plain') },
     { id: 'file_budget_b', type: 'file', name: 'b.txt', mime: 'text/plain', source: 'current', data: dataUrl('B'.repeat(60001), 'text/plain') },
@@ -161,17 +161,12 @@ async function testAgentFileEvidenceReportsPerFileTruncationAndBudgetOmission() 
   ];
   const request = makeRequest(resources);
   const prepared = await prepareAgentRequestForModel(request);
-  assert.strictEqual(prepared.resources[0].textMeta.totalChars, 60001);
-  assert.strictEqual(prepared.resources[0].textMeta.keptChars, 60000);
-  assert.strictEqual(prepared.resources[0].textMeta.truncated, true);
-
   const currentText = currentUserText(buildAgentInput(prepared));
-  assert.ok(currentText.includes('file_budget_a'));
-  assert.ok(currentText.includes('file_budget_b'));
-  assert.ok(currentText.includes('file_budget_c'), 'a budget-omitted file must still be identifiable in the current turn');
-  assert.ok(currentText.includes('文件正文未纳入本轮上下文'), 'budget omission must be explicit');
-  assert.ok(!currentText.includes('C'.repeat(100)), 'the third file body must not be silently injected after the evidence budget is exhausted');
-  assert.ok((currentText.match(/文件内容已截断/g) || []).length >= 2, 'each truncated file must carry its own truncation marker');
+  for (const [i, letter] of ['A', 'B', 'C'].entries()) {
+    assert.strictEqual(prepared.resources[i].textMeta.keptChars, 60001);
+    assert.ok(currentText.includes(letter.repeat(60001)));
+  }
+  assert.doesNotMatch(currentText, /文件内容已截断|文件正文未纳入/);
 }
 
 async function testUnreadableConvertibleFileIsExplicitlyMarked() {
@@ -198,6 +193,6 @@ module.exports = [
   testAgentCsvAttachmentWithGenericMimeIsDecodedIntoInlineText,
   testRunAgentJobDecodesTextFileBeforeKernelStarts,
   testUnreadableBinaryAttachmentFailsClosedWithoutReplacingCurrentRequestWithHistory,
-  testAgentFileEvidenceReportsPerFileTruncationAndBudgetOmission,
+  testAgentFileEvidenceIncludesEverySelectedBodyWhenTheWindowFits,
   testUnreadableConvertibleFileIsExplicitlyMarked,
 ];

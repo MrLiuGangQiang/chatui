@@ -194,11 +194,12 @@
     }
 
     async function regenerateAssistantMessage(e){
-      if(!(await runtimeGuard()))return;
       const activeSessionId=state.activeSessionId;
+      if(!(await runtimeGuard()) || state.activeSessionId !== activeSessionId)return;
       if(isSessionBusy(activeSessionId)){
         const phase=state.taskStates?.get?.(activeSessionId)?.phase||"";
         if(phase==="stopping")await waitForStoppingTask(activeSessionId);
+        if (state.activeSessionId !== activeSessionId) return;
         if(isSessionBusy(activeSessionId)){
           toast?.("当前任务仍在运行，请先停止并等待状态结束后再重新生成");
           return
@@ -230,9 +231,11 @@
           if(typeof restoreUserAttachmentsFromContext!=="function")throw new Error("attachment restore service unavailable");
           const restoredAttachments=await restoreUserAttachmentsFromContext(originalAttachmentContext);
           if(!Array.isArray(restoredAttachments)||restoredAttachments.length<expectedAttachmentCount)throw new Error("original attachments were not fully restored");
+          if (state.activeSessionId !== activeSessionId || state.editingNode !== t) return;
           state.attachments=restoredAttachments
         }else state.attachments=[]
       }catch(err){
+        if (state.activeSessionId !== activeSessionId || state.editingNode !== t) return;
         console.warn("restore regeneration attachments failed",err);
         attachmentRestoreError=err;
         state.attachments=[]

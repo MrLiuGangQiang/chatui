@@ -423,9 +423,10 @@
       });
     }
 
+    // Keep unsent quotes out of persisted history and tied to one session's lifetime.
+    const quoteDrafts = new WeakMap();
     function getQuotedMessage() {
-      const quote = deps.state?.quotedMessage || null;
-      return quote?.content ? quote : null;
+      return quoteDrafts.get(activeSession()) || null;
     }
 
     function renderComposerQuote() {
@@ -450,7 +451,7 @@
       close.title = '取消引用';
       close.setAttribute('aria-label', '取消引用');
       close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
-      close.addEventListener('click', clearQuotedMessage);
+      close.addEventListener('click', () => clearQuotedMessage());
       bar.replaceChildren?.(label, text, close);
       if (!bar.replaceChildren) {
         bar.innerHTML = '';
@@ -459,9 +460,11 @@
       bar.hidden = false;
     }
 
-    function clearQuotedMessage() {
-      deps.state.quotedMessage = null;
-      renderComposerQuote();
+    function clearQuotedMessage(sessionId = deps.state.activeSessionId, expected = null) {
+      const session = deps.state.sessions?.find(item => item.id === sessionId);
+      if (!session || (expected && quoteDrafts.get(session) !== expected)) return;
+      quoteDrafts.delete(session);
+      if (session === activeSession()) renderComposerQuote();
     }
 
     function activeSession() {
@@ -550,6 +553,11 @@
       const quoteIdentity = String(displayItemId || canonicalId || indexedIdentity || '');
       if (displayItemId) quote.displayItemId = String(displayItemId);
       if (quoteIdentity) quote.id = quoteIdentity;
+      if (canonicalId) quote.messageId = canonicalId;
+      for (const key of ['turnId', 'replyToMessageId']) {
+        const value = canonical?.[key] || displayItem?.[key] || node.dataset[key];
+        if (value) quote[key] = String(value);
+      }
       if (messageIndex !== '') quote.messageIndex = String(messageIndex);
       if (responseIndex !== '') quote.responseIndex = String(responseIndex);
       if (imageContext) quote.imageContext = imageContext;
@@ -559,8 +567,9 @@
 
     function selectQuotedMessage(node) {
       const quote = resolveQuoteContextForNode(node);
-      if (!quote) return;
-      deps.state.quotedMessage = quote;
+      const session = activeSession();
+      if (!quote || !session) return;
+      quoteDrafts.set(session, quote);
       renderComposerQuote();
       deps.$?.('prompt')?.focus?.();
     }
@@ -1273,7 +1282,7 @@
       }
     }
 
-    return Object.freeze({ updateMessage, updateMessageContentLight, addMessage: addMessageProgressive, reconcileMessageActions, ensureMessageActions, getQuotedMessage, clearQuotedMessage, selectQuotedMessage, resolveQuoteContextForNode, readQuoteContext, quoteContextJson, renderSentQuotePreview, withSentQuotePreview, jumpToQuotedMessage });
+    return Object.freeze({ updateMessage, updateMessageContentLight, addMessage: addMessageProgressive, reconcileMessageActions, ensureMessageActions, getQuotedMessage, clearQuotedMessage, renderComposerQuote, selectQuotedMessage, resolveQuoteContextForNode, readQuoteContext, quoteContextJson, renderSentQuotePreview, withSentQuotePreview, jumpToQuotedMessage });
   }
 
   const api = Object.freeze({ createMessageWorkflow, reconcileCompletedMessageUi });

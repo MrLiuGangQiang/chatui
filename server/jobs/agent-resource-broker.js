@@ -1,10 +1,7 @@
 'use strict';
 
 const contract = require('../../shared/agent-contract');
-const {
-  MAX_TEXT_FILE_CHARS,
-  prepareAgentResourceForModel,
-} = require('../services/agent/document-text.service');
+const { prepareAgentResourceForModel } = require('../services/agent/document-text.service');
 
 const DEFAULT_RESOURCE_DELIVERY_TIMEOUT_MS = Math.max(
   1000,
@@ -122,18 +119,7 @@ async function prepareDeliveredResource(resource, delivery) {
   if (prepared.type === 'file' && prepared.data) {
     prepared = await prepareAgentResourceForModel(prepared);
   }
-  if (prepared.type === 'file' && typeof prepared.text === 'string' && prepared.text.length > MAX_TEXT_FILE_CHARS) {
-    const totalChars = prepared.text.length;
-    prepared = {
-      ...prepared,
-      text: prepared.text.slice(0, MAX_TEXT_FILE_CHARS),
-      textMeta: {
-        totalChars,
-        keptChars: MAX_TEXT_FILE_CHARS,
-        truncated: true,
-      },
-    };
-  }
+
   return prepared;
 }
 

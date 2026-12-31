@@ -1,6 +1,6 @@
 const http = require('http');
 const Redis = require('ioredis');
-const { APP_VERSION, BUILD_IDENTITY, ROOT, ROOT_WITH_SEP, ANNOUNCEMENTS_DIR, MODEL_RECOMMENDATION_FILE, PLUGINS_FILE, AUTH_DB_FILE, PLUGIN_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, AGENT_RUN_TIMEOUT_MS, AGENT_MAX_TOOL_CALLS, AGENT_MAX_TOOL_ACTIONS, CONTEXT_WINDOW_TOKENS, PROVIDER_CAPABILITIES, ALLOWED_PROXY_METHODS, ALLOWED_PROXY_PATHS, REDIS_URL, readPublicConfig } = require('./config');
+const { APP_VERSION, BUILD_IDENTITY, ROOT, ROOT_WITH_SEP, ANNOUNCEMENTS_DIR, MODEL_RECOMMENDATION_FILE, PLUGINS_FILE, AUTH_DB_FILE, PLUGIN_TIMEOUT_MS, UPSTREAM_TIMEOUT_MS, AGENT_RUN_TIMEOUT_MS, AGENT_MAX_TOOL_CALLS, AGENT_MAX_TOOL_ACTIONS, CONTEXT_WINDOW_TOKENS, CONTEXT_SUMMARIZE_OMITTED, PROVIDER_CAPABILITIES, ALLOWED_PROXY_METHODS, ALLOWED_PROXY_PATHS, REDIS_URL, readPublicConfig } = require('./config');
 const { createJobStores, startJobSweeper } = require('./jobs/store');
 const { serveStatic } = require('./http/static');
 const { send, sendJson, sendMethodNotAllowed } = require('./http/response');
@@ -149,6 +149,7 @@ function createApp({ principalSecretFile = '' } = {}) {
     agentMaxToolCalls: AGENT_MAX_TOOL_CALLS,
     agentMaxToolActions: AGENT_MAX_TOOL_ACTIONS,
     contextWindowTokens: CONTEXT_WINDOW_TOKENS,
+    summarizeOmitted: CONTEXT_SUMMARIZE_OMITTED,
     requestTrace,
     errorLog,
     idempotencyTable,

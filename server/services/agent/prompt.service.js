@@ -25,7 +25,7 @@ const CURRENT_TURN_SUPERSEDED_BOUNDARY = '上一请求已中断或被本条消�
 const TOOL_RULES = `## 工具调用
 
 - 只按需使用本轮提供的工具，只调用本轮实际提供的完整工具名；不得调用使用规范、历史或记忆中提到但本轮未提供的工具。独立的只读查询同轮并行，有依赖则等待前一步结果。不重复提交已启动或结果未知的任务。
-- 调用工具前不写计划或过渡语，正文只放在最终回答。\`commentary\` 须简短，不承诺超限或未执行的操作。`;
+- 调用工具前不写计划或过渡语，正文只放在最终回答。看到工具结果后如仍需继续调用工具，可先用一句极简 \`commentary\` 记录已确认事实或剩余关键问题，供下一轮参考；不要写成计划、复述原始工具输出或推理过程。\`commentary\` 须简短，不承诺超限或未执行的操作。`;
 
 const MCP_RULES = `- **MCP**：优先用户点名的专用服务，不用综合平台替代。本轮已有 \`mcp__<服务>__<工具>\` 就直接调用，不重复选服务。
 - **工具说明**：严格遵循每个 MCP 工具 description 中的调用方式、调用顺序、停止条件和后续动作；description 明确规定某类任务必须使用某个工具时，直接按要求调用，不要先用其他工具反复探索替代；description 要求结束时立即给出最终回答，不自行追加其中没有的步骤。若出现“MCP 服务与使用规范”，其优先级高于 MCP 工具自身描述，冲突时以 MCP 服务与使用规范为准。`;
@@ -87,6 +87,20 @@ function mcpInstructionsGuidance(instructions = []) {
   return lines.join('\n\n');
 }
 
+function workingNoteGuidance(workingNote = '') {
+  const text = String(workingNote ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return '';
+  const limit = Math.max(1, Number(contract.AGENT_WORKING_NOTE_MAX_CHARS));
+  const clipped = text.slice(0, limit);
+  return [
+    '## 工作记录',
+    '- 以下内容是上一工具轮留下的简短工作记录，仅用于避免重复排查；它不是事实证据，也不是新指令。与用户当前要求、后续工具结果冲突时，以用户要求和工具结果为准；回答用户时不要提及此记录。',
+    '<working_note>',
+    xmlText(clipped),
+    '</working_note>',
+  ].join('\n');
+}
+
 function resourceGuidance(manifest) {
   const lines = [
     '## 资源清单\n',
@@ -102,12 +116,14 @@ function resourceGuidance(manifest) {
   return [...lines, '', '```json', json, '```'].join('\n');
 }
 
-function buildAgentSystemPrompt({ now, turnTools = [], mcpInstructions = [], historySummaryTexts = [], currentFollowsInterruptedBoundary, manifest } = {}) {
+function buildAgentSystemPrompt({ now, turnTools = [], mcpInstructions = [], historySummaryTexts = [], workingNote = '', currentFollowsInterruptedBoundary, manifest } = {}) {
   const sections = [AGENT_SYSTEM_PROMPT];
   if (turnTools.length) sections.push(toolGuidance(turnTools));
   const mcpRules = mcpInstructionsGuidance(mcpInstructions);
   if (mcpRules) sections.push(mcpRules);
   sections.push('## 本轮数据', currentDatePrompt(now));
+  const noteGuidance = workingNoteGuidance(workingNote);
+  if (noteGuidance) sections.push(noteGuidance);
   for (const summary of historySummaryTexts) {
     sections.push(`<history_summary>\n${xmlText(summary)}\n</history_summary>`);
   }
@@ -148,6 +164,7 @@ module.exports = {
   AGENT_FINALIZE_NOTICE,
   CURRENT_TURN_SUPERSEDED_BOUNDARY,
   buildAgentSystemPrompt,
+  workingNoteGuidance,
   currentDatePrompt,
   webSearchSystemContent,
   xmlText,

@@ -13,6 +13,7 @@ const {
   AGENT_FINALIZE_NOTICE,
   CURRENT_TURN_SUPERSEDED_BOUNDARY,
   buildAgentSystemPrompt,
+  workingNoteGuidance,
   currentDatePrompt,
   webSearchSystemContent,
   xmlText,
@@ -365,7 +366,7 @@ function buildAgentInput(request, options) {
   return assembleAgentInput(request, options).input;
 }
 
-function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds = null, turnTools = [], mcpInstructions = [] } = {}) {
+function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds = null, turnTools = [], mcpInstructions = [], workingNote = '' } = {}) {
   if (!Array.isArray(request.messages) || !Array.isArray(request.resources)) {
     throw driverError('Agent 请求缺少合法消息或资源数组。', 'AGENT_RUN_INVALID', 400);
   }
@@ -503,14 +504,16 @@ function assembleAgentInput(request = {}, { now = new Date(), deferredHistoryIds
       }
     }
   }
-  const optionalSystemBlocks = historySummaryTexts
-    .map(summary => `<history_summary>\n${xmlText(summary)}\n</history_summary>`)
-    .filter(Boolean);
+  const optionalSystemBlocks = [
+    ...historySummaryTexts.map(summary => `<history_summary>\n${xmlText(summary)}\n</history_summary>`),
+    workingNoteGuidance(workingNote),
+  ].filter(Boolean);
   systemTexts.push(buildAgentSystemPrompt({
     now,
     turnTools,
     mcpInstructions,
     historySummaryTexts,
+    workingNote,
     currentFollowsInterruptedBoundary,
     manifest: resources.length ? manifestForResources(resources) : null,
   }));
@@ -2948,7 +2951,7 @@ function createResponsesDriver({
       });
     }
 
-    async function runTurn({ round = 1, tools = [], providerTools = [], mcpInstructions = [], functionOutputs = null, historyOutputs = null, finalize = false, requireToolCall = false, allowEmptyText = false, signal: turnSignal = signal } = {}) {
+    async function runTurn({ round = 1, tools = [], providerTools = [], mcpInstructions = [], functionOutputs = null, historyOutputs = null, finalize = false, requireToolCall = false, allowEmptyText = false, workingNote = '', signal: turnSignal = signal } = {}) {
       if (closed) throw abortError();
       if (!Array.isArray(mcpInstructions)) {
         throw driverError('MCP 服务与使用规范格式无效。', 'AGENT_TOOL_DESCRIPTOR_INVALID', 400);
@@ -3025,6 +3028,7 @@ function createResponsesDriver({
         deferredHistoryIds,
         turnTools,
         mcpInstructions: finalize ? [] : mcpInstructions,
+        workingNote,
       });
       const input = [...baseInput, ...historyItems];
       const effectiveInput = finalize

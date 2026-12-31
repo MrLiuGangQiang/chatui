@@ -1989,6 +1989,137 @@ async function testAgentKernelStopsAfterConsecutiveZeroExecutionRounds() {
   assert.deepStrictEqual(finished.map(event => event.stalledRounds), [0, 1, 2, 3]);
 }
 
+async function testAgentKernelCarriesLatestBoundedWorkingNoteAcrossToolRounds() {
+  const observedNotes = [];
+  let turn = 0;
+  const longNote = '已确认：根因在初始化顺序；仍待核实：调用入口。' + '补充'.repeat(600);
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(async input => {
+      turn += 1;
+      observedNotes.push(input.workingNote);
+      if (turn === 1) {
+        input.onTextDelta('先查入口，再搜索。', { phase: 'commentary' });
+        return { text: '', functionCalls: [toolCall('lookup_1', 'lookup', { id: 1 })] };
+      }
+      if (turn === 2) {
+        assert.strictEqual(input.workingNote, '', 'first-round plans must not become working memory');
+        input.onTextDelta('已确认：入口在 A；仍待核实：调用链。', { phase: 'commentary' });
+        return { text: '', functionCalls: [toolCall('lookup_2', 'lookup', { id: 2 })] };
+      }
+      if (turn === 3) {
+        assert.strictEqual(input.workingNote, '已确认：入口在 A；仍待核实：调用链。');
+        input.onTextDelta(longNote, { phase: 'commentary' });
+        return { text: '', functionCalls: [toolCall('lookup_3', 'lookup', { id: 3 })] };
+      }
+      assert.ok(input.workingNote.length <= contract.AGENT_WORKING_NOTE_MAX_CHARS);
+      assert.ok(input.workingNote.startsWith('已确认：根因在初始化顺序'));
+      assert.ok(!input.workingNote.includes('入口在 A'), 'only the latest work note may be retained');
+      return { text: '完成', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      execute: ({ args }) => '结果 ' + args.id,
+    },
+  });
+
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.text, '完成');
+  assert.strictEqual(observedNotes.length, 4);
+  assert.strictEqual(observedNotes[0], '');
+  assert.strictEqual(observedNotes[1], '');
+}
+
+async function testAgentKernelStopsAfterRepeatedNoEvidenceReads() {
+  const outputsSeen = [];
+  const finished = [];
+  let turn = 0;
+  let executions = 0;
+  await assert.rejects(
+    () => runAgentKernel({
+      request: makeRequest(),
+      driver: fakeDriver(({ round, functionOutputs }) => {
+        turn = round;
+        if (Array.isArray(functionOutputs)) outputsSeen.push(...functionOutputs.map(item => item.output));
+        return {
+          text: '',
+          functionCalls: [toolCall('read_' + round, 'lookup', { query: 'query-' + round })],
+        };
+      }),
+      toolRuntime: {
+        listTools: () => [tool('lookup')],
+        async execute() {
+          executions += 1;
+          return 'same evidence';
+        },
+      },
+      onRoundFinished: event => finished.push(event),
+    }),
+    error => error?.code === 'AGENT_TOOL_NO_PROGRESS'
+      && error.message === contract.AGENT_ERROR_MESSAGES.noProgress,
+  );
+  assert.strictEqual(executions, MAX_STALLED_ROUNDS + 1);
+  assert.strictEqual(turn, MAX_STALLED_ROUNDS + 1);
+  assert.deepStrictEqual(finished.map(event => event.executed), [1, 1, 1, 1]);
+  assert.deepStrictEqual(finished.map(event => event.stalledRounds), [0, 1, 2, 3]);
+  assert.ok(outputsSeen.some(output => output.includes('本轮工具调用没有获得新证据')));
+}
+
+async function testAgentKernelWarnsBeforeToolBudgetAndStillFinalizes() {
+  const outputsSeen = [];
+  let finalizeTurns = 0;
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    limits: { maxToolActions: 8 },
+    driver: fakeDriver(({ round, functionOutputs, finalize, tools }) => {
+      if (Array.isArray(functionOutputs)) outputsSeen.push(...functionOutputs.map(item => item.output));
+      if (round <= 8) {
+        assert.strictEqual(finalize, false);
+        assert.ok(tools.some(item => item.name === 'lookup'));
+        return { text: '', functionCalls: [toolCall('lookup_' + round, 'lookup', { id: round })] };
+      }
+      finalizeTurns += 1;
+      assert.strictEqual(finalize, true);
+      assert.deepStrictEqual(tools, []);
+      return { text: '已基于已有证据收敛。', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup')],
+      execute: ({ args }) => 'result-' + args.id,
+    },
+  });
+
+  assert.strictEqual(finalizeTurns, 1);
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.toolCalls, 8);
+  assert.strictEqual(result.rounds, 9);
+  assert.strictEqual(result.text, '已基于已有证据收敛。');
+  const budgetNotices = outputsSeen.filter(output => output.includes('当前剩余工具调用'));
+  assert.strictEqual(budgetNotices.length, 1);
+  assert.match(budgetNotices[0], /当前剩余工具调用 2\/8 次/);
+}
+
+async function testAgentKernelResetsNoEvidenceWindowAfterStateChange() {
+  const result = await runAgentKernel({
+    request: makeRequest(),
+    driver: fakeDriver(({ round }) => {
+      if (round === 1) return { text: '', functionCalls: [toolCall('read_1', 'lookup', { q: 'first' })] };
+      if (round === 2) return { text: '', functionCalls: [toolCall('write_1', 'update', { id: 1 })] };
+      if (round === 3) return { text: '', functionCalls: [toolCall('read_2', 'lookup', { q: 'second' })] };
+      if (round === 4) return { text: '', functionCalls: [toolCall('read_3', 'lookup', { q: 'third' })] };
+      if (round === 5) return { text: '', functionCalls: [toolCall('read_4', 'lookup', { q: 'fourth' })] };
+      return { text: 'done', functionCalls: [] };
+    }),
+    toolRuntime: {
+      listTools: () => [tool('lookup'), tool('update', { risk: 'write' })],
+      execute: ({ name }) => name === 'lookup' ? 'same evidence' : 'updated',
+    },
+  });
+  assert.strictEqual(result.status, 'done');
+  assert.strictEqual(result.toolCalls, 5);
+  assert.strictEqual(result.rounds, 6);
+}
+
 async function testAgentKernelRejectsIncompleteToolDescriptorsAndOversizedDefinitions() {
   let driverCalled = false;
   await assert.rejects(
@@ -2944,6 +3075,10 @@ module.exports = [
   testAgentKernelEnforcesToolCallLimit,
   testAgentKernelReportsToolLimitWhenBudgetFinalizeCallsTool,
   testAgentKernelStopsAfterConsecutiveZeroExecutionRounds,
+  testAgentKernelCarriesLatestBoundedWorkingNoteAcrossToolRounds,
+  testAgentKernelStopsAfterRepeatedNoEvidenceReads,
+  testAgentKernelWarnsBeforeToolBudgetAndStillFinalizes,
+  testAgentKernelResetsNoEvidenceWindowAfterStateChange,
   testAgentKernelCompletesLongMcpWorkflowWithinBoundedBudget,
   testAgentKernelHonorsConfiguredToolCallLimits,
   testAgentKernelLoadsToolsDynamicallyAfterMcpServerSelection,

@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const contract = require('../../../shared/agent-contract');
 const { diagnosticField, redactDiagnosticText } = require('../../logging/diagnostics');
 
@@ -11,6 +12,7 @@ const MAX_WEB_SEARCH_CANDIDATES = Math.max(1, Object.keys(contract.AGENT_WEB_SEA
 const MAX_WEB_SEARCH_CALLS = Math.max(1, Math.floor(Number(contract.AGENT_WEB_SEARCH_MAX_CALLS) || 1));
 const MAX_TOOL_LIVE_TEXT = Math.max(1, Number(contract.AGENT_MAX_TRACE_STREAM_TEXT) || 64 * 1024);
 const MAX_TOOL_DIAGNOSTIC_CHARS = Math.max(1, Number(contract.AGENT_MAX_TRACE_DIAGNOSTIC) || 2048);
+const MAX_WORKING_NOTE_CHARS = Math.max(1, Number(contract.AGENT_WORKING_NOTE_MAX_CHARS));
 const { AGENT_READY_TOOL_NAME } = contract;
 
 function isPlainObject(value) {
@@ -72,6 +74,25 @@ function stableStringify(value) {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
   if (!value || typeof value !== 'object') return JSON.stringify(value);
   return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
+}
+
+function normalizeWorkingNote(value = '', maxChars = MAX_WORKING_NOTE_CHARS) {
+  const text = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+  if (!text) return '';
+  const limit = Math.max(1, Math.floor(Number(maxChars) || MAX_WORKING_NOTE_CHARS));
+  return text.length > limit ? text.slice(0, limit).trim() : text;
+}
+
+function readEvidenceFingerprint(toolName, output) {
+  return crypto.createHash('sha256')
+    .update(`${String(toolName || '')}\n${String(output ?? '').trim()}`, 'utf8')
+    .digest('hex');
 }
 
 function parseToolArguments(value) {
@@ -660,7 +681,10 @@ async function runAgentKernel({
   const seenCallIds = new Set();
   const nativeSteps = new Map();
   const toolResultHistory = [];
+  const seenReadEvidence = new Set();
   let pendingRoundOutputs = null;
+  let workingNote = '';
+  let budgetNoticeSent = false;
   const queueToolResult = (item, output) => {
     const { callId, name, imageGroup } = item;
     if (imageGroup) {
@@ -687,6 +711,38 @@ async function runAgentKernel({
       ...(entry.replayRequired ? { replayRequired: true } : {}),
     });
   };
+  const captureWorkingNote = value => {
+    const note = normalizeWorkingNote(value);
+    if (note) workingNote = note;
+  };
+  const noteToolOutcome = (item, outcome) => {
+    if (!outcome || outcome.kind === 'aborted' || outcome.kind === 'fatal') return false;
+    if (outcome.kind === 'failure') return true;
+    if (!item?.readOnly || item.freshRead || item.selector) {
+      if (item && !item.readOnly) seenReadEvidence.clear();
+      return true;
+    }
+    const fingerprint = readEvidenceFingerprint(item.name, outcome.output);
+    if (seenReadEvidence.has(fingerprint)) return false;
+    seenReadEvidence.add(fingerprint);
+    return true;
+  };
+  const appendRoundGuidance = guidance => {
+    const note = String(guidance || '').trim();
+    if (!note || !Array.isArray(pendingRoundOutputs) || !pendingRoundOutputs.length) return false;
+    const last = pendingRoundOutputs[pendingRoundOutputs.length - 1];
+    if (!last || typeof last.output !== 'string') return false;
+    const updated = appendToolGuidance(last.output, note);
+    if (updated === last.output) return false;
+    last.output = updated;
+    for (let index = toolResultHistory.length - 1; index >= 0; index -= 1) {
+      if (toolResultHistory[index].callId === last.callId) {
+        toolResultHistory[index].output = updated;
+        break;
+      }
+    }
+    return true;
+  };
   const usedStepIds = new Set();
   let trace = contract.createAgentTrace({ title: '正在处理你的请求' });
   let modelRounds = 0;
@@ -709,6 +765,7 @@ async function runAgentKernel({
   let webSearchOfferedThisRound = false;
   let processHistoryText = '';
   let roundCommentaryText = '';
+  let nativeToolActivityThisRound = false;
   const maxProcessText = contract.AGENT_MAX_TRACE_PROGRESS_TEXT;
   const clipProcessText = value => {
     const raw = String(value || '');
@@ -1194,6 +1251,7 @@ async function runAgentKernel({
     }
     if (step.status === status) return;
     step.status = status;
+    nativeToolActivityThisRound = true;
     const summary = status === 'completed' ? '联网搜索完成' : status === 'failed' ? '联网搜索失败' : '正在联网搜索';
     const nativeError = nativeTool?.error && typeof nativeTool.error === 'object'
       ? nativeTool.error
@@ -1303,6 +1361,7 @@ async function runAgentKernel({
     for (let round = 1; ; round += 1) {
       throwIfStopped();
       modelRounds = round;
+      nativeToolActivityThisRound = false;
       const actionsBeforeRound = toolCalls;
       // Never offer an action if there is no budget to execute it and return its result.
       if (!finalizeReason && toolCalls >= maxToolActions) finalizeReason = 'tool_action_limit';
@@ -1362,6 +1421,7 @@ async function runAgentKernel({
             mcpInstructions: roundTools.mcpInstructions,
             functionOutputs,
             historyOutputs,
+            workingNote,
             signal: effectiveSignal,
             finalize: finalizeOnly,
             allowEmptyText: artifacts.length > 0,
@@ -1488,6 +1548,14 @@ async function runAgentKernel({
       const batchTarget = imageOnlyBatchTarget(executableCalls);
       if (round === 1) imageOnlyTarget = batchTarget;
       if (nativeSteps.size || imageOnlyTarget !== batchTarget) imageOnlyTarget = 0;
+      if (modelRounds > 1) {
+        const commentary = String(roundCommentaryText || '').trim();
+        const responseText = String(result.text || '').trim();
+        const noteSource = [commentary, responseText && !commentary.includes(responseText) ? responseText : '']
+          .filter(Boolean)
+          .join('\n');
+        captureWorkingNote(noteSource);
+      }
       commitRoundCommentary(result);
       completeUnderstanding();
 
@@ -1496,6 +1564,7 @@ async function runAgentKernel({
       const readOnlyBatch = executableCalls.every(item => item.readOnly);
       if (!readOnlyBatch && executableCalls.length > maxToolActions - toolCalls) throw toolLimitError();
       if (executableCalls.length) hasToolActivity = true;
+      let roundMadeProgress = nativeToolActivityThisRound;
       let stopBatch = false;
       let skippedThisRound = hasUnavailableCalls ? result.functionCalls.length : 0;
       const parallelReadBatch = readOnlyBatch
@@ -1534,6 +1603,7 @@ async function runAgentKernel({
             }
             if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
             if (outcome.output !== undefined) queueToolResult(item, outcome.output);
+            if (noteToolOutcome(item, outcome)) roundMadeProgress = true;
           }
           if (fatal) throw createAgentKernelErrorFromTool(fatal.outcome.error, fatal.item.descriptor);
         }
@@ -1629,6 +1699,7 @@ async function runAgentKernel({
           }
           if (outcome.artifacts?.length) artifacts.push(...outcome.artifacts);
           if (outcome.output !== undefined) queueToolResult(item, outcome.output);
+          if (noteToolOutcome(item, outcome)) roundMadeProgress = true;
           if (outcome.kind === 'failure') prerequisiteFailed = true;
           if (imageOnlyTarget && (outcome.kind !== 'success' || outcome.artifacts?.length !== imageBatchCount(item.args))) {
             imageOnlyTarget = 0;
@@ -1638,7 +1709,9 @@ async function runAgentKernel({
       }
 
       const executedThisRound = toolCalls - actionsBeforeRound;
-      const nextStalledRounds = executedThisRound > 0 ? 0 : stalledRounds + 1;
+      const executedWithoutNewEvidence = executedThisRound > 0 && !roundMadeProgress;
+      const madeProgress = executedThisRound > 0 && !executedWithoutNewEvidence;
+      const nextStalledRounds = madeProgress ? 0 : stalledRounds + 1;
       try {
         onRoundFinished?.({
           round,
@@ -1655,7 +1728,23 @@ async function runAgentKernel({
         throwIfStopped();
         return finishReply(result, { imageOnly: true });
       }
-      if (executedThisRound > 0) {
+      if (nextStalledRounds < MAX_STALLED_ROUNDS) {
+        const guidance = [];
+        if (executedWithoutNewEvidence) {
+          guidance.push('本轮工具调用没有获得新证据。不要继续换关键词重复查询；请基于已有证据回答，或换用不同的能力/信息源，必要时直接说明缺少的条件。');
+        }
+        let budgetNoticeAdded = false;
+        const remainingToolCalls = Math.max(0, maxToolActions - toolCalls);
+        const noticeThreshold = maxToolActions >= 4 ? Math.max(2, Math.floor(maxToolActions * 0.2)) : 0;
+        if (!budgetNoticeSent && remainingToolCalls > 0 && remainingToolCalls <= noticeThreshold) {
+          guidance.push(`当前剩余工具调用 ${remainingToolCalls}/${maxToolActions} 次。请优先基于已有证据收敛；只有仍缺少关键证据时才继续调用工具，不要重复查询相同内容。`);
+          budgetNoticeAdded = true;
+        }
+        if (guidance.length && appendRoundGuidance(guidance.join('\n')) && budgetNoticeAdded) {
+          budgetNoticeSent = true;
+        }
+      }
+      if (madeProgress) {
         stalledRounds = 0;
       } else {
         stalledRounds = nextStalledRounds;

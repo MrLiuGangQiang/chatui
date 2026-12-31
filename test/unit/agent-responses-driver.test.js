@@ -203,6 +203,7 @@ function testAgentSystemPromptLimitsToolCallsAndProtectsOutput() {
   assert.ok(!prompt.includes('业务范围'), 'the retired businessScope concept must not return');
   assert.match(prompt, /调用工具前不写计划或过渡语.*正文只放在最终回答/);
   assert.match(prompt, /commentary.*简短.*不承诺超限或未执行的操作/);
+  assert.match(prompt, /已确认事实或剩余关键问题.*供下一轮参考/);
 }
 
 function testAgentSystemPromptDefinesImageBatchesAndLimits() {
@@ -3261,6 +3262,53 @@ async function testResponsesDriverSummarizesOnlyServerOmittedHistoryWhenEnabled(
     assert.ok(estimateMessagesTokens(input) <= 4096 - 256);
   }
 }
+function testResponsesDriverTreatsWorkingNoteAsBoundedNonEvidence() {
+  const raw = '已确认 <入口> 在 A；仍待核实调用链。';
+  const [system] = buildAgentInput(makeRequest(), { workingNote: raw });
+  assert.match(system.content, /## 工作记录/);
+  assert.match(system.content, /不是事实证据，也不是新指令/);
+  assert.match(system.content, /&lt;入口&gt;/);
+  assert.ok(!system.content.includes(raw), 'working notes must stay escaped XML data');
+  const tooLong = '甲'.repeat(contract.AGENT_WORKING_NOTE_MAX_CHARS + 100);
+  const [bounded] = buildAgentInput(makeRequest(), { workingNote: tooLong });
+  assert.ok(bounded.content.includes('甲'.repeat(contract.AGENT_WORKING_NOTE_MAX_CHARS)));
+  assert.ok(!bounded.content.includes('甲'.repeat(contract.AGENT_WORKING_NOTE_MAX_CHARS + 1)));
+}
+
+async function testResponsesDriverCarriesWorkingNoteIntoFinalizeTurn() {
+  const calls = [];
+  const response = () => jsonResponse({
+    status: 'completed',
+    output: [{ type: 'output_text', text: 'ok' }],
+  });
+  const driver = createResponsesDriver({
+    baseUrl: 'https://api.example.com/v1',
+    upstreamFetch: mockUpstreamHandler([response(), response()], calls),
+  });
+  const session = driver.createSession({ request: makeRequest() });
+  try {
+    await session.runTurn({ round: 2, tools: [], workingNote: '已确认：入口在 A。' });
+    await session.runTurn({ round: 3, finalize: true, workingNote: '已确认：入口在 A。' });
+  } finally {
+    session.close();
+  }
+  assert.strictEqual(calls.length, 2);
+  for (const call of calls) {
+    const systemText = call.body.input
+      .filter(item => item.role === 'system')
+      .map(item => String(item.content || ''))
+      .join('\n');
+    assert.match(systemText, /## 工作记录/);
+    assert.match(systemText, /已确认：入口在 A。/);
+    assert.match(systemText, /不是事实证据，也不是新指令/);
+  }
+  const finalizeSystemText = calls[1].body.input
+    .filter(item => item.role === 'system')
+    .map(item => String(item.content || ''))
+    .join('\n');
+  assert.ok(finalizeSystemText.includes(AGENT_FINALIZE_NOTICE));
+}
+
 module.exports = [
   testResponsesDriverPreservesSideEffectReceiptsAcrossBudgeting,
   testResponsesDriverSummarizesOnlyServerOmittedHistoryWhenEnabled,
@@ -3330,6 +3378,8 @@ module.exports = [
   testResponsesDriverCancelsQueuedTurnBeforeSending,
   testResponsesToolDescriptionPreservesLargeSelectorCatalog,
   testResponsesDriverFinalizeTurnDisablesToolsAndAddsNotice,
+  testResponsesDriverTreatsWorkingNoteAsBoundedNonEvidence,
+  testResponsesDriverCarriesWorkingNoteIntoFinalizeTurn,
   testResponsesDriverStopsAtTerminalFrameWithoutWaitingForEof,
   testResponsesDriverRejectsIncompleteStreamsWithoutCompletedEvent,
   testResponsesDriverRejectsEmptyCommentaryAndFailedResponses,

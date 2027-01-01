@@ -350,6 +350,40 @@ function testFollowUpCardsOnlyExpandWhenTextIsTruncated() {
   }
 }
 
+function testFollowUpTouchPressShowsScopedTips() {
+  const fixture = createControllerFixture();
+  try {
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    const card = fixture.container.querySelector('.follow-up-card');
+    const wrapper = card.parentElement;
+    const main = card.querySelector('.follow-up-card-main');
+    const edit = card.querySelector('.follow-up-card-arrow');
+    const dispatchPointer = (target, type, pointerType = 'touch') => {
+      const event = new fixture.window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'pointerType', { value: pointerType });
+      target.dispatchEvent(event);
+    };
+
+    dispatchPointer(main, 'pointerdown');
+    assert.ok(wrapper.classList.contains('is-touch-tip-send'));
+    assert.ok(!wrapper.classList.contains('is-touch-tip-edit'));
+    dispatchPointer(fixture.document, 'pointerup');
+    assert.ok(!wrapper.classList.contains('is-touch-tip-send'), 'releasing touch must clear the send tip');
+
+    dispatchPointer(edit, 'pointerdown');
+    assert.ok(wrapper.classList.contains('is-touch-tip-edit'));
+    assert.ok(!wrapper.classList.contains('is-touch-tip-send'));
+    dispatchPointer(fixture.document, 'pointercancel');
+    assert.ok(!wrapper.classList.contains('is-touch-tip-edit'), 'a cancelled touch must clear the edit tip');
+
+    dispatchPointer(main, 'pointerdown', 'mouse');
+    assert.ok(!wrapper.classList.contains('is-touch-tip-send'), 'desktop hover must not be replaced by touch state');
+  } finally {
+    fixture.dispose();
+  }
+}
+
 function testFollowUpCardWiringAndStylesAreBundled() {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'styles', 'composer.css'), 'utf8');
@@ -358,14 +392,14 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   const inputStackIndex = html.indexOf('<div class="input-stack">', composerStart);
   assert.ok(composerStart >= 0 && suggestionsIndex > composerStart && suggestionsIndex < inputStackIndex,
     'quick follow-up cards must sit directly above the composer input stack');
-  assert.ok(html.includes('styles/composer.css?v=1.17.14-follow-up-tips'));
+  assert.ok(html.includes('styles/composer.css?v=1.17.15-mobile-tips'));
   assert.ok(html.includes('shared/agent-contract.js?v=1.2.1-complete-follow-up-context'));
   assert.ok(html.includes('client/core/message-primitives.js?v=1.2.1-quote-turn-identity'),
     'the old rule-based message extractor must remain removed from the cache manifest');
   assert.ok(html.includes('client/services/agent-service.js?v=1.1.0-follow-up-suggestions'));
   assert.ok(html.includes('client/app/agent-workflow.js?v=1.4.0-async-follow-up'));
   assert.ok(html.includes('client/app/submit-workflow.js?v=1.5.17-direct-prompt-override'));
-  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.13-action-tips'));
+  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.14-touch-tips'));
 
   assert.ok(css.includes('.follow-up-suggestions{'));
   assert.ok(css.includes('.follow-up-suggestions[hidden]{display:none!important;}'));
@@ -376,7 +410,11 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('.follow-up-card-wrap:has(.follow-up-card-arrow:hover) .follow-up-card-tip-edit'));
   assert.ok(css.includes('bottom:calc(100% + 10px)!important;'));
   assert.ok(css.includes('transition-delay:.16s,.16s,0s!important;'));
-  assert.ok(css.includes('@media (hover:none),(pointer:coarse)'));
+  assert.ok(css.includes('.follow-up-card-wrap.is-touch-tip-send .follow-up-card-tip-send'));
+  assert.ok(css.includes('.follow-up-card-wrap.is-touch-tip-edit .follow-up-card-tip-edit'));
+  assert.ok(css.includes('padding:34px 0 0!important;'));
+  assert.ok(css.includes('bottom:calc(100% + 4px)!important;'));
+  assert.ok(!css.includes('.follow-up-card-tip{display:none!important;}'));
   assert.ok(css.includes('.composer .follow-up-card,'));
   assert.ok(css.includes('.composer .follow-up-card-main{'));
   assert.ok(css.includes('width:42px!important'));
@@ -433,5 +471,6 @@ module.exports = [
   testFollowUpCardEditButtonFillsPromptWithoutSubmitting,
   testFollowUpControllerProtectsDraftsAndBusyState,
   testFollowUpCardsOnlyExpandWhenTextIsTruncated,
+  testFollowUpTouchPressShowsScopedTips,
   testFollowUpCardWiringAndStylesAreBundled,
 ];

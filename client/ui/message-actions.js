@@ -367,6 +367,21 @@ function createFollowUpActionsController({
     return true;
   }
 
+  function handleTouchTipStart(event) {
+    if (event?.pointerType === 'mouse') return;
+    const target = event?.target?.closest?.('.follow-up-card-main, .follow-up-card-arrow');
+    if (!target || !container.contains?.(target)) return;
+    const wrapper = target.closest?.('.follow-up-card-wrap');
+    if (!wrapper) return;
+    wrapper.classList?.remove?.('is-touch-tip-send', 'is-touch-tip-edit');
+    wrapper.classList?.add?.(target.classList?.contains?.('follow-up-card-arrow') ? 'is-touch-tip-edit' : 'is-touch-tip-send');
+  }
+
+  function clearTouchTips() {
+    const wrappers = container.querySelectorAll?.('.is-touch-tip-send, .is-touch-tip-edit') || [];
+    for (const wrapper of wrappers) wrapper.classList?.remove?.('is-touch-tip-send', 'is-touch-tip-edit');
+  }
+
   const handleClick = event => {
     const card = event?.target?.closest?.('.follow-up-card');
     if (!card || !container.contains?.(card)) return;
@@ -383,6 +398,9 @@ function createFollowUpActionsController({
   const handleSubmit = () => hide();
 
   container.addEventListener?.('click', handleClick);
+  container.addEventListener?.('pointerdown', handleTouchTipStart);
+  documentRef.addEventListener?.('pointerup', clearTouchTips);
+  documentRef.addEventListener?.('pointercancel', clearTouchTips);
   prompt?.addEventListener?.('input', handleInput);
   composer?.addEventListener?.('submit', handleSubmit);
   if (typeof MutationObserverRef === 'function') {
@@ -415,6 +433,9 @@ function createFollowUpActionsController({
       if (frameId) cancelFrame?.(frameId);
       frameId = 0;
       container.removeEventListener?.('click', handleClick);
+      container.removeEventListener?.('pointerdown', handleTouchTipStart);
+      documentRef.removeEventListener?.('pointerup', clearTouchTips);
+      documentRef.removeEventListener?.('pointercancel', clearTouchTips);
       prompt?.removeEventListener?.('input', handleInput);
       composer?.removeEventListener?.('submit', handleSubmit);
       if (followUpControllers?.get?.(container) === controller) followUpControllers.delete(container);

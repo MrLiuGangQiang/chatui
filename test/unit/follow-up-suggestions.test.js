@@ -152,15 +152,19 @@ function testFollowUpControllerRendersOnlyLlmSuggestionsInOrder() {
       SUGGESTIONS.slice(0, 3),
       'cards must preserve the LLM relevance order and cap at three',
     );
-    assert.ok(cards.every(card => card.type === 'button'));
+    assert.ok(cards.every(card => card.querySelector('.follow-up-card-main')?.type === 'button'));
+    assert.ok(cards.every(card => card.querySelector('.follow-up-card-arrow')?.type === 'button'));
     assert.strictEqual(cards[0].querySelector('.follow-up-card-text').textContent, SUGGESTIONS[0]);
-    assert.ok(cards[0].querySelector('.follow-up-card-icon svg'));
-    assert.ok(cards[0].querySelector('.follow-up-card-arrow svg'));
+    assert.strictEqual(cards[0].querySelector('.follow-up-card-icon svg').getAttribute('data-icon'), 'lightbulb');
+    assert.ok(cards[0].querySelectorAll('.follow-up-card-icon svg path').length >= 3);
+    assert.strictEqual(cards[0].querySelector('.follow-up-card-arrow svg').getAttribute('data-icon'), 'input');
+    assert.ok(cards[0].querySelectorAll('.follow-up-card-arrow svg path').length >= 2);
     assert.ok(cards.every(card => !card.hasAttribute('title')),
       'cards must expand in place instead of relying on native title bubbles');
     assert.strictEqual(fixture.document.getElementById('followUpTooltip'), null,
       'quick cards must not mount a floating tooltip');
-    assert.strictEqual(cards[0].getAttribute('aria-label'), '发送：' + SUGGESTIONS[0]);
+    assert.strictEqual(cards[0].querySelector('.follow-up-card-main').getAttribute('aria-label'), '发送：' + SUGGESTIONS[0]);
+    assert.strictEqual(cards[0].querySelector('.follow-up-card-arrow').getAttribute('aria-label'), '填入输入框编辑：' + SUGGESTIONS[0]);
 
     setAssistantMessage(fixture, { text: '后续可以直接对我说「查一下任务 dive:u23-t848a69f12491 的结果」。' });
     fixture.controller.sync();
@@ -209,12 +213,36 @@ function testFollowUpCardClickReusesComposerSubmitFlow() {
     fixture.controller.sync();
     const card = fixture.container.querySelector('.follow-up-card');
     assert.ok(card);
-    card.querySelector('.follow-up-card-text').click();
+    card.querySelector('.follow-up-card-main').click();
 
     assert.strictEqual(fixture.prompt.value, SUGGESTIONS[0]);
     assert.deepStrictEqual(fixture.counts(), { inputEvents: 1, submitCalls: 1 });
     assert.strictEqual(fixture.container.hidden, true);
     assert.strictEqual(fixture.container.childElementCount, 0);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpCardEditButtonFillsPromptWithoutSubmitting() {
+  const fixture = createControllerFixture();
+  try {
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    const card = fixture.container.querySelector('.follow-up-card');
+    assert.ok(card);
+    const editButton = card.querySelector('.follow-up-card-arrow');
+    assert.ok(editButton);
+    editButton.click();
+
+    assert.strictEqual(fixture.prompt.value, SUGGESTIONS[0]);
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 1, submitCalls: 0 },
+      'the card action must fill the composer without sending the message');
+    assert.strictEqual(fixture.container.hidden, true);
+    assert.strictEqual(fixture.container.childElementCount, 0);
+    assert.strictEqual(fixture.document.activeElement, fixture.prompt);
+    assert.strictEqual(fixture.prompt.selectionStart, SUGGESTIONS[0].length);
+    assert.strictEqual(fixture.prompt.selectionEnd, SUGGESTIONS[0].length);
   } finally {
     fixture.dispose();
   }
@@ -314,18 +342,25 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   const inputStackIndex = html.indexOf('<div class="input-stack">', composerStart);
   assert.ok(composerStart >= 0 && suggestionsIndex > composerStart && suggestionsIndex < inputStackIndex,
     'quick follow-up cards must sit directly above the composer input stack');
-  assert.ok(html.includes('styles/composer.css?v=1.17.0-natural-easing'));
+  assert.ok(html.includes('styles/composer.css?v=1.17.13-cleanup'));
   assert.ok(html.includes('shared/agent-contract.js?v=1.2.1-complete-follow-up-context'));
   assert.ok(html.includes('client/core/message-primitives.js?v=1.2.1-quote-turn-identity'),
     'the old rule-based message extractor must remain removed from the cache manifest');
   assert.ok(html.includes('client/services/agent-service.js?v=1.1.0-follow-up-suggestions'));
   assert.ok(html.includes('client/app/agent-workflow.js?v=1.4.0-async-follow-up'));
-  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.0-fluid-height-scale'));
+  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.11-cleanup'));
 
   assert.ok(css.includes('.follow-up-suggestions{'));
   assert.ok(css.includes('.follow-up-suggestions[hidden]{display:none!important;}'));
   assert.ok(css.includes('.composer .follow-up-card,'));
-  assert.ok(css.includes('grid-template-columns:repeat(var(--follow-up-count,3),minmax(0,1fr))!important'));
+  assert.ok(css.includes('.composer .follow-up-card-main{'));
+  assert.ok(css.includes('width:42px!important'));
+  assert.ok(css.includes('align-self:stretch!important'));
+  assert.ok(css.includes('padding:8px 8px 8px 10px!important'));
+  assert.ok(css.includes('.composer .follow-up-card:focus-within'));
+  assert.ok(css.includes('grid-template-columns:repeat(3,minmax(0,1fr))!important'),
+    'one or two cards must keep the same column width as a three-card row');
+  assert.ok(!css.includes('--follow-up-count'));
   assert.ok(css.includes('width:100%!important'));
   assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,44px)!important'));
   assert.ok(css.includes('height:var(--follow-up-card-expanded-height,var(--follow-up-card-collapsed-height,44px))!important'));
@@ -333,11 +368,15 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,40px)!important'));
   assert.ok(css.includes('border-radius:12px!important'));
   assert.ok(css.includes('.follow-up-card-icon{'));
+  assert.ok(css.includes('cursor:copy!important'));
+  assert.ok(!css.includes('data:image/svg+xml;base64,'));
   assert.ok(css.includes('text-overflow:ellipsis!important'));
+  assert.ok(css.includes('line-height:22px!important'));
+  assert.ok(css.includes('align-self:stretch!important;height:auto!important;min-width:0!important;'));
   assert.ok(css.includes('backdrop-filter:none!important'));
   assert.ok(css.includes('pointer-events:auto!important'));
   assert.ok(css.includes('overflow-x:auto!important'));
-  assert.ok(css.includes('.follow-up-card:hover .follow-up-card-arrow'));
+  assert.ok(css.includes('.follow-up-card-arrow:hover'));
   assert.ok(css.includes(':focus-visible{outline:'));
   assert.ok(css.includes('align-items:end!important'));
   assert.ok(css.includes('height .36s cubic-bezier(.65,0,.35,1)'));
@@ -345,6 +384,9 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('.composer .follow-up-card.is-measuring{'));
   assert.ok(css.includes('.composer .follow-up-card.is-truncated:hover'));
   assert.ok(css.includes('.composer .follow-up-card.is-truncated:hover .follow-up-card-text'));
+  assert.ok(css.includes('.composer .follow-up-card.is-truncated:hover .follow-up-card-icon'));
+  assert.ok(css.includes('.composer .follow-up-card.is-truncated:hover .follow-up-card-arrow svg'));
+  assert.ok(css.includes('transform:scale(1.1)!important'));
   assert.ok(css.includes('align-items:center!important'));
   assert.ok(css.includes('white-space:normal!important'));
   assert.ok(css.includes('text-overflow:clip!important'));
@@ -363,6 +405,7 @@ module.exports = [
   testFollowUpContractNormalizesRankedSuggestionsToMaxThree,
   testFollowUpControllerRendersOnlyLlmSuggestionsInOrder,
   testFollowUpCardClickReusesComposerSubmitFlow,
+  testFollowUpCardEditButtonFillsPromptWithoutSubmitting,
   testFollowUpControllerProtectsDraftsAndBusyState,
   testFollowUpCardsOnlyExpandWhenTextIsTruncated,
   testFollowUpCardWiringAndStylesAreBundled,

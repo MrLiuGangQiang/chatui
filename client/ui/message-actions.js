@@ -183,89 +183,116 @@ function createFollowUpActionsController({
     return normalize(nodeFollowUpSuggestions(last));
   }
 
+  const FOLLOW_UP_ICON_PATHS = Object.freeze({
+    lightbulb: [
+      { d: 'M12 0.9v1.2M5.6 3.1l.8.8M18.4 3.1l-.8.8M1.8 9.4h1.3M20.9 9.4h1.3M5.7 15.2l.8-.8M18.3 15.2l-.8-.8', fill: 'none', stroke: 'currentColor', width: '1.35' },
+      { d: 'M12 2.5C8.2 2.5 5.1 5.6 5.1 9.4c0 2.1.9 4 2.5 5.3.9.7 1.5 1.7 1.7 2.8h5.4c.2-1.1.8-2.1 1.7-2.8 1.6-1.3 2.5-3.2 2.5-5.3 0-3.8-3.1-6.9-6.9-6.9Z', fill: '#F6DB78', stroke: 'currentColor', width: '1.6' },
+      { d: 'M9.8 4.4C7.5 5.7 6.1 7.4 6.1 9.4c0 1.9.8 3.6 2.2 4.8.8.7 1.5 1.5 1.9 2.5V13.6c-1.2-.8-2-2.1-2.1-3.7-.1-1.6.5-3.1 1.7-5.5Z', fill: '#D5BF60', stroke: 'none', width: '1' },
+      { d: 'M14.5 5.2c1.3.5 2 1.6 1.8 2.9-.2 1.4-1.2 2.5-2.7 3-.9-.8-1.2-2-.8-3.4.4-1.1 1-1.9 1.7-2.5Z', fill: '#FFF8D8', stroke: 'none', width: '1', opacity: '0.95' },
+      { d: 'M10 11.4c.5 1 1.2 1.3 2 .6.8.7 1.5.4 2-.6M12 12v4.2', fill: 'none', stroke: 'currentColor', width: '1.35' },
+      { d: 'M9.2 17.7h5.6c.7 0 1.2.5 1.2 1.2v1a2.8 2.8 0 0 1-2.8 2.8h-2.4a2.8 2.8 0 0 1-2.8-2.8v-1c0-.7.5-1.2 1.2-1.2Z', fill: '#C0CAD5', stroke: 'currentColor', width: '1.45' },
+      { d: 'M9.3 19.6h5.4M9.7 21.2h4.6', fill: 'none', stroke: 'currentColor', width: '1.05' },
+      { d: 'M10.1 22.6a1.9 1.7 0 0 0 3.8 0Z', fill: '#94A3B5', stroke: 'currentColor', width: '1.15' },
+    ],
+    input: [
+      { d: 'M6 4h8.2a2.4 2.4 0 0 1 2.4 2.4v9.4l-4.3 4.3H6A2.4 2.4 0 0 1 3.6 17.7V6.4A2.4 2.4 0 0 1 6 4Z', fill: '#B9DDFF', stroke: '#1677FF', width: '1.7' },
+      { d: 'M12.5 19.8v-3.4a.7.7 0 0 1 .7-.7h3.3Z', fill: '#7EBEFF', stroke: '#1677FF', width: '1.35' },
+      { d: 'M7 9h5M7 12h3.2', fill: 'none', stroke: '#1677FF', width: '1.8' },
+      { d: 'M18.9 2.9a2.4 2.4 0 0 1 3.4 3.4L10.5 18.1 7.3 19.1l1-3.2L18.9 2.9Z', fill: '#7EBEFF', stroke: '#1677FF', width: '1.7' },
+      { d: 'M18.1 3.7l3.1 3.1', fill: 'none', stroke: '#1677FF', width: '1.4' },
+      { d: 'M9.7 17.2l1.8 1.8-2.9.8.5-2.8Z', fill: '#FFFFFF', stroke: 'none', width: '1' },
+    ],
+  });
+
   function followUpIcon(kind) {
+    const icon = kind === 'input' ? 'input' : 'lightbulb';
     const svg = documentRef.createElementNS?.('http://www.w3.org/2000/svg', 'svg');
     if (!svg) {
       const fallback = documentRef.createElement('span');
-      fallback.textContent = kind === 'send' ? '→' : '✦';
+      fallback.textContent = icon === 'input' ? '↓' : '💡';
       return fallback;
     }
     svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('data-icon', icon);
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('focusable', 'false');
-    const path = documentRef.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('fill', 'none');
-    path.setAttribute('stroke', 'currentColor');
-    path.setAttribute('stroke-width', '1.8');
-    path.setAttribute('stroke-linecap', 'round');
-    path.setAttribute('stroke-linejoin', 'round');
-    path.setAttribute('d', kind === 'send'
-      ? 'M3.8 11.2 20 4l-4.6 16-3.4-6.4L3.8 11.2Zm8.2 2.4L20 4'
-      : 'M11 3.8c.5 3.1 2.1 4.7 5.2 5.2-3.1.5-4.7 2.1-5.2 5.2-.5-3.1-2.1-4.7-5.2-5.2 3.1-.5 4.7-2.1 5.2-5.2Zm6.2 8.1c.3 1.5 1.1 2.3 2.6 2.6-1.5.3-2.3 1.1-2.6 2.6-.3-1.5-1.1-2.3-2.6-2.6 1.5-.3 2.3-1.1 2.6-2.6Z');
-    svg.appendChild(path);
+    for (const spec of FOLLOW_UP_ICON_PATHS[icon]) {
+      const path = documentRef.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('fill', spec.fill);
+      path.setAttribute('stroke', spec.stroke);
+      path.setAttribute('stroke-width', spec.width);
+      if (spec.opacity !== undefined) path.setAttribute('opacity', spec.opacity);
+      path.setAttribute('stroke-linecap', 'round');
+      path.setAttribute('stroke-linejoin', 'round');
+      path.setAttribute('d', spec.d);
+      svg.appendChild(path);
+    }
     return svg;
   }
 
-  function updateTruncatedCards(buttons = null) {
-    const list = buttons || container.querySelectorAll?.('.follow-up-card') || [];
-    for (const button of list) {
-      const label = button?.querySelector?.('.follow-up-card-text');
+  function updateTruncatedCards(cards = null) {
+    const list = cards || container.querySelectorAll?.('.follow-up-card') || [];
+    for (const card of list) {
+      const label = card?.querySelector?.('.follow-up-card-text');
       if (!label) continue;
-      button.classList?.remove?.('is-measuring');
-      const collapsedHeight = Number(button.getBoundingClientRect?.().height || 0)
+      card.classList?.remove?.('is-measuring');
+      const collapsedHeight = Number(card.getBoundingClientRect?.().height || 0)
         || (windowRef?.matchMedia?.('(max-width: 640px)')?.matches ? 40 : 44);
       const truncated = Number(label.scrollWidth || 0) > Number(label.clientWidth || 0) + 1;
-      button.style?.setProperty?.('--follow-up-card-collapsed-height', `${Math.round(collapsedHeight)}px`);
+      card.style?.setProperty?.('--follow-up-card-collapsed-height', `${Math.round(collapsedHeight)}px`);
       if (truncated) {
-        button.classList?.add?.('is-measuring');
-        const expandedHeight = Number(button.getBoundingClientRect?.().height || 0);
-        button.classList?.remove?.('is-measuring');
+        card.classList?.add?.('is-measuring');
+        const expandedHeight = Number(card.getBoundingClientRect?.().height || 0);
+        card.classList?.remove?.('is-measuring');
         if (expandedHeight > collapsedHeight) {
-          button.style?.setProperty?.('--follow-up-card-expanded-height', `${Math.ceil(expandedHeight)}px`);
+          card.style?.setProperty?.('--follow-up-card-expanded-height', `${Math.ceil(expandedHeight)}px`);
         } else {
-          button.style?.removeProperty?.('--follow-up-card-expanded-height');
+          card.style?.removeProperty?.('--follow-up-card-expanded-height');
         }
       } else {
-        button.style?.removeProperty?.('--follow-up-card-expanded-height');
+        card.style?.removeProperty?.('--follow-up-card-expanded-height');
       }
-      button.classList?.toggle?.('is-truncated', truncated);
+      card.classList?.toggle?.('is-truncated', truncated);
     }
   }
 
   function render(suggestions) {
     const signature = suggestions.join('\u0001');
     if (signature === lastSignature && !container.hidden) return;
-    const buttons = suggestions.map(promptText => {
-      const button = documentRef.createElement('button');
-      button.type = 'button';
-      button.className = 'follow-up-card';
-      button.dataset.followUpPrompt = promptText;
-      button.setAttribute('aria-label', '发送：' + promptText);
+    const cards = suggestions.map(promptText => {
+      const card = documentRef.createElement('div');
+      card.className = 'follow-up-card';
+      card.dataset.followUpPrompt = promptText;
+      const sendButton = documentRef.createElement('button');
+      sendButton.type = 'button';
+      sendButton.className = 'follow-up-card-main';
+      sendButton.setAttribute('aria-label', '发送：' + promptText);
       const leading = documentRef.createElement('span');
       leading.className = 'follow-up-card-icon';
       leading.setAttribute('aria-hidden', 'true');
-      leading.appendChild(followUpIcon('spark'));
+      leading.appendChild(followUpIcon('lightbulb'));
       const text = documentRef.createElement('span');
       text.className = 'follow-up-card-text';
       text.textContent = promptText;
-      const arrow = documentRef.createElement('span');
-      arrow.className = 'follow-up-card-arrow';
-      arrow.setAttribute('aria-hidden', 'true');
-      arrow.appendChild(followUpIcon('send'));
-      button.appendChild(leading);
-      button.appendChild(text);
-      button.appendChild(arrow);
-      return button;
+      sendButton.appendChild(leading);
+      sendButton.appendChild(text);
+      const fillButton = documentRef.createElement('button');
+      fillButton.type = 'button';
+      fillButton.className = 'follow-up-card-arrow';
+      fillButton.setAttribute('aria-label', '填入输入框编辑：' + promptText);
+      fillButton.appendChild(followUpIcon('input'));
+      card.appendChild(sendButton);
+      card.appendChild(fillButton);
+      return card;
     });
-    if (typeof container.replaceChildren === 'function') container.replaceChildren(...buttons);
+    if (typeof container.replaceChildren === 'function') container.replaceChildren(...cards);
     else {
       container.textContent = '';
-      buttons.forEach(button => container.appendChild(button));
+      cards.forEach(card => container.appendChild(card));
     }
     lastSignature = signature;
-    container.style?.setProperty?.('--follow-up-count', String(suggestions.length || 1));
     container.hidden = false;
-    updateTruncatedCards(buttons);
+    updateTruncatedCards(cards);
   }
 
   function sync() {
@@ -321,12 +348,30 @@ function createFollowUpActionsController({
     return sent;
   }
 
+  function fillSuggestionForEditing(promptText) {
+    const text = String(promptText || '').trim();
+    if (!text || isBusy() || hasDraft() || !prompt) return false;
+    hide();
+    prompt.value = text;
+    if (typeof prompt.dispatchEvent === 'function' && eventCtor) {
+      prompt.dispatchEvent(new eventCtor('input', { bubbles: true }));
+    }
+    try { prompt.focus?.({ preventScroll: true }); } catch { try { prompt.focus?.(); } catch {} }
+    try { prompt.setSelectionRange?.(text.length, text.length); } catch {}
+    return true;
+  }
+
   const handleClick = event => {
-    const button = event?.target?.closest?.('.follow-up-card');
-    if (!button || !container.contains?.(button)) return;
+    const card = event?.target?.closest?.('.follow-up-card');
+    if (!card || !container.contains?.(card)) return;
     event.preventDefault?.();
     event.stopPropagation?.();
-    sendSuggestion(button.dataset?.followUpPrompt || '');
+    const fillButton = event?.target?.closest?.('.follow-up-card-arrow');
+    if (fillButton && card.contains?.(fillButton)) {
+      fillSuggestionForEditing(card.dataset?.followUpPrompt || '');
+      return;
+    }
+    sendSuggestion(card.dataset?.followUpPrompt || '');
   };
   const handleInput = () => scheduleSync();
   const handleSubmit = () => hide();

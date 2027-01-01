@@ -42,12 +42,13 @@ function createControllerFixture() {
   const quoteBar = document.getElementById('quoteBar');
   let inputEvents = 0;
   let submitCalls = 0;
+  let lastSubmitEvent = null;
 
   prompt.addEventListener('input', () => { inputEvents += 1; });
-  composer.requestSubmit = () => {
+  composer.addEventListener('submit', event => {
     submitCalls += 1;
-    composer.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
-  };
+    lastSubmitEvent = event;
+  });
   const controller = messageActions.createFollowUpActionsController({
     document,
     window,
@@ -80,6 +81,7 @@ function createControllerFixture() {
     quoteBar,
     controller,
     counts: () => ({ inputEvents, submitCalls }),
+    lastSubmitEvent: () => lastSubmitEvent,
     dispose() {
       controller.dispose();
       window.close();
@@ -159,10 +161,21 @@ function testFollowUpControllerRendersOnlyLlmSuggestionsInOrder() {
     assert.ok(cards[0].querySelectorAll('.follow-up-card-icon svg path').length >= 3);
     assert.strictEqual(cards[0].querySelector('.follow-up-card-arrow svg').getAttribute('data-icon'), 'input');
     assert.ok(cards[0].querySelectorAll('.follow-up-card-arrow svg path').length >= 2);
-    assert.ok(cards.every(card => !card.hasAttribute('title')),
+    assert.ok(cards.every(card => !card.hasAttribute('title') && !card.querySelector('[title]')),
       'cards must expand in place instead of relying on native title bubbles');
     assert.strictEqual(fixture.document.getElementById('followUpTooltip'), null,
-      'quick cards must not mount a floating tooltip');
+      'quick card tips must stay scoped to each card instead of a floating overlay');
+    assert.ok(cards.every(card => card.parentElement?.classList.contains('follow-up-card-wrap')),
+      'each card needs an unclipped wrapper for its hover tips');
+    const firstWrapper = cards[0].parentElement;
+    assert.strictEqual(cards[0].querySelector('.follow-up-card-main').dataset.tooltip, '点击直接发送');
+    assert.strictEqual(cards[0].querySelector('.follow-up-card-arrow').dataset.tooltip, '点击编辑任务');
+    const sendTip = firstWrapper.querySelector('.follow-up-card-tip-send');
+    const editTip = firstWrapper.querySelector('.follow-up-card-tip-edit');
+    assert.strictEqual(sendTip?.textContent, '点击直接发送');
+    assert.strictEqual(editTip?.textContent, '点击编辑任务');
+    assert.strictEqual(sendTip?.getAttribute('aria-hidden'), 'true');
+    assert.strictEqual(editTip?.getAttribute('aria-hidden'), 'true');
     assert.strictEqual(cards[0].querySelector('.follow-up-card-main').getAttribute('aria-label'), '发送：' + SUGGESTIONS[0]);
     assert.strictEqual(cards[0].querySelector('.follow-up-card-arrow').getAttribute('aria-label'), '填入输入框编辑：' + SUGGESTIONS[0]);
 
@@ -215,8 +228,11 @@ function testFollowUpCardClickReusesComposerSubmitFlow() {
     assert.ok(card);
     card.querySelector('.follow-up-card-main').click();
 
-    assert.strictEqual(fixture.prompt.value, SUGGESTIONS[0]);
-    assert.deepStrictEqual(fixture.counts(), { inputEvents: 1, submitCalls: 1 });
+    assert.strictEqual(fixture.prompt.value, '',
+      'direct send must not stage the suggestion in the composer');
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 0, submitCalls: 1 });
+    assert.strictEqual(fixture.lastSubmitEvent().__chatuiPromptOverride, SUGGESTIONS[0],
+      'the submit event must carry the suggestion as a direct prompt override');
     assert.strictEqual(fixture.container.hidden, true);
     assert.strictEqual(fixture.container.childElementCount, 0);
   } finally {
@@ -342,16 +358,25 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   const inputStackIndex = html.indexOf('<div class="input-stack">', composerStart);
   assert.ok(composerStart >= 0 && suggestionsIndex > composerStart && suggestionsIndex < inputStackIndex,
     'quick follow-up cards must sit directly above the composer input stack');
-  assert.ok(html.includes('styles/composer.css?v=1.17.13-cleanup'));
+  assert.ok(html.includes('styles/composer.css?v=1.17.14-follow-up-tips'));
   assert.ok(html.includes('shared/agent-contract.js?v=1.2.1-complete-follow-up-context'));
   assert.ok(html.includes('client/core/message-primitives.js?v=1.2.1-quote-turn-identity'),
     'the old rule-based message extractor must remain removed from the cache manifest');
   assert.ok(html.includes('client/services/agent-service.js?v=1.1.0-follow-up-suggestions'));
   assert.ok(html.includes('client/app/agent-workflow.js?v=1.4.0-async-follow-up'));
-  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.11-cleanup'));
+  assert.ok(html.includes('client/app/submit-workflow.js?v=1.5.17-direct-prompt-override'));
+  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.13-action-tips'));
 
   assert.ok(css.includes('.follow-up-suggestions{'));
   assert.ok(css.includes('.follow-up-suggestions[hidden]{display:none!important;}'));
+  assert.ok(css.includes('.follow-up-card-wrap{'));
+  assert.ok(css.includes('.follow-up-card-tip{'));
+  assert.ok(css.includes('.follow-up-card-tip-send{'));
+  assert.ok(css.includes('.follow-up-card-tip-edit{'));
+  assert.ok(css.includes('.follow-up-card-wrap:has(.follow-up-card-arrow:hover) .follow-up-card-tip-edit'));
+  assert.ok(css.includes('bottom:calc(100% + 10px)!important;'));
+  assert.ok(css.includes('transition-delay:.16s,.16s,0s!important;'));
+  assert.ok(css.includes('@media (hover:none),(pointer:coarse)'));
   assert.ok(css.includes('.composer .follow-up-card,'));
   assert.ok(css.includes('.composer .follow-up-card-main{'));
   assert.ok(css.includes('width:42px!important'));

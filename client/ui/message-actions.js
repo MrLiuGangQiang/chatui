@@ -145,6 +145,8 @@ function createFollowUpActionsController({
   let scheduled = false;
   let frameId = 0;
   let observer = null;
+  const SEND_TIP = '点击直接发送';
+  const EDIT_TIP = '点击编辑任务';
 
   function hide() {
     if (!container.hidden) container.hidden = true;
@@ -256,16 +258,28 @@ function createFollowUpActionsController({
     }
   }
 
+  function makeTip(className, text) {
+    const tip = documentRef.createElement('span');
+    tip.className = 'follow-up-card-tip ' + className;
+    tip.textContent = text;
+    tip.setAttribute('aria-hidden', 'true');
+    return tip;
+  }
+
   function render(suggestions) {
     const signature = suggestions.join('\u0001');
     if (signature === lastSignature && !container.hidden) return;
-    const cards = suggestions.map(promptText => {
+    const cards = [];
+    const wrappers = suggestions.map(promptText => {
+      const wrapper = documentRef.createElement('div');
+      wrapper.className = 'follow-up-card-wrap';
       const card = documentRef.createElement('div');
       card.className = 'follow-up-card';
       card.dataset.followUpPrompt = promptText;
       const sendButton = documentRef.createElement('button');
       sendButton.type = 'button';
       sendButton.className = 'follow-up-card-main';
+      sendButton.dataset.tooltip = SEND_TIP;
       sendButton.setAttribute('aria-label', '发送：' + promptText);
       const leading = documentRef.createElement('span');
       leading.className = 'follow-up-card-icon';
@@ -279,16 +293,21 @@ function createFollowUpActionsController({
       const fillButton = documentRef.createElement('button');
       fillButton.type = 'button';
       fillButton.className = 'follow-up-card-arrow';
+      fillButton.dataset.tooltip = EDIT_TIP;
       fillButton.setAttribute('aria-label', '填入输入框编辑：' + promptText);
       fillButton.appendChild(followUpIcon('input'));
       card.appendChild(sendButton);
       card.appendChild(fillButton);
-      return card;
+      wrapper.appendChild(card);
+      wrapper.appendChild(makeTip('follow-up-card-tip-send', SEND_TIP));
+      wrapper.appendChild(makeTip('follow-up-card-tip-edit', EDIT_TIP));
+      cards.push(card);
+      return wrapper;
     });
-    if (typeof container.replaceChildren === 'function') container.replaceChildren(...cards);
+    if (typeof container.replaceChildren === 'function') container.replaceChildren(...wrappers);
     else {
       container.textContent = '';
-      cards.forEach(card => container.appendChild(card));
+      wrappers.forEach(wrapper => container.appendChild(wrapper));
     }
     lastSignature = signature;
     container.hidden = false;
@@ -318,32 +337,19 @@ function createFollowUpActionsController({
     });
   }
 
-  function dispatchSubmit() {
-    if (!composer) return false;
-    if (typeof composer.requestSubmit === 'function') {
-      try {
-        composer.requestSubmit();
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    if (typeof composer.dispatchEvent === 'function' && eventCtor) {
-      composer.dispatchEvent(new eventCtor('submit', { bubbles: true, cancelable: true }));
-      return true;
-    }
-    return false;
+  function dispatchSubmit(promptText) {
+    if (!composer || !promptText || typeof composer.dispatchEvent !== 'function' || !eventCtor) return false;
+    const submitEvent = new eventCtor('submit', { bubbles: true, cancelable: true });
+    submitEvent.__chatuiPromptOverride = promptText;
+    composer.dispatchEvent(submitEvent);
+    return true;
   }
 
   function sendSuggestion(promptText) {
     const text = String(promptText || '').trim();
     if (!text || isBusy() || hasDraft() || !prompt || !composer) return false;
     hide();
-    prompt.value = text;
-    if (typeof prompt.dispatchEvent === 'function' && eventCtor) {
-      prompt.dispatchEvent(new eventCtor('input', { bubbles: true }));
-    }
-    const sent = dispatchSubmit();
+    const sent = dispatchSubmit(text);
     if (!sent) scheduleSync();
     return sent;
   }

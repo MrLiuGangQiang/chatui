@@ -682,6 +682,38 @@ async function testAgentSubmitMarksEveryPendingStageAsAgentOwned() {
   }
 }
 
+async function testEventPromptOverrideSendsDirectlyWithoutComposerDraft() {
+  let capturedOptions = null;
+  const fixture = createSubmitFixture({
+    agentWorkflow: {
+      runAgent: async options => {
+        capturedOptions = options;
+        options.onDurableHandoff?.();
+        return { ok: true };
+      },
+    },
+  });
+  fixture.prompt.value = '';
+  const directPrompt = '查一下任务 dive:u23-t848a69f12491 的结果';
+  const restore = [
+    replaceGlobal('window', globalThis),
+    replaceGlobal('localStorage', fixture.storage),
+    replaceGlobal('ChatUIAppJobWorkflow', jobWorkflow),
+  ];
+  try {
+    const workflow = submitWorkflow.createSubmitWorkflow(fixture.deps);
+    await workflow.onSubmit({ preventDefault() {}, __chatuiPromptOverride: directPrompt });
+
+    assert.strictEqual(capturedOptions?.promptText, directPrompt);
+    assert.strictEqual(capturedOptions?.rawPromptText, directPrompt);
+    assert.strictEqual(fixture.prompt.value, '', 'direct send must not mutate the composer');
+    assert.strictEqual(fixture.session.messages[0]?.role, 'user');
+    assert.strictEqual(fixture.session.messages[0]?.rawText, directPrompt);
+  } finally {
+    restore.reverse().forEach(fn => fn());
+  }
+}
+
 async function testSubmitKeepsItsSessionDraftAcrossAsyncPreparation() {
   for (const stage of ['ensureRuntimeCurrent', 'prepareUserAttachmentPreviews']) {
     let sent;
@@ -743,6 +775,7 @@ async function testEditHandsCapturedAttachmentSetToReplacement() {
 }
 
 module.exports = [
+  testEventPromptOverrideSendsDirectlyWithoutComposerDraft,
   testSubmitKeepsItsSessionDraftAcrossAsyncPreparation,
   testEditHandsCapturedAttachmentSetToReplacement,
   testNormalSubmitUsesAgentOnly,

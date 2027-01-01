@@ -52,6 +52,8 @@
   ]);
   const AGENT_MAX_MESSAGES = 512;
   const AGENT_WORKING_NOTE_MAX_CHARS = 800;
+  const AGENT_FOLLOW_UP_SUGGESTIONS_MAX = 3;
+  const AGENT_FOLLOW_UP_SUGGESTION_TARGET_CHARS = 80;
   const AGENT_MAX_EVENT_TEXT = 240;
   const AGENT_MAX_TRACE_DIAGNOSTIC = 2048;
   const AGENT_MAX_TRACE_PROGRESS_TEXT = 16 * 1024;
@@ -338,6 +340,23 @@
       if (serialized) definitions.push(serialized);
     }
     return definitions.length ? utf8ByteLength(JSON.stringify(definitions)) : 0;
+  }
+
+  function normalizeFollowUpSuggestions(value = []) {
+    if (!Array.isArray(value)) return [];
+    const result = [];
+    const seen = new Set();
+    for (const item of value) {
+      if (typeof item !== 'string') continue;
+      const text = item.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const key = text.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(text);
+      if (result.length >= AGENT_FOLLOW_UP_SUGGESTIONS_MAX) break;
+    }
+    return result;
   }
 
   function normalizeMode(value) {
@@ -843,6 +862,8 @@
     AGENT_MAX_MESSAGES,
     AGENT_WORKING_NOTE_MAX_CHARS,
     AGENT_MAX_EVENT_TEXT,
+    AGENT_FOLLOW_UP_SUGGESTIONS_MAX,
+    AGENT_FOLLOW_UP_SUGGESTION_TARGET_CHARS,
     AGENT_MAX_TRACE_DIAGNOSTIC,
     AGENT_MAX_TRACE_PROGRESS_TEXT,
     AGENT_MAX_TRACE_STREAM_TEXT,
@@ -867,6 +888,7 @@
     parseHistoryResourceMarker,
     isReadableImageMime,
     isEditableImageMime,
+    normalizeFollowUpSuggestions,
     normalizeMode,
     utf8ByteLength,
     supportsMcpWait,

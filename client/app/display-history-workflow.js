@@ -9,6 +9,8 @@
     || (typeof require === 'function' ? require('./formatting') : {});
   const sessionPersistenceFallback = root?.ChatUIAppSessionPersistence
     || (typeof require === 'function' ? require('./session-persistence') : {});
+  const agentContract = root?.[Symbol.for('chatui.module-registry.v1')]?.get('agentContract')
+    || (typeof require === 'function' ? require('../../shared/agent-contract') : {});
   const agentWorkflow = root?.[Symbol.for('chatui.module-registry.v1')]?.get('agentWorkflow')
     || (typeof require === 'function' ? require('./agent-workflow') : {});
 
@@ -719,6 +721,13 @@
         if (normalized.imageContext) node.dataset.imageContext = normalized.imageContext;
         if (normalized.attachmentContext) node.dataset.attachmentContext = normalized.attachmentContext;
         if (quoteContext) node.dataset.quoteContext = quoteContext;
+        const followUpSuggestions = typeof agentContract.normalizeFollowUpSuggestions === 'function'
+          ? agentContract.normalizeFollowUpSuggestions(normalized.followUpSuggestions)
+          : [];
+        if (followUpSuggestions.length) {
+          node.__chatuiFollowUpSuggestions = followUpSuggestions.slice();
+          node.dataset.followUpSuggestions = JSON.stringify(followUpSuggestions);
+        }
         const reasoning = String(normalized?.reasoning_content || normalized?.reasoning || '').trim();
         if (reasoning && typeof updateReasoning === 'function') {
           updateReasoning(node, reasoning, { done: true, restoreHistory: true, expanded: false });

@@ -165,6 +165,42 @@
     return payload;
   }
 
+  async function generateFollowUpSuggestions({
+    config = {},
+    headers = {},
+    model = '',
+    messages = [],
+    finalText = '',
+    reasoningEnabled = false,
+    reasoningEffort = 'none',
+    signal,
+    fetchImpl,
+    parseResponseJson,
+    normalizeError,
+  } = {}) {
+    const fetchRequest = resolveFetch(fetchImpl);
+    const normalize = normalizeFailure(normalizeError);
+    const enabled = reasoningEnabled === true;
+    const response = await fetchRequest('/api/agent-follow-ups', {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        headers: headers && typeof headers === 'object' ? headers : {},
+        model,
+        messages: Array.isArray(messages) ? messages : [],
+        finalText,
+        reasoningEnabled: enabled,
+        reasoningEffort: enabled ? reasoningEffort : 'none',
+      }),
+    });
+    const payload = await readJson(response, parseResponseJson);
+    if (!response.ok) throw responseError(response, payload, normalize);
+    return Array.isArray(payload?.suggestions) ? payload.suggestions : [];
+  }
+
   function bytesToBase64(bytes) {
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
     let binary = '';
@@ -203,6 +239,7 @@
     disposeAgentJob,
     getAgentArtifact,
     submitAgentResources,
+    generateFollowUpSuggestions,
     blobToDataUrl,
     artifactBlobToDataUrl: blobToDataUrl,
   });

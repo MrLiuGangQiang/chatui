@@ -148,9 +148,43 @@ async function testSubmitAgentResourcesPostsScopedPayload() {
   );
 }
 
+async function testAgentServicePostsFollowUpRequestWithReasoning() {
+  let captured = null;
+  const result = await agentService.generateFollowUpSuggestions({
+    config: { baseUrl: 'https://upstream.test/v1', apiKey: 'secret-key' },
+    headers: { 'X-Test': '1' },
+    model: 'agent-model',
+    messages: [{ role: 'user', content: '查一下当前任务。' }],
+    finalText: '当前任务已完成初步排查。',
+    reasoningEnabled: true,
+    reasoningEffort: 'high',
+    fetchImpl: async (url, init) => {
+      captured = { url, init };
+      return jsonResponse(200, { suggestions: ['最相关', '次相关', '第三相关', '第四相关'] });
+    },
+    parseResponseJson: response => response.json(),
+  });
+
+  assert.deepStrictEqual(result, ['最相关', '次相关', '第三相关', '第四相关']);
+  assert.strictEqual(captured.url, '/api/agent-follow-ups');
+  assert.strictEqual(captured.init.method, 'POST');
+  assert.strictEqual(captured.init.headers['Content-Type'], 'application/json');
+  assert.deepStrictEqual(JSON.parse(captured.init.body), {
+    baseUrl: 'https://upstream.test/v1',
+    apiKey: 'secret-key',
+    headers: { 'X-Test': '1' },
+    model: 'agent-model',
+    messages: [{ role: 'user', content: '查一下当前任务。' }],
+    finalText: '当前任务已完成初步排查。',
+    reasoningEnabled: true,
+    reasoningEffort: 'high',
+  });
+}
+
 module.exports = [
   testStartAgentJobPostsProtocolBody,
   testAgentServiceEndpointsAndArtifactConversion,
   testAgentServiceNormalizesRejectedRequests,
   testSubmitAgentResourcesPostsScopedPayload,
+  testAgentServicePostsFollowUpRequestWithReasoning,
 ];

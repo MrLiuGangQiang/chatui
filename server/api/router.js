@@ -8,6 +8,7 @@ const { createPluginRoutes } = require('./routes/plugins');
 const { createAuthRoutes } = require('./routes/auth');
 const { createAdminRoutes } = require('./routes/admin');
 const { createMcpRoutes } = require('./routes/mcp');
+const { createAgentFollowUpRoute } = require('./routes/agent-follow-up');
 const { performance } = require('perf_hooks');
 const { traceId } = require('../logging/logger');
 
@@ -145,6 +146,12 @@ function createRouter(deps) {
     sendJson,
     sendMethodNotAllowed,
   });
+  const { routeAgentFollowUp } = createAgentFollowUpRoute({
+    sendJson,
+    sendMethodNotAllowed,
+    rateLimiter,
+    errorLog,
+  });
 
   // Wrap res to capture the response status code for access logging
   function instrumentResponse(res) {
@@ -168,6 +175,7 @@ function createRouter(deps) {
     if (pathname === '/api/image-jobs' || pathname.startsWith('/api/image-jobs/')) return 'image-job';
     if (pathname === '/api/image-batches' || pathname.startsWith('/api/image-batches/')) return 'image-batch';
     if (pathname === '/api/agent-jobs' || pathname.startsWith('/api/agent-jobs/')) return 'agent-job';
+    if (pathname === '/api/agent-follow-ups') return 'agent-follow-up';
     if (pathname === '/api/usage' || pathname.startsWith('/api/usage/')) return 'usage';
     if (pathname === '/api/mcp' || pathname.startsWith('/api/mcp/')) return 'mcp';
     if (pathname === '/api/presence' || pathname.startsWith('/api/presence/')) return 'presence';
@@ -235,6 +243,9 @@ function createRouter(deps) {
       }
       if (pathname === '/api/image-batches' || pathname.startsWith('/api/image-batches/')) {
         return await routeImageBatches(req, res);
+      }
+      if (pathname === '/api/agent-follow-ups') {
+        return await routeAgentFollowUp(req, res);
       }
       if (routeAgentJobs && (pathname === '/api/agent-jobs' || pathname.startsWith('/api/agent-jobs/'))) {
         return await routeAgentJobs(req, res);

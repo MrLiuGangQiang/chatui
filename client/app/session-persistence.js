@@ -291,6 +291,7 @@
       ...(!current.imageContext && next.imageContext ? { imageContext: next.imageContext } : {}),
       ...(!current.attachmentContext && next.attachmentContext ? { attachmentContext: next.attachmentContext } : {}),
       ...(!current.reasoning_content && next.reasoning_content ? { reasoning_content: next.reasoning_content } : {}),
+      ...(next.followUpSuggestions?.length ? { followUpSuggestions: next.followUpSuggestions } : {}),
     } : current;
   }
   function isDurableImageMessage(message) {
@@ -422,6 +423,7 @@
         if (item.quoteContext && !previous.quoteContext) previous.quoteContext = item.quoteContext;
         if (item.imageContext && !previous.imageContext) previous.imageContext = item.imageContext;
         if (item.attachmentContext && !previous.attachmentContext) previous.attachmentContext = item.attachmentContext;
+        if (item.followUpSuggestions?.length) previous.followUpSuggestions = item.followUpSuggestions;
       } else {
         result.push(item);
         if (identity) byIdentity.set(identity, result.length - 1);

@@ -1302,6 +1302,25 @@
       .trim();
   }
 
+  function normalizeAgentFollowUpSuggestions(value) {
+    return typeof contract.normalizeFollowUpSuggestions === 'function'
+      ? contract.normalizeFollowUpSuggestions(value)
+      : [];
+  }
+
+  function applyAgentFollowUpSuggestions(node, value) {
+    const suggestions = normalizeAgentFollowUpSuggestions(value);
+    if (!node) return suggestions;
+    if (suggestions.length) {
+      node.__chatuiFollowUpSuggestions = suggestions.slice();
+      if (node.dataset) node.dataset.followUpSuggestions = JSON.stringify(suggestions);
+    } else {
+      delete node.__chatuiFollowUpSuggestions;
+      if (node.dataset) delete node.dataset.followUpSuggestions;
+    }
+    return suggestions;
+  }
+
   function mergeAgentReasoning(streamedValue, finalValue) {
     const streamed = cleanAgentText(streamedValue);
     const final = cleanAgentText(finalValue);
@@ -2839,6 +2858,196 @@
       };
     }
 
+    function followUpAssistantText(message = {}) {
+      if (message?.agentText !== undefined && message?.agentText !== null && String(message.agentText).trim()) {
+        return cleanAgentText(message.agentText);
+      }
+      if (typeof message?.content === 'string') return cleanAgentText(message.content);
+      return cleanAgentText(extractMessageText(message));
+    }
+
+    function followUpTargetMessage(message, target = {}) {
+      if (!message || message.role !== 'assistant') return false;
+      const messageId = text(message.id || message.messageId);
+      const turnId = text(message.turnId || message.turn_id);
+      let matched = false;
+      if (target.messageId && messageId) {
+        if (messageId !== target.messageId) return false;
+        matched = true;
+      }
+      if (!matched && target.turnId && turnId) {
+        if (turnId !== target.turnId) return false;
+        matched = true;
+      }
+      if (!matched && target.responseIndex !== null && target.responseIndex !== undefined) {
+        if (String(message.responseIndex ?? '') !== String(target.responseIndex)) return false;
+        matched = true;
+      }
+      if (!matched) return false;
+      const expected = cleanAgentText(target.finalText || '');
+      return !expected || followUpAssistantText(message) === expected;
+    }
+
+    function followUpNodeMatches(node, target = {}) {
+      if (!node || node.isConnected === false) return false;
+      const dataset = node.dataset || {};
+      if (dataset.sessionId && dataset.sessionId !== target.sessionId) return false;
+      if (target.messageId && dataset.messageId && dataset.messageId !== target.messageId) return false;
+      if (target.turnId && dataset.turnId && dataset.turnId !== target.turnId) return false;
+      if (target.responseIndex !== null && target.responseIndex !== undefined
+        && dataset.responseIndex !== undefined && dataset.responseIndex !== ''
+        && String(dataset.responseIndex) !== String(target.responseIndex)) return false;
+      return true;
+    }
+
+    function findFollowUpTargetNode(target = {}) {
+      if (!target.sessionId || state.activeSessionId !== target.sessionId) return null;
+      if (followUpNodeMatches(target.node, target)) return target.node;
+      const byDisplay = target.displayItemId && typeof deps.findMessageNodeByDisplayItem === 'function'
+        ? deps.findMessageNodeByDisplayItem({
+            id: target.displayItemId,
+            role: 'assistant',
+            responseIndex: target.responseIndex ?? '',
+            messageId: target.messageId || '',
+          })
+        : null;
+      if (followUpNodeMatches(byDisplay, target)) return byDisplay;
+      const documentRef = deps.document || root?.document;
+      const container = documentRef?.getElementById?.('messages')
+        || documentRef?.querySelector?.('#messages');
+      const nodes = Array.from(container?.querySelectorAll?.('.message.assistant') || []);
+      for (const node of nodes) {
+        if (!followUpNodeMatches(node, target)) continue;
+        const dataset = node.dataset || {};
+        if (target.messageId && dataset.messageId === target.messageId) return node;
+        if (target.turnId && dataset.turnId === target.turnId) return node;
+        if (target.responseIndex !== null && target.responseIndex !== undefined
+          && dataset.responseIndex !== undefined && dataset.responseIndex !== ''
+          && String(dataset.responseIndex) === String(target.responseIndex)) return node;
+      }
+      return null;
+    }
+
+    function followUpSettings(context = {}, session = {}) {
+      const prepared = context.prepared && typeof context.prepared === 'object' ? context.prepared : {};
+      const config = prepared.config && typeof prepared.config === 'object'
+        ? prepared.config
+        : (typeof deps.getConfig === 'function' ? (deps.getConfig() || {}) : {});
+      const preparedModel = prepared.request?.model || {};
+      let model = text(preparedModel.agent || preparedModel.chat);
+      if (!model) {
+        const sessionId = session?.id || context.sessionId || state.activeSessionId;
+        model = text(
+          (typeof sessionConfig.getEffectiveAgentModel === 'function'
+            ? sessionConfig.getEffectiveAgentModel({ session, config, models: state.models })
+            : '')
+          || config.agentModel
+          || (typeof deps.getSessionChatModel === 'function' ? deps.getSessionChatModel(sessionId, config) : '')
+          || session?.chatModel
+          || config.chatModel,
+        );
+      }
+      const preparedOptions = prepared.request?.options;
+      let reasoningEnabled = false;
+      let reasoningEffort = 'none';
+      if (preparedOptions && typeof preparedOptions.reasoningEnabled === 'boolean') {
+        reasoningEnabled = preparedOptions.reasoningEnabled;
+        reasoningEffort = reasoningEnabled ? text(preparedOptions.reasoningEffort) : 'none';
+      } else if (typeof deps.captureReasoningRequestSettings === 'function') {
+        const reasoning = deps.captureReasoningRequestSettings(session, state, { target: 'agent' });
+        reasoningEnabled = reasoning?.enabled === true;
+        reasoningEffort = reasoningEnabled ? text(reasoning?.effort) : 'none';
+      }
+      return { config, model, reasoningEnabled, reasoningEffort };
+    }
+
+    async function applyAgentFollowUpSuggestionsToTarget(target, suggestions) {
+      if (!target?.sessionId) return false;
+      const session = getSession(target.sessionId);
+      if (!session) return false;
+      const source = Array.isArray(session.messages) ? session.messages : [];
+      const current = source.find(message => followUpTargetMessage(message, target));
+      if (!current) return false;
+      const updated = { ...current, followUpSuggestions: suggestions.slice() };
+      if (typeof deps.saveSessionMessages === 'function') {
+        await deps.saveSessionMessages(
+          target.sessionId,
+          source.map(message => message === current ? updated : { ...message }),
+        );
+      } else {
+        const next = source.map(message => message === current ? updated : message);
+        session.messages = next;
+        if (state.activeSessionId === target.sessionId) state.messages = next.map(item => ({ ...item }));
+      }
+      const node = findFollowUpTargetNode(target);
+      if (node) applyAgentFollowUpSuggestions(node, suggestions);
+      return true;
+    }
+
+    function queueAgentFollowUpGeneration({
+      context,
+      finalJob,
+      session,
+      finalText,
+      assistantMessage,
+      assistantIndex,
+      messages,
+      node,
+      options = {},
+    }) {
+      try {
+        if (options.followUpSuggestions === false || options.ok === false) return;
+        if (finalJob?.status !== 'done') return;
+        const expectedText = cleanAgentText(finalText);
+        if (!expectedText) return;
+        const generator = typeof deps.generateFollowUpSuggestions === 'function'
+          ? deps.generateFollowUpSuggestions
+          : agentService.generateFollowUpSuggestions;
+        if (typeof generator !== 'function') return;
+        const settings = followUpSettings(context, session);
+        if (!settings.model || !text(settings.config?.baseUrl)) return;
+        const conversation = (Array.isArray(messages) ? messages : [])
+          .slice(0, Math.max(0, Number(assistantIndex) || 0))
+          .filter(message => message && (message.role === 'user' || message.role === 'assistant'))
+          .map(message => ({ role: message.role, content: message.content }));
+        if (!conversation.length) return;
+        const target = {
+          sessionId: context.sessionId,
+          messageId: text(assistantMessage?.id || assistantMessage?.messageId),
+          turnId: text(assistantMessage?.turnId),
+          replyToMessageId: text(assistantMessage?.replyToMessageId),
+          responseIndex: assistantIndex,
+          displayItemId: text(context.liveItem?.id || assistantMessage?.displayItemId),
+          finalText: expectedText,
+          node,
+        };
+        const payload = {
+          config: settings.config,
+          headers: settings.config?.headers && typeof settings.config.headers === 'object'
+            ? settings.config.headers
+            : {},
+          model: settings.model,
+          messages: conversation,
+          finalText: expectedText,
+          reasoningEnabled: settings.reasoningEnabled,
+          reasoningEffort: settings.reasoningEffort,
+        };
+        void (async () => {
+          try {
+            const generated = await generator({
+              ...payload,
+              fetchImpl: context.fetchImpl,
+              parseResponseJson: deps.parseResponseJson,
+              normalizeError: deps.normalizeError,
+            });
+            const suggestions = normalizeAgentFollowUpSuggestions(generated);
+            if (!suggestions.length) return;
+            await applyAgentFollowUpSuggestionsToTarget(target, suggestions);
+          } catch {}
+        })();
+      } catch {}
+    }
+
     async function finalizeSuccess(finalJob, context, options = {}) {
       const finalMessage = finalJob?.data?.choices?.[0]?.message || {};
       const finalText = cleanAgentText(options.finalText !== undefined ? options.finalText : finalMessage.content || '');
@@ -2938,6 +3147,7 @@
         ...(metaText ? { metaText } : {}),
         ...(context.liveItem?.id ? { displayItemId: context.liveItem.id } : {}),
       };
+      delete assistantMessage.followUpSuggestions;
       if (assistantIndex < completionMessages.length) completionMessages[assistantIndex] = assistantMessage;
       else completionMessages.push(assistantMessage);
 
@@ -3003,6 +3213,7 @@
             if (node.dataset) node.dataset.rawText = rawText;
           }
         }
+        applyAgentFollowUpSuggestions(node, []);
         if (node.dataset) {
           delete node.dataset.jobId;
           delete node.dataset.streaming;
@@ -3025,6 +3236,17 @@
       if (options.playDoneSound !== false) {
         try { deps.playDoneSound?.(); } catch {}
       }
+      queueAgentFollowUpGeneration({
+        context,
+        finalJob,
+        session,
+        finalText,
+        assistantMessage,
+        assistantIndex,
+        messages: completionMessages,
+        node,
+        options,
+      });
       return {
         ok: options.ok !== false,
         jobId: context.jobId,

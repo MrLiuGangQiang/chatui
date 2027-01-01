@@ -19,6 +19,12 @@ const {
   xmlText,
 } = require('./prompt.service');
 const {
+  FOLLOW_UP_SUGGESTIONS_TIMEOUT_MS,
+  buildFollowUpSuggestionsPayload,
+  parseFollowUpSuggestions,
+  followUpStructuredOutputUnsupported,
+} = require('./follow-up.service');
+const {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   applyContextBudgetToResponsesPayload,
   estimateTextTokens,
@@ -2619,6 +2625,7 @@ function createResponsesDriver({
     offeredWebSearch = false,
     allowEmptyText = false,
     emitJsonResult = false,
+    timeoutMs = upstreamTimeoutMs,
     onTextDelta = () => {},
     onReasoningDelta = () => {},
     onNativeTool = () => {},
@@ -2633,7 +2640,7 @@ function createResponsesDriver({
           method: 'POST',
           headers,
           body: JSON.stringify(bodyPayload),
-          upstreamTimeoutMs,
+          upstreamTimeoutMs: timeoutMs,
           signal: turnSignal,
           job: null,
         });
@@ -2913,6 +2920,46 @@ function createResponsesDriver({
     });
   }
 
+  async function generateFollowUpSuggestions({
+    model = '',
+    messages = [],
+    finalText = '',
+    reasoningEnabled = false,
+    reasoningEffort = 'none',
+    signal = null,
+  } = {}) {
+    const initialPayload = buildFollowUpSuggestionsPayload({
+      model,
+      messages,
+      finalText,
+      reasoningEnabled,
+      reasoningEffort,
+      includeStructuredFormat: true,
+    });
+    if (!initialPayload) return [];
+    const timeoutMs = Math.min(upstreamTimeoutMs, FOLLOW_UP_SUGGESTIONS_TIMEOUT_MS);
+    const execute = payload => runUpstream(executePayload, {
+      payload,
+      round: 1,
+      turnSignal: signal,
+      signalScope: signal,
+      offeredWebSearch: false,
+      allowEmptyText: false,
+      emitJsonResult: false,
+      timeoutMs,
+    });
+    let result;
+    try {
+      result = await execute(initialPayload);
+    } catch (error) {
+      if (!followUpStructuredOutputUnsupported(error)) throw error;
+      const fallbackPayload = { ...initialPayload };
+      delete fallbackPayload.text;
+      result = await execute(fallbackPayload);
+    }
+    return parseFollowUpSuggestions(result?.text);
+  }
+
   function createSession({ request, signal = null, onTextDelta = () => {}, onReasoningDelta = () => {}, onNativeTool = () => {}, onFunctionCall = () => {} } = {}) {
     if (!Array.isArray(request?.resources) || !Array.isArray(request?.messages)) {
       throw driverError('Agent 请求无效', 'AGENT_RUN_INVALID', 400);
@@ -3121,7 +3168,7 @@ function createResponsesDriver({
     return Object.freeze({ runTurn, close, get webSearchAvailable() { return webSearchAvailable; } });
   }
 
-  return Object.freeze({ createSession, searchWeb, searchDeepSeekWeb, targetUrl });
+  return Object.freeze({ createSession, searchWeb, searchDeepSeekWeb, generateFollowUpSuggestions, targetUrl });
 }
 
 

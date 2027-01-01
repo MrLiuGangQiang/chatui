@@ -68,6 +68,7 @@
     disposeAgentJob: options => agentService.disposeAgentJob(withHttpDeps(options)),
     getAgentArtifact: options => agentService.getAgentArtifact(withHttpDeps(options)),
     submitAgentResources: options => agentService.submitAgentResources(withHttpDeps(options)),
+    generateFollowUpSuggestions: options => agentService.generateFollowUpSuggestions(withHttpDeps(options)),
     blobToDataUrl: (blob, mime) => agentService.blobToDataUrl(blob, mime),
   });
 

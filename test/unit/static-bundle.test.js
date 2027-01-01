@@ -274,7 +274,7 @@ function testAgentKernelModulesAreWiredInDependencyOrder() {
   ];
   const positions = Object.fromEntries(paths.map(filePath => [filePath, index.indexOf(filePath)]));
   for (const filePath of paths) assert.ok(positions[filePath] >= 0, 'agent kernel manifest must include ' + filePath);
-  assert.ok(index.includes('./shared/agent-contract.js?v=1.1.3-agent-loop-contract'),
+  assert.ok(index.includes('./shared/agent-contract.js?v=1.2.1-complete-follow-up-context'),
     'the shared Agent contract cache key must advance when trace behavior changes');
   assert.ok(positions['/shared/agent-contract.js'] < positions['/client/services/agent-service.js'],
     'the shared Agent contract must load before the browser Agent service');

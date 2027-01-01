@@ -103,7 +103,7 @@
           const essential = {};
           [
             'role', 'content', 'messageIndex', 'responseIndex', 'id', 'displayItemId',
-            'jobId', 'imageJobId', 'reasoning_content', 'name', 'tool_call_id', 'tool_calls',
+            'jobId', 'imageJobId', 'reasoning_content', 'followUpSuggestions', 'name', 'tool_call_id', 'tool_calls',
           ].forEach(key => {
             if (compact[key] !== undefined && compact[key] !== null && compact[key] !== '') essential[key] = compact[key];
           });
@@ -128,7 +128,7 @@
           }
           if (!minimal) return compact;
           const essential = {};
-          ['id', 'role', 'rawText', 'messageIndex', 'responseIndex', 'jobId', 'pending', 'metaText'].forEach(key => {
+          ['id', 'role', 'rawText', 'messageIndex', 'responseIndex', 'jobId', 'pending', 'metaText', 'followUpSuggestions'].forEach(key => {
             if (compact[key] !== undefined && compact[key] !== null && compact[key] !== '') essential[key] = compact[key];
           });
           return essential;

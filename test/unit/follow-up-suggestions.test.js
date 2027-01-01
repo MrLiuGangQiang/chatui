@@ -1,0 +1,369 @@
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+const contract = require('../../shared/agent-contract');
+const messageActions = require('../../client/ui/message-actions');
+
+const ROOT = path.join(__dirname, '..', '..');
+const SUGGESTIONS = [
+  '查一下任务 dive:u23-t848a69f12491 的结果',
+  '分析当前任务的失败原因',
+  '列出下一步需要确认的配置',
+  '继续检查问题',
+];
+
+function createControllerFixture() {
+  const dom = new JSDOM(`<!doctype html>
+    <html><body>
+      <main id="messages"></main>
+      <form id="composer">
+        <div id="followUpSuggestions" hidden></div>
+        <div class="input-stack">
+          <div id="uploadProgress"></div>
+          <div id="attachmentBar"></div>
+          <div id="quoteBar" hidden></div>
+          <textarea id="prompt"></textarea>
+          <button id="sendBtn" type="submit"></button>
+        </div>
+      </form>
+    </body></html>`);
+  const { window } = dom;
+  const document = window.document;
+  const messages = document.getElementById('messages');
+  const container = document.getElementById('followUpSuggestions');
+  const composer = document.getElementById('composer');
+  const prompt = document.getElementById('prompt');
+  const sendButton = document.getElementById('sendBtn');
+  const attachmentBar = document.getElementById('attachmentBar');
+  const uploadProgress = document.getElementById('uploadProgress');
+  const quoteBar = document.getElementById('quoteBar');
+  let inputEvents = 0;
+  let submitCalls = 0;
+
+  prompt.addEventListener('input', () => { inputEvents += 1; });
+  composer.requestSubmit = () => {
+    submitCalls += 1;
+    composer.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  };
+  const controller = messageActions.createFollowUpActionsController({
+    document,
+    window,
+    container,
+    messages,
+    prompt,
+    composer,
+    sendButton,
+    attachmentBar,
+    uploadProgress,
+    quoteBar,
+    MutationObserver: window.MutationObserver,
+    requestAnimationFrame: callback => { callback(); return 0; },
+    cancelAnimationFrame: () => {},
+    Event: window.Event,
+  });
+  assert.ok(controller, 'controller should bind when its DOM and contract are available');
+
+  return {
+    dom,
+    window,
+    document,
+    messages,
+    container,
+    composer,
+    prompt,
+    sendButton,
+    attachmentBar,
+    uploadProgress,
+    quoteBar,
+    controller,
+    counts: () => ({ inputEvents, submitCalls }),
+    dispose() {
+      controller.dispose();
+      window.close();
+    },
+  };
+}
+
+function setAssistantMessage(fixture, options = {}) {
+  const {
+    text = '助手回复正文',
+    state = 'ready',
+    streaming = false,
+    persist = '',
+    pendingFeedback = false,
+    pendingOrb = false,
+    suggestions = null,
+    datasetOnly = false,
+  } = options;
+  fixture.messages.replaceChildren();
+  const node = fixture.document.createElement('article');
+  node.className = 'message assistant';
+  if (state) node.dataset.actionsState = state;
+  if (streaming) node.dataset.streaming = '1';
+  if (persist) node.dataset.persist = persist;
+  if (pendingFeedback) node.dataset.pendingFeedback = '1';
+  if (pendingOrb) {
+    const orb = fixture.document.createElement('div');
+    orb.className = 'pending-orb';
+    node.appendChild(orb);
+  }
+  if (text !== null) node.dataset.rawText = text;
+  if (Array.isArray(suggestions)) {
+    if (datasetOnly) node.dataset.followUpSuggestions = JSON.stringify(suggestions);
+    else node.__chatuiFollowUpSuggestions = suggestions.slice();
+  }
+  fixture.messages.appendChild(node);
+  return node;
+}
+
+function testFollowUpContractNormalizesRankedSuggestionsToMaxThree() {
+  assert.strictEqual(contract.AGENT_FOLLOW_UP_SUGGESTIONS_MAX, 3);
+  assert.strictEqual(contract.AGENT_FOLLOW_UP_SUGGESTION_TARGET_CHARS, 80);
+  const longSuggestion = '请继续核对当前任务中段的完整处理结果并确认下一步操作：' + 'dive:u23-t848a69f12491-'.repeat(5);
+  assert.ok(longSuggestion.length > 80);
+  const normalized = contract.normalizeFollowUpSuggestions([
+    '  最相关  ',
+    '次相关',
+    '最相关',
+    '',
+    longSuggestion,
+    '第三相关',
+    '第四相关',
+  ]);
+  assert.deepStrictEqual(normalized, ['最相关', '次相关', longSuggestion],
+    'prompt-guided length must not silently drop a relevant suggestion');
+}
+
+function testFollowUpControllerRendersOnlyLlmSuggestionsInOrder() {
+  const fixture = createControllerFixture();
+  try {
+    setAssistantMessage(fixture, {
+      text: '后续可以直接对我说「查一下任务 dive:u23-t848a69f12491 的结果」。',
+      suggestions: [...SUGGESTIONS, SUGGESTIONS[0]],
+    });
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, false);
+    const cards = [...fixture.container.querySelectorAll('.follow-up-card')];
+    assert.deepStrictEqual(
+      cards.map(card => card.dataset.followUpPrompt),
+      SUGGESTIONS.slice(0, 3),
+      'cards must preserve the LLM relevance order and cap at three',
+    );
+    assert.ok(cards.every(card => card.type === 'button'));
+    assert.strictEqual(cards[0].querySelector('.follow-up-card-text').textContent, SUGGESTIONS[0]);
+    assert.ok(cards[0].querySelector('.follow-up-card-icon svg'));
+    assert.ok(cards[0].querySelector('.follow-up-card-arrow svg'));
+    assert.ok(cards.every(card => !card.hasAttribute('title')),
+      'cards must expand in place instead of relying on native title bubbles');
+    assert.strictEqual(fixture.document.getElementById('followUpTooltip'), null,
+      'quick cards must not mount a floating tooltip');
+    assert.strictEqual(cards[0].getAttribute('aria-label'), '发送：' + SUGGESTIONS[0]);
+
+    setAssistantMessage(fixture, { text: '后续可以直接对我说「查一下任务 dive:u23-t848a69f12491 的结果」。' });
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true,
+      'quoted text without LLM-generated suggestions must never produce cards');
+
+    setAssistantMessage(fixture, { suggestions: SUGGESTIONS.slice(0, 2), datasetOnly: true });
+    fixture.controller.sync();
+    assert.deepStrictEqual(
+      [...fixture.container.querySelectorAll('.follow-up-card')].map(card => card.dataset.followUpPrompt),
+      SUGGESTIONS.slice(0, 2),
+      'restored DOM suggestions may be read from the dataset fallback',
+    );
+
+    setAssistantMessage(fixture, { suggestions: SUGGESTIONS, streaming: true, state: 'pending', persist: '0' });
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true, 'streaming output must not show cards');
+
+    setAssistantMessage(fixture, { suggestions: SUGGESTIONS, state: 'pending' });
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true, 'pending messages must not show cards');
+
+    setAssistantMessage(fixture, { suggestions: SUGGESTIONS, pendingFeedback: true });
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true, 'pending feedback must not show cards');
+
+    setAssistantMessage(fixture, { suggestions: SUGGESTIONS });
+    fixture.controller.sync();
+    const user = fixture.document.createElement('article');
+    user.className = 'message user';
+    fixture.messages.appendChild(user);
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true, 'only the last message may drive cards');
+    user.remove();
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, false, 'removing the trailing user message restores cards');
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpCardClickReusesComposerSubmitFlow() {
+  const fixture = createControllerFixture();
+  try {
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    const card = fixture.container.querySelector('.follow-up-card');
+    assert.ok(card);
+    card.querySelector('.follow-up-card-text').click();
+
+    assert.strictEqual(fixture.prompt.value, SUGGESTIONS[0]);
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 1, submitCalls: 1 });
+    assert.strictEqual(fixture.container.hidden, true);
+    assert.strictEqual(fixture.container.childElementCount, 0);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpControllerProtectsDraftsAndBusyState() {
+  const fixture = createControllerFixture();
+  try {
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    const firstCard = fixture.container.querySelector('.follow-up-card');
+    assert.ok(firstCard);
+
+    fixture.prompt.value = 'existing draft';
+    firstCard.click();
+    assert.strictEqual(fixture.prompt.value, 'existing draft');
+    assert.strictEqual(fixture.counts().submitCalls, 0, 'clicking must never overwrite a draft');
+    fixture.prompt.dispatchEvent(new fixture.window.Event('input', { bubbles: true }));
+    assert.strictEqual(fixture.container.hidden, true);
+    fixture.prompt.value = '';
+    fixture.prompt.dispatchEvent(new fixture.window.Event('input', { bubbles: true }));
+    assert.strictEqual(fixture.container.hidden, false);
+
+    fixture.sendButton.classList.add('stop-mode');
+    fixture.container.querySelector('.follow-up-card').click();
+    assert.strictEqual(fixture.prompt.value, '');
+    assert.strictEqual(fixture.counts().submitCalls, 0, 'clicking must not submit while busy');
+    fixture.sendButton.classList.remove('stop-mode');
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, false);
+
+    const attachment = fixture.document.createElement('span');
+    fixture.attachmentBar.appendChild(attachment);
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true, 'staged attachments count as draft state');
+    attachment.remove();
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, false);
+
+    fixture.quoteBar.hidden = false;
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true, 'a staged quote counts as draft state');
+    fixture.quoteBar.hidden = true;
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, false);
+
+    fixture.uploadProgress.textContent = 'uploading';
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, true, 'active upload feedback counts as draft state');
+    fixture.uploadProgress.textContent = '';
+    fixture.controller.sync();
+    assert.strictEqual(fixture.container.hidden, false);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpCardsOnlyExpandWhenTextIsTruncated() {
+  const fixture = createControllerFixture();
+  try {
+    const prototype = fixture.window.HTMLElement.prototype;
+    Object.defineProperty(prototype, 'clientWidth', { configurable: true, get: () => 120 });
+    Object.defineProperty(prototype, 'scrollWidth', { configurable: true, get: () => 220 });
+    Object.defineProperty(prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value() {
+        const height = this.classList?.contains?.('is-measuring') ? 62 : 44;
+        return { left: 0, top: 0, right: 300, bottom: height, width: 300, height };
+      },
+    });
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    let card = fixture.container.querySelector('.follow-up-card');
+    assert.ok(card.classList.contains('is-truncated'),
+      'overflowing text must opt into hover expansion');
+    assert.strictEqual(card.style.getPropertyValue('--follow-up-card-collapsed-height'), '44px');
+    assert.strictEqual(card.style.getPropertyValue('--follow-up-card-expanded-height'), '62px');
+
+    fixture.controller.hide();
+    Object.defineProperty(prototype, 'scrollWidth', { configurable: true, get: () => 90 });
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    card = fixture.container.querySelector('.follow-up-card');
+    assert.strictEqual(card.classList.contains('is-truncated'), false,
+      'fully visible text must keep its fixed size and only highlight on hover');
+    assert.strictEqual(card.style.getPropertyValue('--follow-up-card-expanded-height'), '');
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpCardWiringAndStylesAreBundled() {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'styles', 'composer.css'), 'utf8');
+  const composerStart = html.indexOf('<form id="composer"');
+  const suggestionsIndex = html.indexOf('id="followUpSuggestions"', composerStart);
+  const inputStackIndex = html.indexOf('<div class="input-stack">', composerStart);
+  assert.ok(composerStart >= 0 && suggestionsIndex > composerStart && suggestionsIndex < inputStackIndex,
+    'quick follow-up cards must sit directly above the composer input stack');
+  assert.ok(html.includes('styles/composer.css?v=1.17.0-natural-easing'));
+  assert.ok(html.includes('shared/agent-contract.js?v=1.2.1-complete-follow-up-context'));
+  assert.ok(html.includes('client/core/message-primitives.js?v=1.2.1-quote-turn-identity'),
+    'the old rule-based message extractor must remain removed from the cache manifest');
+  assert.ok(html.includes('client/services/agent-service.js?v=1.1.0-follow-up-suggestions'));
+  assert.ok(html.includes('client/app/agent-workflow.js?v=1.4.0-async-follow-up'));
+  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.0-fluid-height-scale'));
+
+  assert.ok(css.includes('.follow-up-suggestions{'));
+  assert.ok(css.includes('.follow-up-suggestions[hidden]{display:none!important;}'));
+  assert.ok(css.includes('.composer .follow-up-card,'));
+  assert.ok(css.includes('grid-template-columns:repeat(var(--follow-up-count,3),minmax(0,1fr))!important'));
+  assert.ok(css.includes('width:100%!important'));
+  assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,44px)!important'));
+  assert.ok(css.includes('height:var(--follow-up-card-expanded-height,var(--follow-up-card-collapsed-height,44px))!important'));
+  assert.ok(css.includes('width:220px!important'));
+  assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,40px)!important'));
+  assert.ok(css.includes('border-radius:12px!important'));
+  assert.ok(css.includes('.follow-up-card-icon{'));
+  assert.ok(css.includes('text-overflow:ellipsis!important'));
+  assert.ok(css.includes('backdrop-filter:none!important'));
+  assert.ok(css.includes('pointer-events:auto!important'));
+  assert.ok(css.includes('overflow-x:auto!important'));
+  assert.ok(css.includes('.follow-up-card:hover .follow-up-card-arrow'));
+  assert.ok(css.includes(':focus-visible{outline:'));
+  assert.ok(css.includes('align-items:end!important'));
+  assert.ok(css.includes('height .36s cubic-bezier(.65,0,.35,1)'));
+  assert.ok(css.includes('will-change:transform,opacity!important'));
+  assert.ok(css.includes('.composer .follow-up-card.is-measuring{'));
+  assert.ok(css.includes('.composer .follow-up-card.is-truncated:hover'));
+  assert.ok(css.includes('.composer .follow-up-card.is-truncated:hover .follow-up-card-text'));
+  assert.ok(css.includes('align-items:center!important'));
+  assert.ok(css.includes('white-space:normal!important'));
+  assert.ok(css.includes('text-overflow:clip!important'));
+  assert.ok(css.includes('overflow-wrap:anywhere!important'));
+  assert.ok(css.includes('transform-origin:center bottom!important'));
+  assert.ok(css.includes('transform:scale(1.04)!important'));
+  assert.ok(css.includes('.follow-up-suggestions:has(.follow-up-card.is-truncated:hover)'));
+  assert.ok(css.includes('transform:scale(.96)!important'));
+  assert.ok(css.includes('opacity:.8!important'));
+  assert.ok(!css.includes('transform:translateY(-1px)'));
+  assert.ok(!css.includes('.follow-up-tooltip'));
+  assert.ok(css.includes('bottom:calc(100% + 8px)!important'));
+}
+
+module.exports = [
+  testFollowUpContractNormalizesRankedSuggestionsToMaxThree,
+  testFollowUpControllerRendersOnlyLlmSuggestionsInOrder,
+  testFollowUpCardClickReusesComposerSubmitFlow,
+  testFollowUpControllerProtectsDraftsAndBusyState,
+  testFollowUpCardsOnlyExpandWhenTextIsTruncated,
+  testFollowUpCardWiringAndStylesAreBundled,
+];

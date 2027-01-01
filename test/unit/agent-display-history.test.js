@@ -474,6 +474,44 @@ function testAgentDisplayOnlyJobIdentitySupportsRecovery() {
   assert.strictEqual(merged.submissionId, 'submit-recovery');
 }
 
+function testCanonicalHistoryRestoresLlmFollowUpSuggestions() {
+  const node = { dataset: {}, isConnected: false };
+  const session = { id: 'session-follow-up-restore', messages: [], display: [] };
+  const workflow = displayHistory.createDisplayHistoryWorkflow({
+    state: { activeSessionId: session.id, sessions: [session], reasoningMode: false },
+    document: { getElementById: () => null },
+    $: () => ({ querySelectorAll: () => [] }),
+    getActiveSession: () => session,
+    loadImageJob: () => null,
+    loadLatestChatJob: () => null,
+    loadAgentJob: () => null,
+    compactDisplayItems: items => items,
+    persistSessionDisplay: () => {},
+    pendingFeedbackHtml: formatting.pendingFeedbackHtml,
+    makeDisplayItemId: () => 'display-id',
+    messageRecords,
+    renderMarkdown: value => `<p class="agent-md">${formatting.escapeHtml(value)}</p>`,
+    addMessage: () => node,
+    updateReasoning: () => {},
+    sanitizeStoredDisplayItem: value => value,
+    displayItemHasRichMedia: () => false,
+    renderUserMessageWithAttachments: value => value,
+    downloadAllImagesButtonHtml: '',
+    insertMessageNodeAtDisplayPosition: () => {},
+  });
+  workflow.renderMessageFromCanonical(session, {
+    id: 'assistant-followup-restore',
+    role: 'assistant',
+    content: '可以继续排查。',
+    rawText: '可以继续排查。',
+    responseIndex: '1',
+    followUpSuggestions: ['最相关', '次相关', '次相关', '第三相关', '第四相关'],
+  }, 1);
+  const expected = ['最相关', '次相关', '第三相关'];
+  assert.deepStrictEqual(node.__chatuiFollowUpSuggestions, expected);
+  assert.strictEqual(node.dataset.followUpSuggestions, JSON.stringify(expected));
+}
+
 module.exports = [
   testAgentDisplayOnlyJobIdentitySupportsRecovery,
   testAgentPendingProjectionUsesSafeStatusAndKeepsTrace,
@@ -486,4 +524,5 @@ module.exports = [
   testImageCompletionMarkerIsStrippedFromCanonicalHistory,
   testImageCompletionMarkerOnlyLeavesTheImage,
   testStoredAssistantMessageDropsLegacyAgentProcessSummary,
+  testCanonicalHistoryRestoresLlmFollowUpSuggestions,
 ];

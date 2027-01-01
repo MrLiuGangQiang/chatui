@@ -17,6 +17,24 @@ function cloneList(list) {
   return (Array.isArray(list) ? list : []).map(item => ({ ...item }));
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function waitFor(predicate, attempts = 30) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (predicate()) return true;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return !!predicate();
+}
+
 function makeFixture(overrides = {}) {
   const session = overrides.session || {
     id: 'session-agent',
@@ -196,6 +214,7 @@ function makeFixture(overrides = {}) {
         turnId: `turn:${sessionId}:${submissionId || sequence}`,
       }),
     },
+    generateFollowUpSuggestions: async () => [],
     showRunError: (sessionId, error) => calls.errors.push({ sessionId, error }),
     toast: () => {},
     isRunStopped: id => state.activeRuns.get(id)?.stopped === true,
@@ -883,6 +902,18 @@ async function testRunAgentStreamsTraceAndCommitsFinalText() {
     metrics: { durationMs: 1200 },
   };
   let startPayload = null;
+  let followUpRequest = null;
+  let followUpCalls = 0;
+  let markFollowUpStarted;
+  const followUpStarted = new Promise(resolve => { markFollowUpStarted = resolve; });
+  let resolveFollowUp;
+  const followUpResult = new Promise(resolve => { resolveFollowUp = resolve; });
+  fixture.deps.generateFollowUpSuggestions = options => {
+    followUpCalls += 1;
+    followUpRequest = options;
+    markFollowUpStarted();
+    return followUpResult;
+  };
   fixture.deps.startAgentJob = async options => {
     startPayload = options;
     return { id: options.jobId, status: 'running', agentTrace: traceRunning, data: { choices: [{ message: { content: '' } }] } };
@@ -930,6 +961,26 @@ async function testRunAgentStreamsTraceAndCommitsFinalText() {
   assert.ok(assistant);
   assert.strictEqual(assistant.agentText, '最终回答');
   assert.strictEqual(assistant.content, '最终回答');
+  assert.strictEqual(Object.hasOwn(result, 'followUpSuggestions'), false,
+    'main completion must resolve without waiting for quick suggestions');
+  assert.strictEqual(Object.hasOwn(assistant, 'followUpSuggestions'), false);
+  assert.strictEqual(node.__chatuiFollowUpSuggestions, undefined);
+  await followUpStarted;
+  assert.strictEqual(followUpCalls, 1);
+  assert.strictEqual(followUpRequest.model, startPayload.request.model.agent || startPayload.request.model.chat);
+  assert.strictEqual(followUpRequest.reasoningEnabled, true);
+  assert.strictEqual(followUpRequest.reasoningEffort, 'high');
+  assert.ok(followUpRequest.messages.some(message => message.role === 'user' && message.content.includes('请处理这个任务')));
+  assert.ok(!followUpRequest.messages.some(message => message.role === 'assistant' && message.content === '最终回答'));
+  resolveFollowUp(['最相关', '次相关', '第三相关', '第四相关']);
+  for (let attempt = 0; attempt < 20 && !node.__chatuiFollowUpSuggestions?.length; attempt += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const savedAfterFollowUp = fixture.calls.savedMessages.at(-1).messages;
+  const assistantAfterFollowUp = savedAfterFollowUp.find(message => message.role === 'assistant');
+  assert.deepStrictEqual(assistantAfterFollowUp.followUpSuggestions, ['最相关', '次相关', '第三相关']);
+  assert.deepStrictEqual(node.__chatuiFollowUpSuggestions, ['最相关', '次相关', '第三相关']);
+  assert.strictEqual(node.dataset.followUpSuggestions, JSON.stringify(['最相关', '次相关', '第三相关']));
   const finalMessageUpdate = [...fixture.calls.messageUpdates].reverse().find(item => item.options?.rawText === '最终回答');
   assert.ok(finalMessageUpdate, 'final answer should reach the DOM update path');
   assert.strictEqual(finalMessageUpdate.html, '最终回答',
@@ -942,6 +993,122 @@ async function testRunAgentStreamsTraceAndCommitsFinalText() {
   assert.strictEqual(fixture.liveItem.jobId, '');
   assert.strictEqual(fixture.calls.persistedStorage.has(fixture.session.id), false);
   assert.strictEqual(fixture.state.followingAgentJobs.size, 0);
+}
+
+async function testAsyncFollowUpFailureIsSilent() {
+  const fixture = makeFixture();
+  let calls = 0;
+  fixture.deps.generateFollowUpSuggestions = async () => {
+    calls += 1;
+    await new Promise(resolve => setImmediate(resolve));
+    throw new Error('follow-up upstream unavailable');
+  };
+  fixture.deps.startAgentJob = async ({ jobId }) => ({ id: jobId, status: 'running', data: { choices: [{ message: { content: '' } }] } });
+  fixture.deps.waitJobEvent = async ({ onUpdate }) => {
+    const finalJob = {
+      id: 'agentjob-followup-fail',
+      status: 'done',
+      data: { choices: [{ message: { content: '主回答仍然成功' } }] },
+    };
+    onUpdate(finalJob);
+    return finalJob;
+  };
+
+  const result = await agentWorkflow.createAgentWorkflow(fixture.deps).runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-followup-fail',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+  await waitFor(() => calls === 1);
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.finalText, '主回答仍然成功');
+  const assistant = fixture.session.messages.find(message => message.role === 'assistant');
+  assert.ok(assistant);
+  assert.strictEqual(Object.hasOwn(assistant, 'followUpSuggestions'), false);
+  assert.strictEqual(fixture.calls.errors.length, 0);
+}
+
+async function testAsyncFollowUpsBindToOriginalAssistantAfterLaterTurn() {
+  const fixture = makeFixture();
+  const pending = deferred();
+  let resolved = false;
+  fixture.deps.generateFollowUpSuggestions = () => pending.promise.then(value => {
+    resolved = true;
+    return value;
+  });
+  fixture.deps.startAgentJob = async ({ jobId }) => ({ id: jobId, status: 'running', data: { choices: [{ message: { content: '' } }] } });
+  fixture.deps.waitJobEvent = async ({ onUpdate }) => {
+    const finalJob = {
+      id: 'agentjob-followup-later',
+      status: 'done',
+      data: { choices: [{ message: { content: '第一轮回答' } }] },
+    };
+    onUpdate(finalJob);
+    return finalJob;
+  };
+
+  await agentWorkflow.createAgentWorkflow(fixture.deps).runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-followup-later',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+  assert.strictEqual(resolved, false, 'primary answer must complete before the suggestion request resolves');
+  const originalAssistant = fixture.session.messages.find(message => message.role === 'assistant');
+  assert.ok(originalAssistant?.id);
+  fixture.session.messages.push(
+    { id: 'later-user', role: 'user', content: '下一问', rawText: '下一问', messageIndex: '2' },
+    { id: 'later-assistant', role: 'assistant', content: '下一答', rawText: '下一答', responseIndex: '3' },
+  );
+  pending.resolve(['查原任务详情', '对比原任务结果']);
+
+  assert.ok(await waitFor(() => (fixture.session.messages.find(message => message.id === originalAssistant.id)?.followUpSuggestions || []).length === 2));
+  const updatedOriginal = fixture.session.messages.find(message => message.id === originalAssistant.id);
+  const laterAssistant = fixture.session.messages.find(message => message.id === 'later-assistant');
+  assert.deepStrictEqual(updatedOriginal.followUpSuggestions, ['查原任务详情', '对比原任务结果']);
+  assert.strictEqual(Object.hasOwn(laterAssistant, 'followUpSuggestions'), false);
+  assert.strictEqual(laterAssistant.content, '下一答');
+}
+
+async function testStaleAsyncFollowUpsDoNotReplaceRegeneratedAnswer() {
+  const fixture = makeFixture();
+  const pending = deferred();
+  fixture.deps.generateFollowUpSuggestions = () => pending.promise;
+  fixture.deps.startAgentJob = async ({ jobId }) => ({ id: jobId, status: 'running', data: { choices: [{ message: { content: '' } }] } });
+  fixture.deps.waitJobEvent = async ({ onUpdate }) => {
+    const finalJob = {
+      id: 'agentjob-followup-stale',
+      status: 'done',
+      data: { choices: [{ message: { content: '旧回答' } }] },
+    };
+    onUpdate(finalJob);
+    return finalJob;
+  };
+
+  await agentWorkflow.createAgentWorkflow(fixture.deps).runAgent({
+    sessionId: fixture.session.id,
+    jobId: 'agentjob-followup-stale',
+    promptText: '请处理这个任务',
+    responseIndex: 1,
+    liveItem: fixture.liveItem,
+    assistantNode: fixture.node,
+  });
+  const assistant = fixture.session.messages.find(message => message.role === 'assistant');
+  assistant.content = '重新生成的回答';
+  assistant.agentText = '重新生成的回答';
+  pending.resolve(['旧回答的建议']);
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.strictEqual(Object.hasOwn(assistant, 'followUpSuggestions'), false);
+  assert.strictEqual(fixture.node.__chatuiFollowUpSuggestions, undefined);
+  assert.strictEqual(assistant.agentText, '重新生成的回答');
 }
 
 async function testAgentTraceKeepsPrepareRowWhenUnderstandingStarts() {
@@ -4817,6 +4984,9 @@ module.exports = [
   testBuildAgentMessagesRecallRespectsReplacementCutoff,
   testBuildAgentMessagesClosesSupersededUserRequestBeforeNewQuestion,
   testRunAgentStreamsTraceAndCommitsFinalText,
+  testAsyncFollowUpFailureIsSilent,
+  testAsyncFollowUpsBindToOriginalAssistantAfterLaterTurn,
+  testStaleAsyncFollowUpsDoNotReplaceRegeneratedAnswer,
   testAgentTraceKeepsPrepareRowWhenUnderstandingStarts,
   testAgentWorkflowStreamsNarrationIntoCardThenHidesCardForFinalAnswer,
   testAgentWorkflowStreamsSearchOutputInsideLiveToolCard,

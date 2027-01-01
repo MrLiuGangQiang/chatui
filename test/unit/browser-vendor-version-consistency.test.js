@@ -23,6 +23,18 @@ function testBrowserVendorPackagesStayInSync() {
       installedPath: 'node_modules/dompurify/dist/purify.min.js',
     },
     {
+      packageName: 'markdown-it',
+      resourceId: 'markdown-it',
+      vendorPath: 'vendor/markdown-it.min.js',
+      installedPath: 'node_modules/markdown-it/dist/markdown-it.min.js',
+    },
+    {
+      packageName: 'katex',
+      resourceId: 'katex',
+      vendorPath: 'vendor/katex.min.js',
+      installedPath: 'node_modules/katex/dist/katex.min.js',
+    },
+    {
       packageName: 'mermaid',
       resourceId: 'mermaid',
       vendorPath: 'vendor/mermaid.min.js',
@@ -47,6 +59,32 @@ function testBrowserVendorPackagesStayInSync() {
     const installed = fs.readFileSync(path.join(ROOT, item.installedPath));
     assert.strictEqual(Buffer.compare(vendor, installed), 0,
       `${item.vendorPath} must be byte-identical to the installed ${item.packageName} distribution`);
+  }
+}
+
+function testKatexStylesAndFontsStayInSync() {
+  const version = packageJson.devDependencies.katex;
+  const cssResource = dependencyLoader.resources.styles.find(candidate => candidate.id === 'katex-css');
+  assert.ok(cssResource, 'katex-css must remain registered in the browser dependency loader');
+  assert.ok(cssResource.cdn.includes(`/katex/${version}/`),
+    'the KaTeX CSS CDN fallback must use the package version shipped locally');
+
+  const vendorCss = fs.readFileSync(path.join(ROOT, 'vendor/katex.min.css'));
+  const installedCss = fs.readFileSync(path.join(ROOT, 'node_modules/katex/dist/katex.min.css'));
+  assert.strictEqual(Buffer.compare(vendorCss, installedCss), 0,
+    'vendor/katex.min.css must be byte-identical to the installed KaTeX distribution');
+
+  const installedFontsDir = path.join(ROOT, 'node_modules/katex/dist/fonts');
+  const vendorFontsDir = path.join(ROOT, 'vendor/fonts');
+  const installedFonts = fs.readdirSync(installedFontsDir).sort();
+  const vendorFonts = fs.readdirSync(vendorFontsDir).sort();
+  assert.deepStrictEqual(vendorFonts, installedFonts,
+    'vendor/fonts must contain exactly the KaTeX font set shipped by the installed package');
+  for (const font of installedFonts) {
+    assert.strictEqual(Buffer.compare(
+      fs.readFileSync(path.join(vendorFontsDir, font)),
+      fs.readFileSync(path.join(installedFontsDir, font)),
+    ), 0, `vendor/fonts/${font} must match the installed KaTeX distribution`);
   }
 }
 
@@ -84,6 +122,7 @@ function testDependencyLoaderHasExplicitCacheRevision() {
 
 module.exports = [
   testBrowserVendorPackagesStayInSync,
+  testKatexStylesAndFontsStayInSync,
   testModernScreenshotVendorMatchesInstalledVersion,
   testUndiciDependencyAndOverrideStayInSync,
   testDependencyLoaderHasExplicitCacheRevision,

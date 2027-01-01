@@ -1,6 +1,6 @@
 {
   "name": "chatui",
-  "version": "2.2.74",
+  "version": "2.2.75",
   "private": true,
   "description": "ChatUI 是一个轻量、无需前端构建、可直接部署的 OpenAI 兼容接口 Web 工具。它同时支持聊天、生图、图片编辑、附件上传、Markdown、数学公式、代码复制、思考内容展示和模型配置。",
   "main": "server.js",
@@ -36,21 +36,21 @@
     "jszip": "^3.10.1",
     "pg": "^8.21.0",
     "sql.js": "1.17.0",
-    "undici": "7.29.0"
+    "undici": "7.30.5"
   },
   "engines": {
     "node": ">=20.19.0"
   },
   "overrides": {
-    "undici": "7.29.0"
+    "undici": "7.30.5"
   },
   "devDependencies": {
-    "dompurify": "3.4.13",
+    "dompurify": "3.5.3",
     "highlight.js": "^11.11.1",
     "jsdom": "^29.1.1",
-    "katex": "^0.16.47",
+    "katex": "0.19.8",
     "linkify-it": "6.1.0",
-    "markdown-it": "^14.2.0",
+    "markdown-it": "14.5.0",
     "markdown-it-abbr": "^2.0.0",
     "markdown-it-deflist": "^3.0.1",
     "markdown-it-emoji": "^3.0.0",
@@ -61,7 +61,7 @@
     "markdown-it-sup": "^2.0.0",
     "markdown-it-task-lists": "^2.1.1",
     "markdown-it-texmath": "^1.0.0",
-    "mermaid": "11.16.1",
+    "mermaid": "13.0.0",
     "modern-screenshot": "4.7.0"
   }
 }

@@ -392,7 +392,7 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   const inputStackIndex = html.indexOf('<div class="input-stack">', composerStart);
   assert.ok(composerStart >= 0 && suggestionsIndex > composerStart && suggestionsIndex < inputStackIndex,
     'quick follow-up cards must sit directly above the composer input stack');
-  assert.ok(html.includes('styles/composer.css?v=1.17.16-mobile-wrap'));
+  assert.ok(html.includes('styles/composer.css?v=1.17.15-mobile-tips'));
   assert.ok(html.includes('shared/agent-contract.js?v=1.2.1-complete-follow-up-context'));
   assert.ok(html.includes('client/core/message-primitives.js?v=1.2.1-quote-turn-identity'),
     'the old rule-based message extractor must remain removed from the cache manifest');
@@ -413,8 +413,7 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('.follow-up-card-wrap.is-touch-tip-send .follow-up-card-tip-send'));
   assert.ok(css.includes('.follow-up-card-wrap.is-touch-tip-edit .follow-up-card-tip-edit'));
   assert.ok(css.includes('padding:34px 0 0!important;'));
-  assert.ok(css.includes('top:4px!important;'));
-  assert.ok(css.includes('position:static!important;'));
+  assert.ok(css.includes('bottom:calc(100% + 4px)!important;'));
   assert.ok(!css.includes('.follow-up-card-tip{display:none!important;}'));
   assert.ok(css.includes('.composer .follow-up-card,'));
   assert.ok(css.includes('.composer .follow-up-card-main{'));
@@ -428,7 +427,7 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('width:100%!important'));
   assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,44px)!important'));
   assert.ok(css.includes('height:var(--follow-up-card-expanded-height,var(--follow-up-card-collapsed-height,44px))!important'));
-  assert.ok(css.includes('grid-template-columns:minmax(0,1fr)!important;'));
+  assert.ok(css.includes('width:220px!important'));
   assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,40px)!important'));
   assert.ok(css.includes('border-radius:12px!important'));
   assert.ok(css.includes('.follow-up-card-icon{'));
@@ -439,9 +438,7 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('align-self:stretch!important;height:auto!important;min-width:0!important;'));
   assert.ok(css.includes('backdrop-filter:none!important'));
   assert.ok(css.includes('pointer-events:auto!important'));
-  assert.ok(css.includes('overflow:visible!important'));
-  assert.ok(!css.includes('overflow-x:auto!important'));
-  assert.ok(!css.includes('scroll-snap-type:x proximity!important'));
+  assert.ok(css.includes('overflow-x:auto!important'));
   assert.ok(css.includes('.follow-up-card-arrow:hover'));
   assert.ok(css.includes(':focus-visible{outline:'));
   assert.ok(css.includes('align-items:end!important'));

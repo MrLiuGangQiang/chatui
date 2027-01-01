@@ -15,7 +15,7 @@ const SUGGESTIONS = [
   '继续检查问题',
 ];
 
-function createControllerFixture() {
+function createControllerFixture({ mobile = false } = {}) {
   const dom = new JSDOM(`<!doctype html>
     <html><body>
       <main id="messages"></main>
@@ -43,6 +43,17 @@ function createControllerFixture() {
   let inputEvents = 0;
   let submitCalls = 0;
   let lastSubmitEvent = null;
+  let currentTime = 1000;
+  window.matchMedia = query => ({
+    matches: mobile && query === '(max-width: 640px)',
+    media: query,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return false; },
+  });
 
   prompt.addEventListener('input', () => { inputEvents += 1; });
   composer.addEventListener('submit', event => {
@@ -64,6 +75,7 @@ function createControllerFixture() {
     requestAnimationFrame: callback => { callback(); return 0; },
     cancelAnimationFrame: () => {},
     Event: window.Event,
+    now: () => currentTime,
   });
   assert.ok(controller, 'controller should bind when its DOM and contract are available');
 
@@ -80,6 +92,9 @@ function createControllerFixture() {
     uploadProgress,
     quoteBar,
     controller,
+    advanceTime(ms) {
+      currentTime += Number(ms || 0);
+    },
     counts: () => ({ inputEvents, submitCalls }),
     lastSubmitEvent: () => lastSubmitEvent,
     dispose() {
@@ -171,10 +186,13 @@ function testFollowUpControllerRendersOnlyLlmSuggestionsInOrder() {
     assert.strictEqual(cards[0].querySelector('.follow-up-card-main').dataset.tooltip, '点击直接发送');
     assert.strictEqual(cards[0].querySelector('.follow-up-card-arrow').dataset.tooltip, '点击编辑任务');
     const sendTip = firstWrapper.querySelector('.follow-up-card-tip-send');
+    const mobileSendTip = firstWrapper.querySelector('.follow-up-card-tip-mobile-send');
     const editTip = firstWrapper.querySelector('.follow-up-card-tip-edit');
     assert.strictEqual(sendTip?.textContent, '点击直接发送');
+    assert.strictEqual(mobileSendTip?.textContent, '单击展开，双击发送');
     assert.strictEqual(editTip?.textContent, '点击编辑任务');
     assert.strictEqual(sendTip?.getAttribute('aria-hidden'), 'true');
+    assert.strictEqual(mobileSendTip?.getAttribute('aria-hidden'), 'true');
     assert.strictEqual(editTip?.getAttribute('aria-hidden'), 'true');
     assert.strictEqual(cards[0].querySelector('.follow-up-card-main').getAttribute('aria-label'), '发送：' + SUGGESTIONS[0]);
     assert.strictEqual(cards[0].querySelector('.follow-up-card-arrow').getAttribute('aria-label'), '填入输入框编辑：' + SUGGESTIONS[0]);
@@ -384,6 +402,132 @@ function testFollowUpTouchPressShowsScopedTips() {
   }
 }
 
+function dispatchTap(fixture, target, { detail = 1 } = {}) {
+  const event = new fixture.window.MouseEvent('click', {
+    bubbles: true,
+    cancelable: true,
+    detail,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function dispatchPointer(fixture, target, type, options = {}) {
+  const event = new fixture.window.Event(type, { bubbles: true, cancelable: true });
+  const properties = {
+    pointerType: options.pointerType ?? 'touch',
+    pointerId: options.pointerId ?? 7,
+    clientX: options.clientX ?? 0,
+    clientY: options.clientY ?? 0,
+  };
+  for (const [key, value] of Object.entries(properties)) {
+    Object.defineProperty(event, key, { configurable: true, value });
+  }
+  target.dispatchEvent(event);
+  return event;
+}
+
+function testFollowUpMobileTapExpandsAndDoubleTapSends() {
+  const fixture = createControllerFixture({ mobile: true });
+  try {
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0], SUGGESTIONS[1]] });
+    fixture.controller.sync();
+    const cards = [...fixture.container.querySelectorAll('.follow-up-card')];
+    const firstMain = cards[0].querySelector('.follow-up-card-main');
+    const secondMain = cards[1].querySelector('.follow-up-card-main');
+
+    dispatchTap(fixture, firstMain);
+    assert.ok(cards[0].classList.contains('is-expanded'),
+      'the first mobile tap must expand the card instead of sending it');
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 0, submitCalls: 0 });
+
+    dispatchTap(fixture, secondMain);
+    assert.ok(cards[1].classList.contains('is-expanded'));
+    assert.ok(!cards[0].classList.contains('is-expanded'), 'only one mobile card should stay expanded');
+    assert.strictEqual(fixture.counts().submitCalls, 0);
+
+    fixture.advanceTime(350);
+    dispatchTap(fixture, secondMain);
+    assert.ok(!cards[1].classList.contains('is-expanded'),
+      'a slow second tap must collapse the card rather than count as a double tap');
+    assert.strictEqual(fixture.counts().submitCalls, 0);
+
+    fixture.advanceTime(350);
+    dispatchTap(fixture, secondMain);
+    assert.ok(cards[1].classList.contains('is-expanded'));
+    fixture.advanceTime(120);
+    dispatchTap(fixture, secondMain);
+
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 0, submitCalls: 1 },
+      'a double tap must send directly without staging the prompt');
+    assert.strictEqual(fixture.prompt.value, '');
+    assert.strictEqual(fixture.lastSubmitEvent().__chatuiPromptOverride, SUGGESTIONS[1]);
+    assert.strictEqual(fixture.container.hidden, true);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpMobileSwipeSuppressesTapAndScrollCollapsesExpansion() {
+  const fixture = createControllerFixture({ mobile: true });
+  try {
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    const card = fixture.container.querySelector('.follow-up-card');
+    const wrapper = card.parentElement;
+    const main = card.querySelector('.follow-up-card-main');
+
+    dispatchTap(fixture, main);
+    assert.ok(card.classList.contains('is-expanded'));
+
+    dispatchPointer(fixture, main, 'pointerdown', { clientX: 220, clientY: 100 });
+    assert.ok(wrapper.classList.contains('is-touch-tip-send'));
+    dispatchPointer(fixture, fixture.document, 'pointermove', { clientX: 160, clientY: 102 });
+    assert.ok(!card.classList.contains('is-expanded'), 'a horizontal swipe must collapse the expanded card');
+    dispatchPointer(fixture, fixture.document, 'pointerup', { clientX: 150, clientY: 102 });
+    dispatchTap(fixture, main);
+    assert.ok(!card.classList.contains('is-expanded'),
+      'the synthetic click after a swipe must not expand or send the card');
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 0, submitCalls: 0 });
+    assert.ok(!wrapper.classList.contains('is-touch-tip-send'));
+
+    fixture.advanceTime(450);
+    dispatchTap(fixture, main);
+    assert.ok(card.classList.contains('is-expanded'));
+    fixture.container.dispatchEvent(new fixture.window.Event('scroll'));
+    assert.ok(!card.classList.contains('is-expanded'), 'scrolling the mobile card strip must clear expansion');
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpMobileKeyboardActivationAndEditStayAvailable() {
+  const fixture = createControllerFixture({ mobile: true });
+  try {
+    setAssistantMessage(fixture, { suggestions: [SUGGESTIONS[0]] });
+    fixture.controller.sync();
+    let card = fixture.container.querySelector('.follow-up-card');
+    const editButton = card.querySelector('.follow-up-card-arrow');
+    dispatchTap(fixture, editButton);
+    assert.strictEqual(fixture.prompt.value, SUGGESTIONS[0]);
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 1, submitCalls: 0 });
+    assert.strictEqual(fixture.document.activeElement, fixture.prompt);
+
+    fixture.prompt.value = '';
+    fixture.prompt.dispatchEvent(new fixture.window.Event('input', { bubbles: true }));
+    card = fixture.container.querySelector('.follow-up-card');
+    assert.ok(card, 'clearing the draft must restore the mobile cards');
+    const main = card.querySelector('.follow-up-card-main');
+    dispatchTap(fixture, main, { detail: 0 });
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 2, submitCalls: 1 },
+      'keyboard or assistive activation must keep the direct-send action available');
+    assert.strictEqual(fixture.lastSubmitEvent().__chatuiPromptOverride, SUGGESTIONS[0]);
+    assert.strictEqual(fixture.container.hidden, true);
+  } finally {
+    fixture.dispose();
+  }
+}
+
 function testFollowUpCardWiringAndStylesAreBundled() {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'styles', 'composer.css'), 'utf8');
@@ -392,14 +536,14 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   const inputStackIndex = html.indexOf('<div class="input-stack">', composerStart);
   assert.ok(composerStart >= 0 && suggestionsIndex > composerStart && suggestionsIndex < inputStackIndex,
     'quick follow-up cards must sit directly above the composer input stack');
-  assert.ok(html.includes('styles/composer.css?v=1.17.15-mobile-tips'));
+  assert.ok(html.includes('styles/composer.css?v=1.17.17-mobile-gestures'));
   assert.ok(html.includes('shared/agent-contract.js?v=1.2.1-complete-follow-up-context'));
   assert.ok(html.includes('client/core/message-primitives.js?v=1.2.1-quote-turn-identity'),
     'the old rule-based message extractor must remain removed from the cache manifest');
   assert.ok(html.includes('client/services/agent-service.js?v=1.1.0-follow-up-suggestions'));
   assert.ok(html.includes('client/app/agent-workflow.js?v=1.4.0-async-follow-up'));
   assert.ok(html.includes('client/app/submit-workflow.js?v=1.5.17-direct-prompt-override'));
-  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.14-touch-tips'));
+  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.15-mobile-gestures'));
 
   assert.ok(css.includes('.follow-up-suggestions{'));
   assert.ok(css.includes('.follow-up-suggestions[hidden]{display:none!important;}'));
@@ -414,6 +558,12 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('.follow-up-card-wrap.is-touch-tip-edit .follow-up-card-tip-edit'));
   assert.ok(css.includes('padding:34px 0 0!important;'));
   assert.ok(css.includes('bottom:calc(100% + 4px)!important;'));
+  assert.ok(css.includes('scroll-snap-type:x mandatory!important;'));
+  assert.ok(css.includes('scroll-snap-align:start!important;'));
+  assert.ok(css.includes('scroll-snap-stop:always!important;'));
+  assert.ok(css.includes('touch-action:manipulation!important;'));
+  assert.ok(css.includes('.follow-up-card-wrap .follow-up-card-tip-send{display:none!important;}'));
+  assert.ok(css.includes('.follow-up-card-wrap .follow-up-card-tip-mobile-send{display:block!important;}'));
   assert.ok(!css.includes('.follow-up-card-tip{display:none!important;}'));
   assert.ok(css.includes('.composer .follow-up-card,'));
   assert.ok(css.includes('.composer .follow-up-card-main{'));
@@ -427,6 +577,9 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('width:100%!important'));
   assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,44px)!important'));
   assert.ok(css.includes('height:var(--follow-up-card-expanded-height,var(--follow-up-card-collapsed-height,44px))!important'));
+  assert.ok(css.includes('height:var(--follow-up-card-expanded-height,var(--follow-up-card-collapsed-height,40px))!important'));
+  assert.ok(css.includes('.composer .follow-up-card.is-expanded .follow-up-card-text{'));
+  assert.ok(css.includes('@media (min-width:641px){'));
   assert.ok(css.includes('width:220px!important'));
   assert.ok(css.includes('height:var(--follow-up-card-collapsed-height,40px)!important'));
   assert.ok(css.includes('border-radius:12px!important'));
@@ -472,5 +625,8 @@ module.exports = [
   testFollowUpControllerProtectsDraftsAndBusyState,
   testFollowUpCardsOnlyExpandWhenTextIsTruncated,
   testFollowUpTouchPressShowsScopedTips,
+  testFollowUpMobileTapExpandsAndDoubleTapSends,
+  testFollowUpMobileSwipeSuppressesTapAndScrollCollapsesExpansion,
+  testFollowUpMobileKeyboardActivationAndEditStayAvailable,
   testFollowUpCardWiringAndStylesAreBundled,
 ];

@@ -427,6 +427,17 @@ function dispatchPointer(fixture, target, type, options = {}) {
   return event;
 }
 
+function dispatchTouch(fixture, target, type, { clientX = 0, clientY = 0 } = {}) {
+  const event = new fixture.window.Event(type, { bubbles: true, cancelable: true });
+  const point = { identifier: 1, clientX, clientY, pageX: clientX, pageY: clientY };
+  const activeTouches = type === 'touchend' || type === 'touchcancel' ? [] : [point];
+  Object.defineProperty(event, 'touches', { configurable: true, value: activeTouches });
+  Object.defineProperty(event, 'targetTouches', { configurable: true, value: activeTouches });
+  Object.defineProperty(event, 'changedTouches', { configurable: true, value: [point] });
+  target.dispatchEvent(event);
+  return event;
+}
+
 function testFollowUpMobileTapExpandsAndDoubleTapSends() {
   const fixture = createControllerFixture({ mobile: true });
   try {
@@ -463,6 +474,62 @@ function testFollowUpMobileTapExpandsAndDoubleTapSends() {
     assert.strictEqual(fixture.prompt.value, '');
     assert.strictEqual(fixture.lastSubmitEvent().__chatuiPromptOverride, SUGGESTIONS[1]);
     assert.strictEqual(fixture.container.hidden, true);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+function testFollowUpMobileTouchSwipeMovesAndSnapsStrip() {
+  const fixture = createControllerFixture({ mobile: true });
+  try {
+    setAssistantMessage(fixture, { suggestions: SUGGESTIONS.slice(0, 3) });
+    fixture.controller.sync();
+    const { container } = fixture;
+    Object.defineProperty(container, 'clientWidth', { configurable: true, value: 374 });
+    Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 672 });
+    container.scrollLeft = 0;
+    container.getBoundingClientRect = () => ({
+      left: 8, right: 382, top: 0, bottom: 74, width: 374, height: 74, x: 8, y: 0,
+      toJSON() { return this; },
+    });
+    const wrappers = [...container.querySelectorAll('.follow-up-card-wrap')];
+    wrappers.forEach((wrapper, index) => {
+      wrapper.getBoundingClientRect = () => {
+        const left = 8 + index * 226 - Number(container.scrollLeft || 0);
+        return {
+          left, right: left + 220, top: 34, bottom: 74, width: 220, height: 40, x: left, y: 34,
+          toJSON() { return this; },
+        };
+      };
+    });
+    const main = wrappers[0].querySelector('.follow-up-card-main');
+    const secondMain = wrappers[1].querySelector('.follow-up-card-main');
+
+    dispatchTouch(fixture, main, 'touchstart', { clientX: 220, clientY: 60 });
+    fixture.advanceTime(16);
+    dispatchTouch(fixture, main, 'touchmove', { clientX: 170, clientY: 61 });
+    assert.ok(container.classList.contains('is-touch-dragging'), 'horizontal touch drag must lock the strip');
+    assert.ok(container.scrollLeft >= 45 && container.scrollLeft <= 55,
+      'dragging left must move the card strip without relying on Safari native overflow scrolling');
+
+    fixture.advanceTime(16);
+    dispatchTouch(fixture, main, 'touchmove', { clientX: 70, clientY: 61 });
+    assert.ok(container.scrollLeft >= 145 && container.scrollLeft <= 155);
+
+    dispatchTouch(fixture, main, 'touchend', { clientX: 70, clientY: 61 });
+    assert.strictEqual(container.scrollLeft, 226, 'releasing the swipe must snap to the next card');
+    assert.ok(!container.classList.contains('is-touch-dragging'));
+
+    dispatchTouch(fixture, secondMain, 'touchstart', { clientX: 120, clientY: 60 });
+    fixture.advanceTime(16);
+    dispatchTouch(fixture, secondMain, 'touchmove', { clientX: 170, clientY: 61 });
+    assert.ok(container.scrollLeft >= 171 && container.scrollLeft <= 181);
+    dispatchTouch(fixture, secondMain, 'touchend', { clientX: 170, clientY: 61 });
+    assert.strictEqual(container.scrollLeft, 0, 'swiping right must return to the previous card');
+
+    dispatchTap(fixture, main);
+    assert.deepStrictEqual(fixture.counts(), { inputEvents: 0, submitCalls: 0 });
+    assert.ok(!wrappers[0].querySelector('.follow-up-card').classList.contains('is-expanded'));
   } finally {
     fixture.dispose();
   }
@@ -536,14 +603,14 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   const inputStackIndex = html.indexOf('<div class="input-stack">', composerStart);
   assert.ok(composerStart >= 0 && suggestionsIndex > composerStart && suggestionsIndex < inputStackIndex,
     'quick follow-up cards must sit directly above the composer input stack');
-  assert.ok(html.includes('styles/composer.css?v=1.17.17-mobile-gestures'));
+  assert.ok(html.includes('styles/composer.css?v=1.17.18-safari-swipe'));
   assert.ok(html.includes('shared/agent-contract.js?v=1.2.1-complete-follow-up-context'));
   assert.ok(html.includes('client/core/message-primitives.js?v=1.2.1-quote-turn-identity'),
     'the old rule-based message extractor must remain removed from the cache manifest');
   assert.ok(html.includes('client/services/agent-service.js?v=1.1.0-follow-up-suggestions'));
   assert.ok(html.includes('client/app/agent-workflow.js?v=1.4.0-async-follow-up'));
   assert.ok(html.includes('client/app/submit-workflow.js?v=1.5.17-direct-prompt-override'));
-  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.15-mobile-gestures'));
+  assert.ok(html.includes('client/ui/message-actions.js?v=1.11.16-safari-swipe'));
 
   assert.ok(css.includes('.follow-up-suggestions{'));
   assert.ok(css.includes('.follow-up-suggestions[hidden]{display:none!important;}'));
@@ -561,7 +628,8 @@ function testFollowUpCardWiringAndStylesAreBundled() {
   assert.ok(css.includes('scroll-snap-type:x mandatory!important;'));
   assert.ok(css.includes('scroll-snap-align:start!important;'));
   assert.ok(css.includes('scroll-snap-stop:always!important;'));
-  assert.ok(css.includes('touch-action:manipulation!important;'));
+  assert.ok(css.includes('touch-action:pan-y!important;'));
+  assert.ok(css.includes('.follow-up-suggestions.is-touch-dragging{scroll-snap-type:none!important;'));
   assert.ok(css.includes('.follow-up-card-wrap .follow-up-card-tip-send{display:none!important;}'));
   assert.ok(css.includes('.follow-up-card-wrap .follow-up-card-tip-mobile-send{display:block!important;}'));
   assert.ok(!css.includes('.follow-up-card-tip{display:none!important;}'));
@@ -626,6 +694,7 @@ module.exports = [
   testFollowUpCardsOnlyExpandWhenTextIsTruncated,
   testFollowUpTouchPressShowsScopedTips,
   testFollowUpMobileTapExpandsAndDoubleTapSends,
+  testFollowUpMobileTouchSwipeMovesAndSnapsStrip,
   testFollowUpMobileSwipeSuppressesTapAndScrollCollapsesExpansion,
   testFollowUpMobileKeyboardActivationAndEditStayAvailable,
   testFollowUpCardWiringAndStylesAreBundled,

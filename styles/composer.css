@@ -273,6 +273,7 @@ body.session-sidebar-collapsed .composer.compact-composer{
     -webkit-overflow-scrolling:touch!important;
     scrollbar-width:none!important;
   }
+  .follow-up-suggestions.is-touch-dragging{scroll-snap-type:none!important;scroll-behavior:auto!important;}
   .follow-up-suggestions::-webkit-scrollbar{display:none!important;}
   .follow-up-card-wrap{
     flex:0 0 220px!important;
@@ -281,7 +282,7 @@ body.session-sidebar-collapsed .composer.compact-composer{
     max-width:220px!important;
     scroll-snap-align:start!important;
     scroll-snap-stop:always!important;
-    touch-action:pan-x pan-y!important;
+    touch-action:pan-y!important;
     pointer-events:auto!important;
   }
   .follow-up-card-wrap:has(.follow-up-card.is-expanded){z-index:4!important;}
@@ -295,7 +296,7 @@ body.session-sidebar-collapsed .composer.compact-composer{
     height:var(--follow-up-card-collapsed-height,40px)!important;
     min-height:var(--follow-up-card-collapsed-height,40px)!important;
     font-size:12px!important;
-    touch-action:manipulation!important;
+    touch-action:pan-y!important;
     -webkit-user-select:none!important;
     user-select:none!important;
   }

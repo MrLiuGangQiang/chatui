@@ -159,6 +159,7 @@ function createFollowUpActionsController({
   let scheduled = false;
   let frameId = 0;
   let observer = null;
+  let touchSwipe = null;
   let activeTouch = null;
   let touchClickAt = -Infinity;
   let suppressTapUntil = -Infinity;
@@ -171,6 +172,7 @@ function createFollowUpActionsController({
   const SWIPE_SUPPRESS_MS = 400;
 
   function hide() {
+    resetTouchSwipe();
     activeTouch = null;
     touchClickAt = -Infinity;
     suppressTapUntil = -Infinity;
@@ -194,6 +196,11 @@ function createFollowUpActionsController({
     const expanded = !card.classList?.contains?.('is-expanded');
     collapseExpandedCards(card);
     card.classList?.toggle?.('is-expanded', expanded);
+  }
+
+  function resetTouchSwipe() {
+    touchSwipe = null;
+    container.classList?.remove?.('is-touch-dragging');
   }
 
   function hasDraft() {
@@ -308,6 +315,7 @@ function createFollowUpActionsController({
   function render(suggestions) {
     const signature = suggestions.join('\u0001');
     if (signature === lastSignature && !container.hidden) return;
+    resetTouchSwipe();
     activeTouch = null;
     touchClickAt = -Infinity;
     suppressTapUntil = -Infinity;
@@ -430,6 +438,147 @@ function createFollowUpActionsController({
     collapseExpandedCards();
   }
 
+  function readTouchPoint(event, preferChanged = false) {
+    const primary = preferChanged ? event?.changedTouches : event?.touches;
+    const fallback = preferChanged ? event?.touches : event?.changedTouches;
+    const touch = primary?.[0] || fallback?.[0];
+    if (!touch) return null;
+    return { x: Number(touch.clientX || 0), y: Number(touch.clientY || 0) };
+  }
+
+  function mobileStripMaxScroll() {
+    return Math.max(0, Number(container.scrollWidth || 0) - Number(container.clientWidth || 0));
+  }
+
+  function mobileSnapOffsets() {
+    const maxScroll = mobileStripMaxScroll();
+    const wrappers = Array.from(container.querySelectorAll?.('.follow-up-card-wrap') || []);
+    if (!wrappers.length) return [0];
+    const containerRect = container.getBoundingClientRect?.();
+    const containerLeft = Number(containerRect?.left || 0);
+    const scrollLeft = Number(container.scrollLeft || 0);
+    const offsets = wrappers.map((wrapper, index) => {
+      if (index === 0) return 0;
+      const rect = wrapper.getBoundingClientRect?.();
+      const left = Number(rect?.left || 0) - containerLeft + scrollLeft;
+      return Math.max(0, Math.min(maxScroll, left));
+    });
+    offsets[offsets.length - 1] = maxScroll;
+    return [...new Set(offsets.map(value => Math.round(value)))].sort((left, right) => left - right);
+  }
+
+  function nearestSnapIndex(offsets, value) {
+    let bestIndex = 0;
+    let bestDistance = Infinity;
+    for (let index = 0; index < offsets.length; index += 1) {
+      const distance = Math.abs(Number(offsets[index] || 0) - Number(value || 0));
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestIndex = index;
+      }
+    }
+    return bestIndex;
+  }
+
+  function scrollMobileStripTo(target) {
+    const left = Math.max(0, Math.min(mobileStripMaxScroll(), Number(target || 0)));
+    container.classList?.remove?.('is-touch-dragging');
+    if (typeof container.scrollTo === 'function') {
+      try {
+        const reducedMotion = Boolean(windowRef?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+        container.scrollTo({ left, top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+        return;
+      } catch {}
+    }
+    container.scrollLeft = left;
+  }
+
+  function snapMobileStrip(state, direction = 0) {
+    if (!state) return;
+    const offsets = state.snapOffsets?.length ? state.snapOffsets : [0];
+    const startIndex = nearestSnapIndex(offsets, state.startScrollLeft);
+    const targetIndex = direction
+      ? Math.max(0, Math.min(offsets.length - 1, startIndex + direction))
+      : nearestSnapIndex(offsets, Number(container.scrollLeft || 0));
+    scrollMobileStripTo(offsets[targetIndex]);
+  }
+
+  function handleTouchStart(event) {
+    if (!isMobileLayout()) return;
+    resetTouchSwipe();
+    if (Number(event?.touches?.length || 0) > 1) return;
+    const card = targetCard(event?.target);
+    const point = readTouchPoint(event);
+    const maxScroll = mobileStripMaxScroll();
+    if (!card || !point || !(maxScroll > 0)) return;
+    touchSwipe = {
+      startX: point.x,
+      startY: point.y,
+      lastX: point.x,
+      lastTime: currentTime(),
+      startScrollLeft: Math.max(0, Math.min(maxScroll, Number(container.scrollLeft || 0))),
+      maxScroll,
+      snapOffsets: mobileSnapOffsets(),
+      locked: false,
+      velocity: 0,
+    };
+  }
+
+  function handleTouchMove(event) {
+    if (!touchSwipe) return;
+    if (Number(event?.touches?.length || 0) > 1) {
+      resetTouchSwipe();
+      return;
+    }
+    const point = readTouchPoint(event);
+    if (!point) return;
+    const dx = point.x - touchSwipe.startX;
+    const dy = point.y - touchSwipe.startY;
+    if (!touchSwipe.locked) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_DISTANCE_PX) return;
+      if (Math.abs(dx) <= Math.abs(dy)) {
+        resetTouchSwipe();
+        return;
+      }
+      touchSwipe.locked = true;
+      container.classList?.add?.('is-touch-dragging');
+      suppressTapAfterSwipe();
+    }
+    event.preventDefault?.();
+    const time = currentTime();
+    const elapsed = time - touchSwipe.lastTime;
+    if (elapsed > 0) touchSwipe.velocity = (point.x - touchSwipe.lastX) / elapsed;
+    touchSwipe.lastX = point.x;
+    touchSwipe.lastTime = time;
+    const nextLeft = Math.max(0, Math.min(touchSwipe.maxScroll, touchSwipe.startScrollLeft - dx));
+    if (Number(container.scrollLeft || 0) !== nextLeft) container.scrollLeft = nextLeft;
+  }
+
+  function handleTouchEnd(event) {
+    if (!touchSwipe) return;
+    const state = touchSwipe;
+    resetTouchSwipe();
+    if (!state.locked) return;
+    event.preventDefault?.();
+    const point = readTouchPoint(event, true) || { x: state.lastX, y: state.startY };
+    const dx = point.x - state.startX;
+    let direction = 0;
+    if (Math.abs(state.velocity) >= 0.18) direction = state.velocity < 0 ? 1 : -1;
+    else if (dx <= -32) direction = 1;
+    else if (dx >= 32) direction = -1;
+    snapMobileStrip(state, direction);
+    suppressTapAfterSwipe();
+  }
+
+  function handleTouchCancel() {
+    if (!touchSwipe) return;
+    const state = touchSwipe;
+    resetTouchSwipe();
+    if (!state.locked) return;
+    snapMobileStrip(state, 0);
+    suppressTapAfterSwipe();
+  }
+
   function handlePointerStart(event) {
     if (event?.pointerType === 'mouse') return;
     const card = targetCard(event?.target);
@@ -513,6 +662,10 @@ function createFollowUpActionsController({
   const handleSubmit = () => hide();
 
   container.addEventListener?.('click', handleClick);
+  container.addEventListener?.('touchstart', handleTouchStart, { passive: true });
+  container.addEventListener?.('touchmove', handleTouchMove, { passive: false });
+  container.addEventListener?.('touchend', handleTouchEnd, { passive: false });
+  container.addEventListener?.('touchcancel', handleTouchCancel, { passive: true });
   container.addEventListener?.('pointerdown', handlePointerStart);
   container.addEventListener?.('scroll', handleScroll);
   documentRef.addEventListener?.('pointermove', handlePointerMove);
@@ -550,7 +703,12 @@ function createFollowUpActionsController({
       if (frameId) cancelFrame?.(frameId);
       frameId = 0;
       clearTouchTips();
+      resetTouchSwipe();
       container.removeEventListener?.('click', handleClick);
+      container.removeEventListener?.('touchstart', handleTouchStart);
+      container.removeEventListener?.('touchmove', handleTouchMove);
+      container.removeEventListener?.('touchend', handleTouchEnd);
+      container.removeEventListener?.('touchcancel', handleTouchCancel);
       container.removeEventListener?.('pointerdown', handlePointerStart);
       container.removeEventListener?.('scroll', handleScroll);
       documentRef.removeEventListener?.('pointermove', handlePointerMove);

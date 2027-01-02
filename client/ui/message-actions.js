@@ -163,11 +163,8 @@ function createFollowUpActionsController({
   let activeTouch = null;
   let touchClickAt = -Infinity;
   let suppressTapUntil = -Infinity;
-  let lastMobileTap = null;
   const SEND_TIP = '点击直接发送';
-  const MOBILE_SEND_TIP = '单击展开，双击发送';
   const EDIT_TIP = '点击编辑任务';
-  const MOBILE_DOUBLE_TAP_MS = 320;
   const SWIPE_DISTANCE_PX = 10;
   const SWIPE_SUPPRESS_MS = 400;
 
@@ -176,7 +173,6 @@ function createFollowUpActionsController({
     activeTouch = null;
     touchClickAt = -Infinity;
     suppressTapUntil = -Infinity;
-    lastMobileTap = null;
     if (!container.hidden) container.hidden = true;
     if (lastSignature) {
       if (typeof container.replaceChildren === 'function') container.replaceChildren();
@@ -192,10 +188,9 @@ function createFollowUpActionsController({
     }
   }
 
-  function toggleMobileExpansion(card) {
-    const expanded = !card.classList?.contains?.('is-expanded');
+  function expandMobileCard(card) {
     collapseExpandedCards(card);
-    card.classList?.toggle?.('is-expanded', expanded);
+    card.classList?.add?.('is-expanded');
   }
 
   function resetTouchSwipe() {
@@ -319,7 +314,6 @@ function createFollowUpActionsController({
     activeTouch = null;
     touchClickAt = -Infinity;
     suppressTapUntil = -Infinity;
-    lastMobileTap = null;
     const cards = [];
     const wrappers = suggestions.map(promptText => {
       const wrapper = documentRef.createElement('div');
@@ -351,7 +345,6 @@ function createFollowUpActionsController({
       card.appendChild(fillButton);
       wrapper.appendChild(card);
       wrapper.appendChild(makeTip('follow-up-card-tip-send', SEND_TIP));
-      wrapper.appendChild(makeTip('follow-up-card-tip-mobile-send', MOBILE_SEND_TIP));
       wrapper.appendChild(makeTip('follow-up-card-tip-edit', EDIT_TIP));
       cards.push(card);
       return wrapper;
@@ -425,16 +418,10 @@ function createFollowUpActionsController({
     return card && container.contains?.(card) ? card : null;
   }
 
-  function clearTouchTips() {
-    const wrappers = container.querySelectorAll?.('.is-touch-tip-send, .is-touch-tip-edit') || [];
-    for (const wrapper of wrappers) wrapper.classList?.remove?.('is-touch-tip-send', 'is-touch-tip-edit');
-  }
-
   function suppressTapAfterSwipe() {
     activeTouch = null;
     touchClickAt = -Infinity;
     suppressTapUntil = currentTime() + SWIPE_SUPPRESS_MS;
-    lastMobileTap = null;
     collapseExpandedCards();
   }
 
@@ -589,12 +576,6 @@ function createFollowUpActionsController({
       x: Number(event?.clientX || 0),
       y: Number(event?.clientY || 0),
     };
-    const target = event?.target?.closest?.('.follow-up-card-main, .follow-up-card-arrow');
-    if (!target) return;
-    const wrapper = target.closest?.('.follow-up-card-wrap');
-    if (!wrapper) return;
-    wrapper.classList?.remove?.('is-touch-tip-send', 'is-touch-tip-edit');
-    wrapper.classList?.add?.(target.classList?.contains?.('follow-up-card-arrow') ? 'is-touch-tip-edit' : 'is-touch-tip-send');
   }
 
   function pointerMovedBeyondThreshold(event, point) {
@@ -620,12 +601,10 @@ function createFollowUpActionsController({
     } else {
       activeTouch = null;
     }
-    clearTouchTips();
   }
 
   function handleScroll() {
     if (!isMobileLayout()) return;
-    lastMobileTap = null;
     collapseExpandedCards();
   }
 
@@ -644,18 +623,15 @@ function createFollowUpActionsController({
       return;
     }
     if (isMobileLayout() && (Number(event?.detail || 0) > 0 || recentTouch)) {
-      const previousTap = lastMobileTap;
-      if (previousTap && previousTap.card === card
-        && clickTime - previousTap.at >= 0 && clickTime - previousTap.at <= MOBILE_DOUBLE_TAP_MS) {
-        lastMobileTap = null;
+      if (card.classList?.contains?.('is-expanded')) {
         sendSuggestion(card.dataset?.followUpPrompt || '');
         return;
       }
-      lastMobileTap = { card, at: clickTime };
-      toggleMobileExpansion(card);
-      return;
+      if (card.classList?.contains?.('is-truncated')) {
+        expandMobileCard(card);
+        return;
+      }
     }
-    lastMobileTap = null;
     sendSuggestion(card.dataset?.followUpPrompt || '');
   };
   const handleInput = () => scheduleSync();
@@ -702,7 +678,6 @@ function createFollowUpActionsController({
       scheduled = false;
       if (frameId) cancelFrame?.(frameId);
       frameId = 0;
-      clearTouchTips();
       resetTouchSwipe();
       container.removeEventListener?.('click', handleClick);
       container.removeEventListener?.('touchstart', handleTouchStart);
